@@ -3,6 +3,7 @@ package dev.mcoo.lights;
 import dev.mcoo.lights.client.McooLightsKeys;
 import dev.mcoo.lights.client.RenderSettings;
 import dev.mcoo.lights.client.SearchlightCone;
+import dev.mcoo.lights.client.iris.IrisAddonConfig;
 import dev.mcoo.lights.ui.HiOreModSwitcher;
 import dev.mcoo.lights.ui.SearchlightUi;
 import net.fabricmc.api.ClientModInitializer;
@@ -34,6 +35,8 @@ public final class McooLightsClient implements ClientModInitializer {
         // 必须在 Options 构造之前注册：自定义分类 + L 键（OptionsMixin 会在 Options.load 头部并进按键列表）。
         McooLightsKeys.init();
         RenderSettings.load();
+        // Iris 附加模块配置（纯客户端、无 Iris 依赖）：缺文件自动生成 config/mcoo_lights_iris.properties。
+        IrisAddonConfig.load();
         LOGGER.info("Mcoo Lights Client 已加载：PAPI 客户端着色覆盖生效（服务端无需安装）；L = 客户端渲染面板");
         // 必须在资源重载前登记，ShaderManager 才会给自建管线编译 program（见 SearchlightCone#registerPipeline）。
         SearchlightCone.registerPipeline();

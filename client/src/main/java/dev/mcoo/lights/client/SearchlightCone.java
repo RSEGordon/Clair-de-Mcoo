@@ -11,6 +11,8 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Transformation;
 import dev.mcoo.lights.McooLightsClient;
+import dev.mcoo.lights.client.iris.IrisAddonConfig;
+import dev.mcoo.lights.client.iris.IrisBeamCollector;
 import dev.mcoo.lights.mixin.RenderPipelinesInvoker;
 import dev.mcoo.lights.mixin.RenderTypeInvoker;
 import net.minecraft.client.renderer.BindGroupLayouts;
@@ -58,10 +60,11 @@ import org.joml.Vector3fc;
  * <p>识别只用客户端同步数据：灯罩 = 黄混凝土 + scale ≈ (0.3125, 0.3125, 0.0625)，
  * 亮度 ≥ 10 视为开着；方向 = 灯罩 left_rotation 的局部 −Z。</p>
  *
- * <p>光影兼容：Iris 正在用 shaderpack 时，自建管线不在 shaderpack 的 program 映射里（日志报
- * “Missing program mcoo_lights:pipeline/searchlight_beam in override list”），画面表现为光束
- * 不画 / 画成怪异半透明块。此时自动改用原版 {@code entity_translucent_emissive}（自发光、
- * shaderpack 认识）并跳过阴影 pass（见 {@link IrisCompat}）；没开光影仍走自建无雾管线。</p>
+ * <p>光影路径（Phase 2 起）：Iris 正在用 shaderpack 时，<b>不再</b>把自建管线 / 原版自发光
+ * RenderType 交给 {@code SubmitNodeCollector}。这里只把本帧光束登记为
+ * {@link IrisBeamCollector.BeamCandidate}，由 {@link dev.mcoo.lights.client.iris.IrisBeamRenderer}
+ * 在 Iris final pass 之后用自己的 GPU Pass 画进主渲染目标；阴影 pass 仍然严格跳过。
+ * 没装 Iris / 没开光影时走原来的自建无雾管线，行为 100% 不变。</p>
  */
 public final class SearchlightCone {
     public static final float LENS_SCALE_X = 0.3125f;
@@ -78,7 +81,8 @@ public final class SearchlightCone {
     public static int segments() {
         return RenderSettings.segments();
     }
-    private static final float BEAM_START = -0.50f;
+    /** 灯口顶点在轴向上的后缩量（t = {@code BEAM_START} 时锥面收敛到灯口一点）。 */
+    public static final float BEAM_START = -0.50f;
 
     /** 某盏灯的射程/张角；服务端还没给值就是默认值（共享总线缓存见 {@link BeamConfigStore}）。 */
     public static BeamConfigStore.BeamConfig configFor(BlockPos lampPos) {
@@ -110,7 +114,7 @@ public final class SearchlightCone {
      * <p>渲染的 rim 和 {@link BeamOcclusion} 的射线方向用的是**同一组**径向，所以每条射线都精确
      * 落在画出来的锥面母线上：改了段数/角度起点/旋转方向，遮挡会跟着对齐，不用两边各改一遍。</p>
      */
-    static Vector3f[] radials(Vector3f direction) {
+    public static Vector3f[] radials(Vector3f direction) {
         int segments = segments();
         Vector3f axis = new Vector3f(direction).normalize();
         Vector3f up = Math.abs(axis.y) > 0.9f ? new Vector3f(1.0f, 0.0f, 0.0f) : new Vector3f(0.0f, 1.0f, 0.0f);
@@ -125,8 +129,8 @@ public final class SearchlightCone {
         return radials;
     }
 
-    /** 每层：远端半径系数、灯口 alpha。 */
-    private static final float[][] LAYERS = {
+    /** 每层：远端半径系数、灯口 alpha。Iris 光束 Pass 复用同一组层参数。 */
+    public static final float[][] LAYERS = {
             {1.00f, 0.10f},
             {0.88f, 0.11f},
             {0.74f, 0.12f},
@@ -144,14 +148,8 @@ public final class SearchlightCone {
 
     private static final Identifier FLASH_TEXTURE =
             Identifier.fromNamespaceAndPath("minecraft", "textures/particle/flash.png");
-    /** 回退：原版实体半透明（有雾/有光照，发灰但一定能画）。 */
+    /** 回退：原版实体半透明（有雾/有光照，发灰但一定能画）。只在无光影且自建管线失败时使用。 */
     private static final RenderType FALLBACK_TYPE = RenderTypes.entityTranslucent(FLASH_TEXTURE);
-    /**
-     * 光影兼容：Iris 开了 shaderpack 时自建管线没有 program，改用原版
-     * {@code entity_translucent_emissive}（自发光、不吃光照；shaderpack 认识这条管线，
-     * Complementary 之类的包还会给它 bloom）。顶点格式与 entityTranslucent 相同。
-     */
-    private static final RenderType SHADER_SAFE_TYPE = RenderTypes.entityTranslucentEmissive(FLASH_TEXTURE, false);
 
     /** 开发开关：-Dmcoo.searchlight.custom=false 强制走 entityTranslucent 回退（A/B 对比用）。 */
     private static final boolean USE_CUSTOM =
@@ -164,8 +162,7 @@ public final class SearchlightCone {
     private static boolean customTried;
     private static boolean customActive;
     private static boolean announced;
-    /** 光影回退提示只打一次，避免切光影时刷日志。 */
-    private static boolean shaderFallbackAnnounced;
+    private static boolean irisPathAnnounced;
 
     private static float alphaScale() {
         String raw = System.getProperty("mcoo.searchlight.alpha", "1.0");
@@ -205,8 +202,8 @@ public final class SearchlightCone {
             RenderPipelinesInvoker.mcoo$register(pipeline);
             // Phase 1：用 Iris 官方 assignPipeline 把这条自建管线登记到 shaderpack 的 BEACON_BEAM
             // 程序上，消掉 “Missing program mcoo_lights:pipeline/searchlight_beam in override list”。
-            // 不入 shaderpack 的 program 表也不会再让 Iris 认为是 missing；真正的光束在
-            // 光影下仍由 renderType() 切到 entity_translucent_emissive，不使用这条映射。
+            // Phase 2 起光影下不再使用这条管线（改为 IrisBeamRenderer 自建 GPU Pass），
+            // 但无光影路径仍需要它，保留登记以兼容旧日志/旧行为。
             IrisCompat.assignPipeline(pipeline, "BEACON_BEAM");
             McooLightsClient.LOGGER.info(
                     "探照灯自建无雾管线已登记（mcoo_lights:core/searchlight_beam + MATRICES_PROJECTION）");
@@ -217,20 +214,12 @@ public final class SearchlightCone {
     }
 
     /**
-     * 光束 RenderType。三种情况：
-     * ① Iris 正在用 shaderpack → {@link #SHADER_SAFE_TYPE}（自建管线不被 shaderpack 支持）；
-     * ② 没开光影 → 自建无雾管线（首次调用时创建，失败永久回退 entityTranslucent）；
-     * ③ 自建管线不可用 → {@link #FALLBACK_TYPE}。
+     * 光束 RenderType（**仅无光影路径使用**）。
      *
-     * <p>每帧都判断，所以运行中开关光影能立即切换；{@link #customActive} 决定顶点要不要写
-     * UV/overlay/光照/法线，必须和返回的 RenderType 一致。</p>
+     * <p>Iris 开 shaderpack 时 {@link #submit} 会在调用本方法之前就改走
+     * {@link IrisBeamCollector}，因此这里不再需要任何 shaderpack 分支。</p>
      */
     private static RenderType renderType() {
-        if (IrisCompat.shadersActive()) {
-            customActive = false;
-            announceShaderFallback();
-            return SHADER_SAFE_TYPE;
-        }
         if (!customTried) {
             customTried = true;
             if (!USE_CUSTOM || pipeline == null) {
@@ -250,14 +239,6 @@ public final class SearchlightCone {
             customActive = customType != null;
         }
         return customType != null ? customType : FALLBACK_TYPE;
-    }
-
-    private static void announceShaderFallback() {
-        if (!shaderFallbackAnnounced) {
-            shaderFallbackAnnounced = true;
-            McooLightsClient.LOGGER.info(
-                    "探照灯光束：检测到 Iris 光影，改用原版自发光半透明 RenderType（自建管线不兼容 shaderpack）");
-        }
     }
 
     private SearchlightCone() {
@@ -336,14 +317,38 @@ public final class SearchlightCone {
         BeamState beam = carrier.mcoo$beamState();
         if (beam == null || !beam.on())
             return;
+        // Iris 开 shaderpack：不再提交任何 RenderType，只把本帧数据登记给 IrisBeamRenderer。
+        if (IrisCompat.shadersActive()) {
+            if (!IrisAddonConfig.beamEnabled()) {
+                // 配置关闭：Iris 光束与旧 RenderType 回退都不画。
+                return;
+            }
+            if (!IrisBeamCollector.stageReady()) {
+                // Iris 适配层没挂上（Mixin 未应用）：宁可不画，也不回退到 shaderpack 不认识的自定义 RenderType。
+                return;
+            }
+            try {
+                BeamConfigStore.BeamConfig config = configFor(beam.pos());
+                BeamOcclusion.Sector[] sectors = BeamOcclusion.sectorsFor(beam.pos(), config);
+                IrisBeamCollector.add(new IrisBeamCollector.BeamCandidate(
+                        state.x, state.y, state.z, beam, config, sectors));
+                if (!irisPathAnnounced) {
+                    irisPathAnnounced = true;
+                    McooLightsClient.LOGGER.info(
+                            "探照灯光束：Iris 光影路径已接管，改为登记 BeamCandidate（不再提交 SubmitNodeCollector / 不再使用 entityTranslucentEmissive）");
+                }
+            } catch (Throwable throwable) {
+                McooLightsClient.LOGGER.error("探照灯光束登记 Iris 候选失败", throwable);
+            }
+            return;
+        }
         try {
             collector.submitCustomGeometry(poseStack, renderType(),
                     (pose, consumer) -> emitCone(pose, consumer, beam));
             if (!announced) {
                 announced = true;
                 McooLightsClient.LOGGER.info("探照灯锥形光束已绘制（{}）",
-                        customActive ? "自建无雾 position_color 管线"
-                                : IrisCompat.shadersActive() ? "光影兼容：原版自发光半透明" : "entityTranslucent 回退");
+                        customActive ? "自建无雾 position_color 管线" : "entityTranslucent 回退");
             }
         } catch (Throwable throwable) {
             McooLightsClient.LOGGER.error("探照灯光束提交失败", throwable);
@@ -412,8 +417,8 @@ public final class SearchlightCone {
         return new Vector3f(origin).fma(axial, axis).fma(radius, radial);
     }
 
-    /** 灯口 alpha 到该扇区末端 0 的线性衰减（和 26.26.0 的单三角形插值一致）。 */
-    private static float alphaAt(float apexAlpha, float cut, float axial) {
+    /** 灯口 alpha 到该扇区末端 0 的线性衰减（和 26.26.0 的单三角形插值一致）。Iris 光束 Pass 复用。 */
+    public static float alphaAt(float apexAlpha, float cut, float axial) {
         float alpha = apexAlpha * (cut - axial) / (cut - BEAM_START);
         return Math.max(0.0f, Math.min(1.0f, alpha));
     }

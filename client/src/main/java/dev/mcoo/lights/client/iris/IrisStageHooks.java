@@ -33,7 +33,14 @@ public final class IrisStageHooks {
 
     private static final IrisRenderTargets RENDER_TARGETS = new IrisRenderTargets();
     private static final IrisProbePass PROBE = new IrisProbePass();
+    private static final IrisBeamRenderer BEAM = new IrisBeamRenderer();
     private static final Set<String> LOGGED_STAGES = new HashSet<>();
+
+    static {
+        // 本类只在 Iris Mixin 真正应用后才会被加载；标记“阶段钩子已就绪”，
+        // SearchlightCone#submit 才会把光束改为登记候选，而不是提交 SubmitNodeCollector。
+        IrisBeamCollector.setStageReady(true);
+    }
 
     private static int lastVersion = Integer.MIN_VALUE;
     private static String lastPack = "";
@@ -51,10 +58,17 @@ public final class IrisStageHooks {
     }
 
     public static void onBeginLevelRendering(IrisRenderingPipeline pipeline) {
-        if (!ENABLED || pipeline == null) {
+        // 每帧先清空上一帧候选，防止残留幽灵光束；热重载配置也在这里做 1 秒节流检查。
+        IrisBeamCollector.beginFrame();
+        IrisAddonConfig.reloadIfChanged();
+        if (pipeline == null) {
             return;
         }
         if (skipShadowPass()) {
+            return;
+        }
+        IrisBeamCollector.setStageReady(true);
+        if (!ENABLED) {
             return;
         }
         try {
@@ -119,17 +133,31 @@ public final class IrisStageHooks {
      * ping-pong 完全无关：先画需要深度遮挡的 3D 条纹板，再画屏幕空间指示块。</p>
      */
     public static void onAfterFinalPass(IrisRenderingPipeline pipeline) {
-        if (!ENABLED || pipeline == null || skipShadowPass()) {
+        if (pipeline == null) {
             return;
         }
+        if (skipShadowPass()) {
+            IrisBeamCollector.clear();
+            return;
+        }
+        if (ENABLED) {
+            try {
+                synchronize(pipeline);
+                logAfterFinalPassDepth(pipeline);
+                PROBE.render3d(pipeline, RENDER_TARGETS);
+                PROBE.renderScreenOverlay(RENDER_TARGETS);
+                logStageOnce(pipeline, "afterFinalPass (3D depth probe + screen overlay -> mainRenderTarget)");
+            } catch (Throwable throwable) {
+                logFailure("probe render3d+renderScreenOverlay", throwable);
+            }
+        }
         try {
-            synchronize(pipeline);
-            logAfterFinalPassDepth(pipeline);
-            PROBE.render3d(pipeline, RENDER_TARGETS);
-            PROBE.renderScreenOverlay(RENDER_TARGETS);
-            logStageOnce(pipeline, "afterFinalPass (3D depth probe + screen overlay -> mainRenderTarget)");
+            // Phase 2 主体：final pass 之后、HUD 之前，把本帧收集到的探照灯光束画进
+            // mainRenderTarget；无候选时内部立即 return，零 GPU 开销。
+            BEAM.render(pipeline, RENDER_TARGETS);
         } catch (Throwable throwable) {
-            logFailure("render3d+renderScreenOverlay", throwable);
+            logFailure("IrisBeamRenderer", throwable);
+            IrisBeamCollector.clear();
         }
     }
 
@@ -176,38 +204,35 @@ public final class IrisStageHooks {
     }
 
     public static void onPipelineDestroy(IrisRenderingPipeline pipeline) {
-        if (!ENABLED) {
-            return;
-        }
-        LOGGER.info("[mcoo_lights/probe] Iris 管线 destroy：释放探针程序 / 自有离屏目标 / mainRenderTarget FBO");
+        LOGGER.info("[mcoo_lights/probe] Iris 管线 destroy：释放光束 Pass / 探针程序 / 自有离屏目标 / mainRenderTarget FBO");
+        BEAM.destroy();
         PROBE.destroy();
         RENDER_TARGETS.destroy();
+        IrisBeamCollector.clear();
         resetState();
     }
 
     public static void onWorldUnload() {
-        if (!ENABLED) {
-            return;
-        }
-        LOGGER.info("[mcoo_lights/probe] 世界卸载：释放探针 GPU 资源");
+        LOGGER.info("[mcoo_lights/probe] 世界卸载：释放光束 Pass / 探针 GPU 资源并清空候选队列");
+        BEAM.destroy();
         PROBE.destroy();
         RENDER_TARGETS.destroy();
+        IrisBeamCollector.clear();
         resetState();
     }
 
     public static void onClientShutdown() {
-        if (!ENABLED) {
-            return;
-        }
-        LOGGER.info("[mcoo_lights/probe] 客户端退出：释放探针 GPU 资源");
+        LOGGER.info("[mcoo_lights/probe] 客户端退出：释放光束 Pass / 探针 GPU 资源并清空候选队列");
+        BEAM.destroy();
         PROBE.destroy();
         RENDER_TARGETS.destroy();
+        IrisBeamCollector.clear();
         resetState();
     }
 
     private static boolean skipShadowPass() {
         boolean shadow = IrisPipelineAccess.shadowPass();
-        if (shadow && !shadowSkipLogged) {
+        if (shadow && ENABLED && !shadowSkipLogged) {
             shadowSkipLogged = true;
             LOGGER.info("[mcoo_lights/probe] 处于 Iris shadow pass（IrisApi={}, ShadowRenderingState={}），跳过全部探针绘制",
                     IrisPipelineAccess.safeIrisApiShadow(), IrisPipelineAccess.safeShadowState());

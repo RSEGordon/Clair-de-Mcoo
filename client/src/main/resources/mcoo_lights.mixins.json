@@ -9,6 +9,8 @@
     "DisplayEntityRenderStateMixin",
     "DisplayRendererExtractMixin",
     "DisplaySubmitMixin",
+    "BlockModelRenderStateAccessor",
+    "BlockDisplaySubmitMixin",
     "DisplayCullingMixin",
     "RenderTypeInvoker",
     "RenderPipelinesInvoker",

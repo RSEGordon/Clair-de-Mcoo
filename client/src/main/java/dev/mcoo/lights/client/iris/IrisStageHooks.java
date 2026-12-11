@@ -34,12 +34,14 @@ public final class IrisStageHooks {
     private static final IrisRenderTargets RENDER_TARGETS = new IrisRenderTargets();
     private static final IrisProbePass PROBE = new IrisProbePass();
     private static final IrisBeamRenderer BEAM = new IrisBeamRenderer();
+    private static final IrisBloomRenderer BLOOM = new IrisBloomRenderer();
     private static final Set<String> LOGGED_STAGES = new HashSet<>();
 
     static {
         // 本类只在 Iris Mixin 真正应用后才会被加载；标记“阶段钩子已就绪”，
         // SearchlightCone#submit 才会把光束改为登记候选，而不是提交 SubmitNodeCollector。
         IrisBeamCollector.setStageReady(true);
+        IrisBloomCollector.setStageReady(true);
     }
 
     private static int lastVersion = Integer.MIN_VALUE;
@@ -58,8 +60,9 @@ public final class IrisStageHooks {
     }
 
     public static void onBeginLevelRendering(IrisRenderingPipeline pipeline) {
-        // 每帧先清空上一帧候选，防止残留幽灵光束；热重载配置也在这里做 1 秒节流检查。
+        // 每帧先清空上一帧候选，防止残留幽灵光束 / 幽灵辉光；热重载配置也在这里做 1 秒节流检查。
         IrisBeamCollector.beginFrame();
+        IrisBloomCollector.beginFrame();
         IrisAddonConfig.reloadIfChanged();
         if (pipeline == null) {
             return;
@@ -138,6 +141,7 @@ public final class IrisStageHooks {
         }
         if (skipShadowPass()) {
             IrisBeamCollector.clear();
+            IrisBloomCollector.clear();
             return;
         }
         if (ENABLED) {
@@ -158,6 +162,14 @@ public final class IrisStageHooks {
         } catch (Throwable throwable) {
             logFailure("IrisBeamRenderer", throwable);
             IrisBeamCollector.clear();
+        }
+        try {
+            // Phase 3 主体：紧接光束之后合成 Block Display 多级 HDR Bloom；
+            // 无候选时内部直接 return，不分配 FBO、不跑任何 GPU Pass。
+            BLOOM.render(pipeline, RENDER_TARGETS);
+        } catch (Throwable throwable) {
+            logFailure("IrisBloomRenderer", throwable);
+            IrisBloomCollector.clear();
         }
     }
 
@@ -204,29 +216,35 @@ public final class IrisStageHooks {
     }
 
     public static void onPipelineDestroy(IrisRenderingPipeline pipeline) {
-        LOGGER.info("[mcoo_lights/probe] Iris 管线 destroy：释放光束 Pass / 探针程序 / 自有离屏目标 / mainRenderTarget FBO");
+        LOGGER.info("[mcoo_lights] Iris 管线 destroy：释放光束 Pass / Bloom Pass / 探针程序 / 自有离屏目标 / mainRenderTarget FBO");
         BEAM.destroy();
+        BLOOM.destroy();
         PROBE.destroy();
         RENDER_TARGETS.destroy();
         IrisBeamCollector.clear();
+        IrisBloomCollector.clear();
         resetState();
     }
 
     public static void onWorldUnload() {
-        LOGGER.info("[mcoo_lights/probe] 世界卸载：释放光束 Pass / 探针 GPU 资源并清空候选队列");
+        LOGGER.info("[mcoo_lights] 世界卸载：释放光束 Pass / Bloom Pass / 探针 GPU 资源并清空候选队列");
         BEAM.destroy();
+        BLOOM.destroy();
         PROBE.destroy();
         RENDER_TARGETS.destroy();
         IrisBeamCollector.clear();
+        IrisBloomCollector.clear();
         resetState();
     }
 
     public static void onClientShutdown() {
-        LOGGER.info("[mcoo_lights/probe] 客户端退出：释放光束 Pass / 探针 GPU 资源并清空候选队列");
+        LOGGER.info("[mcoo_lights] 客户端退出：释放光束 Pass / Bloom Pass / 探针 GPU 资源并清空候选队列");
         BEAM.destroy();
+        BLOOM.destroy();
         PROBE.destroy();
         RENDER_TARGETS.destroy();
         IrisBeamCollector.clear();
+        IrisBloomCollector.clear();
         resetState();
     }
 
@@ -250,6 +268,7 @@ public final class IrisStageHooks {
         if (packChanged) {
             if (resourcesReady) {
                 PROBE.destroy();
+                BLOOM.destroy();
                 RENDER_TARGETS.destroy();
             }
             lastVersion = version;

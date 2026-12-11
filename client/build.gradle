@@ -2,7 +2,7 @@ plugins {
     id 'net.fabricmc.fabric-loom' version '1.19.4'
 }
 
-// 客户端版本独立于数据包：事实源 client/VERSION（当前 26.12.22 = 灯光参数复制器 D65；26.12.17 = HiOre 跨模组切换 + 设置/关于页；26.12.9 = 2026-12-09 客户端首版）。
+// 客户端版本独立于数据包：事实源 client/VERSION（当前 26.12.23 = Iris Block Display 多级 HDR Bloom；26.12.22 = 灯光参数复制器 D65；26.12.17 = HiOre 跨模组切换 + 设置/关于页；26.12.9 = 2026-12-09 客户端首版）。
 // 数据包版本仍看仓库根 VERSION（26.32.0），两者不再联动。
 version = "${file('VERSION').text.trim()}+mc${project.minecraft_version}"
 group = project.maven_group

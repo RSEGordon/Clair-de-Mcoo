@@ -1,0 +1,14 @@
+# Build & IDE outputs
+.gradle/
+build/
+run/
+out/
+.idea/
+*.iml
+.vscode/
+
+# Node / local logs
+node_modules/
+*.log
+.DS_Store
+Thumbs.db

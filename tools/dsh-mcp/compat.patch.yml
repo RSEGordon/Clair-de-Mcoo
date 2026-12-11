@@ -1,0 +1,5 @@
+# Compatibility overlay for non-desktop CLI profiles (`headless`, `sdk`).
+# Disables desktop-only entries that may be inserted by ~/.dsh/cordis.patch.yml
+# without modifying the user's global desktop configuration.
+- id: tool-cordis
+  disabled: true

@@ -15,7 +15,8 @@
     ]
   },
   "mixins": [
-    "mcoo_lights.mixins.json"
+    "mcoo_lights.mixins.json",
+    "mcoo_lights.iris.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=0.19.2",
@@ -23,6 +24,7 @@
     "java": ">=25"
   },
   "suggests": {
-    "hiore": ">=26.52.57"
+    "hiore": ">=26.52.57",
+    "iris": "*"
   }
 }

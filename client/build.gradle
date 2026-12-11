@@ -167,8 +167,18 @@ tasks.register('stageDevMods') {
     }
 }
 
-tasks.matching { it.name == 'runClient' }.configureEach {
-    dependsOn 'stageDevMods'
+tasks.matching { it.name == 'runClient' }.configureEach { task ->
+    task.dependsOn 'stageDevMods'
+    if (task instanceof JavaExec) {
+        // 开发验证用：-Pmcoo_quickplay="世界名" 直接进存档；-Pmcoo_probe=true 打开 Iris 探针。
+        // 两者都只在显式传参时生效，正常 runClient 行为不变。
+        if (project.hasProperty('mcoo_quickplay')) {
+            task.args '--quickPlaySingleplayer', project.property('mcoo_quickplay').toString()
+        }
+        if ('true' == project.findProperty('mcoo_probe')?.toString()) {
+            task.systemProperty 'mcoo.iris.probe', 'true'
+        }
+    }
 }
 
 processResources {

@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.mcoo.lights.mixin.iris",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "dev.mcoo.lights.mixin.iris.IrisMixinPlugin",
+  "client": [
+    "IrisRenderingPipelineAccessor",
+    "IrisRenderingPipelineMixin",
+    "MinecraftIrisLifecycleMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

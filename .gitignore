@@ -1,5 +1,6 @@
 # Build & IDE outputs
 .gradle/
+.gradle-user/
 build/
 run/
 out/

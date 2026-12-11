@@ -203,6 +203,11 @@ public final class SearchlightCone {
                     .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
                     .build();
             RenderPipelinesInvoker.mcoo$register(pipeline);
+            // Phase 1：用 Iris 官方 assignPipeline 把这条自建管线登记到 shaderpack 的 BEACON_BEAM
+            // 程序上，消掉 “Missing program mcoo_lights:pipeline/searchlight_beam in override list”。
+            // 不入 shaderpack 的 program 表也不会再让 Iris 认为是 missing；真正的光束在
+            // 光影下仍由 renderType() 切到 entity_translucent_emissive，不使用这条映射。
+            IrisCompat.assignPipeline(pipeline, "BEACON_BEAM");
             McooLightsClient.LOGGER.info(
                     "探照灯自建无雾管线已登记（mcoo_lights:core/searchlight_beam + MATRICES_PROJECTION）");
         } catch (Throwable throwable) {

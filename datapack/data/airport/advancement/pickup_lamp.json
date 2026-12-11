@@ -1,0 +1,15 @@
+{
+  "criteria": {
+    "interact": {
+      "trigger": "minecraft:player_interacted_with_entity",
+      "conditions": {
+        "entity": {
+          "entity_type": "minecraft:interaction"
+        }
+      }
+    }
+  },
+  "rewards": {
+    "function": "airport:take_lamp"
+  }
+}

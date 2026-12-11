@@ -1,0 +1,14 @@
+{
+  "model": {
+    "type": "minecraft:range_dispatch",
+    "property": "minecraft:custom_model_data",
+    "index": 0,
+    "fallback": { "type": "minecraft:model", "model": "minecraft:item/paper" },
+    "entries": [
+      { "threshold": 20, "model": { "type": "minecraft:model", "model": "airport:item/item_vehicle_red" } },
+      { "threshold": 30, "model": { "type": "minecraft:model", "model": "airport:item/lens_red" } },
+      { "threshold": 31, "model": { "type": "minecraft:model", "model": "airport:item/lens_yellow" } },
+      { "threshold": 32, "model": { "type": "minecraft:model", "model": "airport:item/lens_green" } }
+    ]
+  }
+}

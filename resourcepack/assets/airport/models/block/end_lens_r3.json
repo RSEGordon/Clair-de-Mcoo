@@ -1,0 +1,51 @@
+{
+  "textures": {
+    "particle": "airport:block/lens_green_top",
+    "green_top": "airport:block/lens_green_top",
+    "green_side": "airport:block/lens_green_side",
+    "red_top": "airport:block/lens_red_top",
+    "red_side": "airport:block/lens_red_side"
+  },
+  "ambientocclusion": false,
+  "elements": [
+    {
+      "from": [5.5, 2.4, 10],
+      "to": [6, 3.8, 13],
+      
+      "faces": {
+        "down": { "texture": "#green_side" },
+        "up": { "texture": "#green_top" },
+        "north": { "texture": "#green_side" },
+        "south": { "texture": "#green_side" },
+        "west": { "texture": "#green_side" },
+        "east": { "texture": "#green_side" }
+      }
+    },
+    {
+      "from": [5.5, 2.4, 3],
+      "to": [6, 3.8, 6],
+      
+      "faces": {
+        "down": { "texture": "#green_side" },
+        "up": { "texture": "#green_top" },
+        "north": { "texture": "#green_side" },
+        "south": { "texture": "#green_side" },
+        "west": { "texture": "#green_side" },
+        "east": { "texture": "#green_side" }
+      }
+    },
+    {
+      "from": [10, 2.4, 7],
+      "to": [10.5, 3.8, 9],
+      
+      "faces": {
+        "down": { "texture": "#red_side" },
+        "up": { "texture": "#red_top" },
+        "north": { "texture": "#red_side" },
+        "south": { "texture": "#red_side" },
+        "west": { "texture": "#red_side" },
+        "east": { "texture": "#red_side" }
+      }
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.19.4'
+}
+
+// 客户端版本独立于数据包：事实源 client/VERSION（当前 26.12.22 = 灯光参数复制器 D65；26.12.17 = HiOre 跨模组切换 + 设置/关于页；26.12.9 = 2026-12-09 客户端首版）。
+// 数据包版本仍看仓库根 VERSION（26.32.0），两者不再联动。
+version = "${file('VERSION').text.trim()}+mc${project.minecraft_version}"
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+
+    // HiOre：服主的统一 UI 库（客户端模组，LGPL-3.0）。面板是可选功能：
+    // 编译期用它的 jar，运行期没有 hiore 时面板入口自动跳过（见 SearchlightUi）。
+    // 路径可用 -Phiore_jar=<path> 覆盖；默认找客户端 mods 目录里的 hiore-*.jar。
+    // 面板的"两个旋转按钮并排"用到 SceneBuilder.box(w,h,content)，需要 HiOre >= 26.52.57；
+    // 旧版本运行时会退回竖排布局（SearchlightPanelScreen 里有 NoSuchMethodError 兜底）。
+    def hioreJar = file(findProperty('hiore_jar') ?:
+            'E:/Minecraft/PCL/.minecraft/versions/26.2-Fabric 0.19.3/mods/hiore-26.52.60+26.2.jar')
+    if (hioreJar.exists()) {
+        compileOnly files(hioreJar)
+    } else {
+        logger.warn("[mcoo_lights] 找不到 HiOre jar，灯光面板将不会编译进来：${hioreJar}")
+    }
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand 'version': project.version
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    // 编译目标用 21：Mixin 0.8.7 只支持到 class 版本 65（JAVA_21），
+    // 用 25（class 69）会在启动日志里刷 “Class version 69 ... higher than ...” 警告。
+    // 工具链仍是 JDK 25，运行环境不受影响。
+    options.release = 21
+}
+
+jar {
+    from('LICENSE') {
+        rename { "${it}_${project.base.archivesName.get()}" }
+    }
+}

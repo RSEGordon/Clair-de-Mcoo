@@ -1,0 +1,6 @@
+{
+  "variants": {
+    "waterlogged=false": { "model": "airport:block/edge_light" },
+    "waterlogged=true": { "model": "airport:block/centerline_body" }
+  }
+}

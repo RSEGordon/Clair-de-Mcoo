@@ -1,0 +1,22 @@
+{
+  "textures": {
+    "particle": "airport:block/lens_white_top",
+    "glass_top": "airport:block/lens_white_top",
+    "glass_side": "airport:block/lens_white_side"
+  },
+  "ambientocclusion": false,
+  "elements": [
+    {
+      "from": [6, 6, 6],
+      "to": [10, 8, 10],
+      "faces": {
+        "down": { "texture": "#glass_side" },
+        "up": { "texture": "#glass_top" },
+        "north": { "texture": "#glass_side" },
+        "south": { "texture": "#glass_side" },
+        "west": { "texture": "#glass_side" },
+        "east": { "texture": "#glass_side" }
+      }
+    }
+  ]
+}

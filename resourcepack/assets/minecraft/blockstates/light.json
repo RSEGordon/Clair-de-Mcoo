@@ -1,0 +1,20 @@
+{
+  "variants": {
+    "level=0": { "model": "airport:block/end_body_r1" },
+    "level=1": { "model": "airport:block/end_lens_r2" },
+    "level=2": { "model": "airport:block/end_lens_r1" },
+    "level=3": { "model": "airport:block/retil_lens_yellow" },
+    "level=4": { "model": "airport:block/retil_lens_white" },
+    "level=5": { "model": "airport:block/retil_lens_green" },
+    "level=6": { "model": "airport:block/centerline_lens_red" },
+    "level=7": { "model": "airport:block/end_lens_r0" },
+    "level=8": { "model": "airport:block/papi_head_white" },
+    "level=9": { "model": "airport:block/centerline_lens_green" },
+    "level=10": { "model": "airport:block/centerline_lens_white" },
+    "level=11": { "model": "airport:block/retil_lens_red" },
+    "level=12": { "model": "airport:block/edge_light_lens_blue" },
+    "level=13": { "model": "airport:block/edge_light_lens_yellow" },
+    "level=14": { "model": "airport:block/edge_light_lens" },
+    "level=15": { "model": "airport:block/end_lens_r3" }
+  }
+}

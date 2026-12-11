@@ -1,0 +1,62 @@
+{
+  "textures": {
+    "particle": "airport:block/metal_body",
+    "metal_side": "airport:block/metal_body",
+    "metal_top": "airport:block/metal_top"
+  },
+  "ambientocclusion": false,
+  "elements": [
+    {
+      "from": [6, 0, 6],
+      "to": [10, 0.5, 10],
+      "shade": false,
+      "faces": {
+        "down": { "texture": "#metal_side" },
+        "up": { "texture": "#metal_top" },
+        "north": { "texture": "#metal_side" },
+        "south": { "texture": "#metal_side" },
+        "west": { "texture": "#metal_side" },
+        "east": { "texture": "#metal_side" }
+      }
+    },
+    {
+      "from": [7, 0.5, 7],
+      "to": [9, 2, 9],
+      "shade": false,
+      "faces": {
+        "down": { "texture": "#metal_side" },
+        "up": { "texture": "#metal_top" },
+        "north": { "texture": "#metal_side" },
+        "south": { "texture": "#metal_side" },
+        "west": { "texture": "#metal_side" },
+        "east": { "texture": "#metal_side" }
+      }
+    },
+    {
+      "from": [6, 2, 2],
+      "to": [10, 4, 14],
+      "shade": false,
+      "faces": {
+        "down": { "texture": "#metal_side" },
+        "up": { "texture": "#metal_top" },
+        "north": { "texture": "#metal_side" },
+        "south": { "texture": "#metal_side" },
+        "west": { "texture": "#metal_side" },
+        "east": { "texture": "#metal_side" }
+      }
+    },
+    {
+      "from": [7, 4, 3],
+      "to": [9, 5, 13],
+      "shade": false,
+      "faces": {
+        "down": { "texture": "#metal_side" },
+        "up": { "texture": "#metal_top" },
+        "north": { "texture": "#metal_side" },
+        "south": { "texture": "#metal_side" },
+        "west": { "texture": "#metal_side" },
+        "east": { "texture": "#metal_side" }
+      }
+    }
+  ]
+}

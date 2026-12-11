@@ -1,5 +1,20 @@
+# Gradle 产物
 .gradle/
 build/
+out/
+
+# 隔离开发运行目录（shaderpacks / saves / logs / 截图都不入库）
 run/
 dist/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.eclipse/
+
+# 本机日志 / 系统垃圾
 *.log
+*.hprof
+.DS_Store
+Thumbs.db

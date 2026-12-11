@@ -11,6 +11,78 @@ base {
     archivesName = project.archives_base_name
 }
 
+// ---------------------------------------------------------------------------
+// 本机可选依赖探测
+//
+// 这些 jar 只用于「本机编译期 + 隔离开发运行」，不进入发布产物，也不写进
+// fabric.mod.json 的 depends（Iris / Sodium / HiOre 全是可选）。所有路径都可以
+// 用 -P<name>_jar=<path> 覆盖：
+//   -Phiore_jar=...    HiOre（面板 UI 库）
+//   -Piris_jar=...     Iris（Iris 适配层编译用）
+//   -Psodium_jar=...   Sodium（仅运行期）
+//   -Pfabric_api_jar=  Fabric API（仅运行期）
+// ---------------------------------------------------------------------------
+
+// 本机正式实例的 mods 目录（只读；开发验证永远走 client/run）。
+def localModsDirs = [
+        file('E:/RSEGordon/MC/.minecraft/versions/26.2-Fabric 0.19.3/mods'),
+        file("${System.getProperty('user.home')}/AppData/Roaming/.minecraft/mods"),
+]
+
+// 在 mods 目录里按文件名通配找最新的一份；找不到返回 null。
+def findInMods = { String glob ->
+    for (dir in localModsDirs) {
+        if (!dir.isDirectory()) {
+            continue
+        }
+        def hits = fileTree(dir) { include glob }.files.findAll { it.isFile() }
+        if (!hits.isEmpty()) {
+            return hits.sort { it.name }.last()
+        }
+    }
+    return null
+}
+
+// 解析一个可选 jar：-P<prop> 覆盖 > 显式候选路径 > mods 目录通配。
+def resolveOptionalJar = { String prop, List<String> candidates, String glob ->
+    def override = findProperty(prop)
+    if (override != null && !override.toString().isBlank()) {
+        def f = file(override)
+        if (!f.isFile()) {
+            throw new GradleException("[mcoo_lights] -P${prop}=${override} 指向的文件不存在")
+        }
+        return f
+    }
+    for (String path : candidates) {
+        def f = file(path)
+        if (f.isFile()) {
+            return f
+        }
+    }
+    return findInMods(glob)
+}
+
+def hioreJar = resolveOptionalJar('hiore_jar', [
+        'E:/RSEGordon/MC/.minecraft/versions/26.2-Fabric 0.19.3/mods/hiore-26.53.62+26.2.jar',
+        'E:/Minecraft/PCL/.minecraft/versions/26.2-Fabric 0.19.3/mods/hiore-26.52.60+26.2.jar',
+], 'hiore-*.jar')
+
+def irisJar = resolveOptionalJar('iris_jar', [
+        'E:/RSEGordon/MC/.minecraft/versions/26.2-Fabric 0.19.3/mods/[基础] iris-fabric-1.11.2+mc26.2.jar',
+        'E:/RSEGordon/MC/.minecraft/versions/26.2-Fabric 0.19.3/mods/[前置] iris-fabric-1.11.2+mc26.2.jar',
+], '*iris-fabric-*.jar')
+
+def sodiumJar = resolveOptionalJar('sodium_jar', [
+        'E:/RSEGordon/MC/.minecraft/versions/26.2-Fabric 0.19.3/mods/[钠] sodium-fabric-0.9.1+mc26.2.jar',
+], '*sodium-fabric-*.jar')
+
+def fabricApiJar = resolveOptionalJar('fabric_api_jar', [
+        'E:/RSEGordon/MC/.minecraft/versions/26.2-Fabric 0.19.3/mods/[基础] fabric-api-0.160.0+26.2 - 副本.jar',
+], '*fabric-api-*.jar')
+
+// 开发运行期是否把 Iris/Sodium/Fabric API 放进 client/run/mods（默认开，-Pdev_mods=false 关闭）。
+def devMods = !'false'.equalsIgnoreCase(findProperty('dev_mods')?.toString())
+
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
 
@@ -18,16 +90,85 @@ dependencies {
 
     // HiOre：服主的统一 UI 库（客户端模组，LGPL-3.0）。面板是可选功能：
     // 编译期用它的 jar，运行期没有 hiore 时面板入口自动跳过（见 SearchlightUi）。
-    // 路径可用 -Phiore_jar=<path> 覆盖；默认找客户端 mods 目录里的 hiore-*.jar。
     // 面板的"两个旋转按钮并排"用到 SceneBuilder.box(w,h,content)，需要 HiOre >= 26.52.57；
     // 旧版本运行时会退回竖排布局（SearchlightPanelScreen 里有 NoSuchMethodError 兜底）。
-    def hioreJar = file(findProperty('hiore_jar') ?:
-            'E:/Minecraft/PCL/.minecraft/versions/26.2-Fabric 0.19.3/mods/hiore-26.52.60+26.2.jar')
-    if (hioreJar.exists()) {
+    if (hioreJar != null) {
         compileOnly files(hioreJar)
+        logger.lifecycle("[mcoo_lights] HiOre compileOnly: ${hioreJar}")
     } else {
-        logger.warn("[mcoo_lights] 找不到 HiOre jar，灯光面板将不会编译进来：${hioreJar}")
+        logger.warn("[mcoo_lights] 找不到 HiOre jar，灯光面板将不会编译进来（可用 -Phiore_jar=<path> 指定）")
     }
+
+    // Iris：**只用于编译 Iris 适配层**，是可选的 compileOnly。
+    // 基础模组不依赖它：fabric.mod.json 只有 suggests，没有 depends。
+    if (irisJar != null) {
+        compileOnly files(irisJar)
+        logger.lifecycle("[mcoo_lights] Iris compileOnly: ${irisJar}")
+    } else {
+        logger.warn("[mcoo_lights] 找不到 Iris jar，Iris 适配层将按反射兜底编译（可用 -Piris_jar=<path> 指定）")
+    }
+
+    // 开发运行期依赖**故意不加 runtimeOnly**：本机这几个 jar 的路径带中文/方括号
+    // （如 “[基础] iris-fabric-…jar”），经 Gradle → JVM 的 classpath 传递会按 GBK 编码
+    // 变成乱码路径，Fabric Loader 只会报 “Class path entries reference missing files”，
+    // Iris / Sodium 实际不会加载。
+    // 改为由 stageDevMods 任务复制成 ASCII 文件名放进 client/run/mods，交给 Loader 的
+    // 目录扫描（等价于真实安装），运行期行为与整合包一致。
+}
+
+loom {
+    runs {
+        client {
+            // 隔离运行目录：绝不碰日常 .minecraft。
+            runDir = 'run'
+            // 开发客户端固定名字，方便自动化日志/截图定位。
+            configName = 'Mcoo Lights Dev Client'
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 开发运行时 mod 暂存：Iris / Sodium / Fabric API → client/run/mods（ASCII 文件名）
+//
+// 为什么不用 modRuntimeOnly / runtimeOnly：
+//   本机 jar 的文件名带中文前缀（“[基础] …”“[钠] …”），Gradle 传给 JVM 的 classpath
+//   会按系统 ANSI 代码页（本机 GBK）重新编码，Loader 拿到的是乱码路径 →
+//   “Class path entries reference missing files”，Iris/Sodium/Fabric API 实际都不会加载
+//   （实测：缺 Fabric API 时模组自己的 assets 不进资源包，ShaderManager 直接崩）。
+//   复制成 ASCII 名字后由 Fabric Loader 扫描 run/mods，与真实整合包安装方式一致。
+// ---------------------------------------------------------------------------
+def devStageFiles = [:]
+if (devMods) {
+    if (irisJar != null) {
+        devStageFiles['iris-fabric-1.11.2+mc26.2.jar'] = irisJar
+    }
+    if (sodiumJar != null) {
+        devStageFiles['sodium-fabric-0.9.1+mc26.2.jar'] = sodiumJar
+    }
+    if (fabricApiJar != null) {
+        devStageFiles['fabric-api-0.160.0+26.2.jar'] = fabricApiJar
+    }
+}
+
+tasks.register('stageDevMods') {
+    group = 'fabric'
+    description = '把本机 Iris/Sodium/Fabric API 复制到 client/run/mods 供 runClient 使用（-Pdev_mods=false 关闭）'
+    doLast {
+        File modsDir = layout.projectDirectory.dir('run/mods').asFile
+        modsDir.mkdirs()
+        devStageFiles.each { String name, File jar ->
+            copy {
+                from jar
+                into modsDir
+                rename { name }
+            }
+            logger.lifecycle("[mcoo_lights] run/mods <- ${name} (${jar})")
+        }
+    }
+}
+
+tasks.matching { it.name == 'runClient' }.configureEach {
+    dependsOn 'stageDevMods'
 }
 
 processResources {

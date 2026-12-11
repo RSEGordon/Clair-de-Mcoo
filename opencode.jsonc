@@ -12,7 +12,7 @@
         },
         "timeout": {
           "startup": 15000,
-          "execution": 600000,
+          "execution": 1800000,
         },
       },
     },

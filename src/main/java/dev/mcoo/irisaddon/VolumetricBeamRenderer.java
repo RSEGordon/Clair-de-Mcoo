@@ -157,6 +157,91 @@ public final class VolumetricBeamRenderer {
             }
 
             /**
+             * Evaluate a single occlusion-map texel with texelFetch BEFORE any spatial
+             * filtering. Hardware GL_LINEAR on uOccCutTex would linearly mix real glass
+             * distances (~4 blocks) with NO_CROSSING (1e6), snapping smoothstep to 0 and
+             * causing blocky staircases and seam glitches on stained-glass edges.
+             */
+            void evalOccTexel(ivec2 tc, ivec2 maxTc, float axial, float shadowLow, float shadowHigh,
+                              out float vis, out vec3 tint) {
+                ivec2 c = clamp(tc, ivec2(0), maxTc);
+                vec4 occ = texelFetch(uOccCutTex, c, 0);
+                vec3 col1 = texelFetch(uOccCol1Tex, c, 0).rgb;
+                vec3 col2 = texelFetch(uOccCol2Tex, c, 0).rgb;
+                vis = 1.0 - smoothstep(occ.r + shadowLow, occ.r + shadowHigh, axial);
+                float k0 = smoothstep(occ.g - 0.18, occ.g + 0.18, axial);
+                float k1 = smoothstep(occ.b - 0.18, occ.b + 0.18, axial);
+                tint = mix(mix(vec3(1.0), col1, k0), col2, k1);
+            }
+
+            /** Post-evaluation 2x2 bilinear filter for volumetric ray-marching samples. */
+            void sampleOccBilinear(vec2 occUv, float axial, float penumbra,
+                                   out float vis, out vec3 tint) {
+                ivec2 texSz = textureSize(uOccCutTex, 0);
+                ivec2 maxTc = texSz - ivec2(1);
+                vec2 fCoord = occUv * vec2(texSz) - vec2(0.5);
+                ivec2 base = ivec2(floor(fCoord));
+                vec2 f = clamp(fCoord - vec2(base), vec2(0.0), vec2(1.0));
+                float v00, v10, v01, v11;
+                vec3 c00, c10, c01, c11;
+                evalOccTexel(base + ivec2(0, 0), maxTc, axial, -penumbra, penumbra, v00, c00);
+                evalOccTexel(base + ivec2(1, 0), maxTc, axial, -penumbra, penumbra, v10, c10);
+                evalOccTexel(base + ivec2(0, 1), maxTc, axial, -penumbra, penumbra, v01, c01);
+                evalOccTexel(base + ivec2(1, 1), maxTc, axial, -penumbra, penumbra, v11, c11);
+                float w00 = (1.0 - f.x) * (1.0 - f.y);
+                float w10 = f.x * (1.0 - f.y);
+                float w01 = (1.0 - f.x) * f.y;
+                float w11 = f.x * f.y;
+                vis = v00 * w00 + v10 * w10 + v01 * w01 + v11 * w11;
+                tint = c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11;
+            }
+
+            /** C2-continuous non-negative Cubic B-Spline weights on offsets {-1, 0, +1, +2}. */
+            vec4 bsplineWeights(float t) {
+                float t2 = t * t;
+                float t3 = t2 * t;
+                float omt = 1.0 - t;
+                return vec4(
+                    (omt * omt * omt) / 6.0,
+                    (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
+                    (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0,
+                    t3 / 6.0
+                );
+            }
+
+            /**
+             * Post-evaluation 4x4 Cubic B-Spline filter for deferred surface projection:
+             * completely eliminates grid staircases, jagged corners, and NO_CROSSING snaps
+             * on both stained-glass colors and cast shadows on walls/floors.
+             */
+            void sampleOccSmoothSurface(vec2 occUv, float axial, float shadowBias,
+                                        out float vis, out vec3 tint) {
+                ivec2 texSz = textureSize(uOccCutTex, 0);
+                ivec2 maxTc = texSz - ivec2(1);
+                vec2 fCoord = occUv * vec2(texSz) - vec2(0.5);
+                ivec2 base = ivec2(floor(fCoord));
+                vec2 f = clamp(fCoord - vec2(base), vec2(0.0), vec2(1.0));
+                vec4 wx = bsplineWeights(f.x);
+                vec4 wy = bsplineWeights(f.y);
+                float sumVis = 0.0;
+                vec3 sumTint = vec3(0.0);
+                for (int dy = -1; dy <= 2; dy++) {
+                    float wRow = wy[dy + 1];
+                    for (int dx = -1; dx <= 2; dx++) {
+                        float w = wRow * wx[dx + 1];
+                        float v;
+                        vec3 c;
+                        evalOccTexel(base + ivec2(dx, dy), maxTc, axial,
+                                shadowBias, shadowBias + 1.0, v, c);
+                        sumVis += v * w;
+                        sumTint += c * w;
+                    }
+                }
+                vis = sumVis;
+                tint = sumTint;
+            }
+
+            /**
              * Closed-form ray / single-nappe cone intersection.
              * Cone: apex + axis*a for a in [axialMin, uConeLen], radius = tanHalf * a.
              * Starting at axialMin = max(0, uAxialStart) clips off the virtual cone tail
@@ -331,26 +416,18 @@ public final class VolumetricBeamRenderer {
                         continue;
                     }
 
-                    // ---- 2D disk occlusion (bilinear, GL_LINEAR) ----
+                    // ---- 2D disk occlusion (post-eval bilinear, zero NO_CROSSING snapping) ----
                     vec3 tint = vec3(1.0);
                     float occMask = 1.0;
                     if (uHasOcclusion != 0) {
                         vec2 occUv = vec2(ux, uy) * 0.5 + 0.5;
-                        vec4 occ = texture(uOccCutTex, occUv);
-                        vec3 col1 = texture(uOccCol1Tex, occUv).rgb;
-                        vec3 col2 = texture(uOccCol2Tex, occUv).rgb;
-
                         // Soft volumetric penumbra: widens with axial distance so the
                         // shadow of a block fades like real light, not a knife cut.
                         float penumbra = 0.30 + 0.035 * max(axial, 0.0);
-                        occMask = 1.0 - smoothstep(occ.r - penumbra, occ.r + penumbra, axial);
+                        sampleOccBilinear(occUv, axial, penumbra, occMask, tint);
                         if (occMask <= 0.0) {
                             continue;
                         }
-                        // Stained-glass tint: smooth 0.18-block transition at each crossing.
-                        float k0 = smoothstep(occ.g - 0.18, occ.g + 0.18, axial);
-                        float k1 = smoothstep(occ.b - 0.18, occ.b + 0.18, axial);
-                        tint = mix(mix(vec3(1.0), col1, k0), col2, k1);
                     }
 
                     // ---- natural white -> cool rim, vivid stained-glass hues ----
@@ -409,22 +486,18 @@ public final class VolumetricBeamRenderer {
                         float rNormSurf = length(vec2(uxSurf, uySurf));
                         if (rNormSurf < 1.0) {
                             vec2 occUv = vec2(uxSurf, uySurf) * 0.5 + 0.5;
-                            vec4 occ = texture(uOccCutTex, occUv);
-                            vec3 col1 = texture(uOccCol1Tex, occUv).rgb;
-                            vec3 col2 = texture(uOccCol2Tex, occUv).rgb;
-
-                            // Voxel-sized tolerance: the lit wall/entity front sits at
-                            // axialSurf ~= occ.r, so bias the shadow test outward;
-                            // points well behind an occluder fall into real shadow.
-                            float shadowBias = 0.85;
-                            float shadowVis = 1.0 - smoothstep(
-                                    occ.r + shadowBias, occ.r + shadowBias + 1.0, axialSurf);
-                            if (uHasOcclusion == 0) {
-                                shadowVis = 1.0;
+                            float shadowVis = 1.0;
+                            vec3 spotTint = uBaseColor;
+                            if (uHasOcclusion != 0) {
+                                // Voxel-sized tolerance: the lit wall/entity front sits at
+                                // axialSurf ~= occ.r, so bias the shadow test outward;
+                                // 4x4 Cubic B-Spline smooths both stained-glass colors and
+                                // cast shadows without any NO_CROSSING = 1e6 stair-stepping.
+                                float shadowBias = 0.85;
+                                vec3 rawTint;
+                                sampleOccSmoothSurface(occUv, axialSurf, shadowBias, shadowVis, rawTint);
+                                spotTint = rawTint * uBaseColor;
                             }
-                            float k0 = smoothstep(occ.g - 0.18, occ.g + 0.18, axialSurf);
-                            float k1 = smoothstep(occ.b - 0.18, occ.b + 0.18, axialSurf);
-                            vec3 spotTint = mix(mix(vec3(1.0), col1, k0), col2, k1) * uBaseColor;
 
                             vec3 toLight = normalize(uWorldOriginCamRel - pSurf);
                             // On silhouette edges (e.g. small entities / player limbs) where

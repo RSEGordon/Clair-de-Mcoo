@@ -437,7 +437,8 @@ public final class VolumetricBeamRenderer {
                     vec3 warmWhite = vec3(1.0, 0.96, 0.87);
                     vec3 rimWhite = vec3(0.88, 0.93, 1.0);
                     vec3 naturalWhite = mix(warmWhite, rimWhite, smoothstep(0.0, 1.0, rNorm));
-                    tint = mix(naturalWhite, tint, smoothstep(0.08, 0.40, tintSat));
+                    float isTinted = max(smoothstep(0.08, 0.40, tintSat), smoothstep(0.92, 0.65, tintPeak));
+                    tint = mix(naturalWhite, tint, isTinted);
                     tint *= uBaseColor;
 
                     // ---- crisp spotlight rim: full core, clean feathered edge ----

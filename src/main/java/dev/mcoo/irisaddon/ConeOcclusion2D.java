@@ -489,10 +489,10 @@ public final class ConeOcclusion2D {
             return;
         }
         HIT[1] = cross0;
-        putColor(HIT, 3, color1);
+        putColor(HIT, 3, liftBeaconColor(color1));
         if (glassLayers >= 2) {
             HIT[2] = cross1;
-            putColor(HIT, 6, color2);
+            putColor(HIT, 6, liftBeaconColor(color2));
         }
     }
 
@@ -544,7 +544,7 @@ public final class ConeOcclusion2D {
             return -1;
         }
         DyeColor dye = DyeColor.byName(path.substring(0, stained), DyeColor.WHITE);
-        return normalizeTint(dye.getTextureDiffuseColor());
+        return dye.getTextureDiffuseColor() & 0xFFFFFF;
     }
 
     private static String blockPath(BlockState state) {
@@ -555,28 +555,25 @@ public final class ConeOcclusion2D {
         return id.getPath();
     }
 
-    /** 把染色拉满亮度（最大通道 = 255），避免深色玻璃把光柱压暗。 */
-    private static int normalizeTint(int rgb) {
+    /** 仅在最终输出时温和提亮，保留原版信标色相比例且让黑/灰烟熏玻璃保持暗度。 */
+    private static int liftBeaconColor(int rgb) {
         int r = (rgb >> 16) & 0xFF;
         int g = (rgb >> 8) & 0xFF;
         int b = rgb & 0xFF;
-        int max = Math.max(r, Math.max(g, b));
-        if (max <= 0) {
-            return 0xFFFFFF;
-        }
-        return ((r * 255 / max) << 16) | ((g * 255 / max) << 8) | (b * 255 / max);
+        float peak = Math.max(r, Math.max(g, b)) / 255.0f;
+        float scale = peak > 0.20f ? (1.0f + (1.0f / peak - 1.0f) * 0.45f) : 1.0f;
+        int nr = Math.min(255, Math.round(r * scale));
+        int ng = Math.min(255, Math.round(g * scale));
+        int nb = Math.min(255, Math.round(b * scale));
+        return (nr << 16) | (ng << 8) | nb;
     }
 
-    /** 原版信标光柱混色：50/50 线性 RGB 平均后重新拉满峰值亮度，保证多层叠色自然且不发暗。 */
+    /** 原版信标光柱混色：在原始 DyeColor 空间做 50/50 线性 RGB 平均，与 BeaconBlockEntity 一致。 */
     private static int beaconMixTint(int current, int nextGlass) {
         int r = (((current >> 16) & 0xFF) + ((nextGlass >> 16) & 0xFF)) / 2;
         int g = (((current >> 8) & 0xFF) + ((nextGlass >> 8) & 0xFF)) / 2;
         int b = ((current & 0xFF) + (nextGlass & 0xFF)) / 2;
-        int max = Math.max(r, Math.max(g, b));
-        if (max <= 0) {
-            return 0xFFFFFF;
-        }
-        return ((r * 255 / max) << 16) | ((g * 255 / max) << 8) | (b * 255 / max);
+        return (r << 16) | (g << 8) | b;
     }
 
     private static float clamp(float value, float min, float max) {

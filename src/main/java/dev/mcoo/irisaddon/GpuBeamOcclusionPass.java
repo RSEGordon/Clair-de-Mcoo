@@ -96,25 +96,27 @@ public final class GpuBeamOcclusionPass {
             const float NO_CROSSING = 1.0e6;
             const ivec3 VOXEL_MASK = ivec3(255, 255, 255);
 
-            // DyeColor textureDiffuseColor, max channel normalised to 1.0 exactly like
-            // ConeOcclusion2D#normalizeTint (integer r*255/max, truncated).
+            // Exact vanilla Minecraft DyeColor.getTextureDiffuseColor() (sRGB 0..1),
+            // matching BeaconBlockEntity so single & multi-layer stained-glass mixing
+            // produces authentic Beacon colors (true forest green, royal blue, beacon
+            // purple, dark smoked black, etc.).
             const vec3 DYE_COLORS[16] = vec3[16](
-                vec3(0.9765, 1.0000, 0.9961), // 0 white
-                vec3(1.0000, 0.5137, 0.1176), // 1 orange
-                vec3(1.0000, 0.3922, 0.9490), // 2 magenta
-                vec3(0.2667, 0.8196, 1.0000), // 3 light_blue
-                vec3(1.0000, 0.8510, 0.2392), // 4 yellow
-                vec3(0.6431, 1.0000, 0.1569), // 5 lime
-                vec3(1.0000, 0.5725, 0.6980), // 6 pink
-                vec3(0.8667, 0.9647, 1.0000), // 7 gray
-                vec3(1.0000, 1.0000, 0.9608), // 8 light_gray
-                vec3(0.1412, 1.0000, 1.0000), // 9 cyan
-                vec3(0.7451, 0.2706, 1.0000), // 10 purple
-                vec3(0.3529, 0.4000, 1.0000), // 11 blue
-                vec3(1.0000, 0.6431, 0.3804), // 12 brown
-                vec3(0.7569, 1.0000, 0.1765), // 13 green
-                vec3(1.0000, 0.2627, 0.2157), // 14 red
-                vec3(0.8784, 0.8784, 1.0000)  // 15 black
+                vec3(0.9765, 1.0000, 0.9961), // 0 white      #F9FFFE
+                vec3(0.9765, 0.5020, 0.1137), // 1 orange     #F9801D
+                vec3(0.7804, 0.3059, 0.7412), // 2 magenta    #C74EBD
+                vec3(0.2275, 0.7020, 0.8549), // 3 light_blue #3AB3DA
+                vec3(0.9961, 0.8471, 0.2392), // 4 yellow     #FED83D
+                vec3(0.5020, 0.7804, 0.1216), // 5 lime       #80C71F
+                vec3(0.9529, 0.5451, 0.6667), // 6 pink       #F38BAA
+                vec3(0.2784, 0.3098, 0.3216), // 7 gray       #474F52
+                vec3(0.6157, 0.6157, 0.5922), // 8 light_gray #9D9D97
+                vec3(0.0863, 0.6118, 0.6118), // 9 cyan       #169C9C
+                vec3(0.5373, 0.1961, 0.7216), // 10 purple    #8932B8
+                vec3(0.2353, 0.2667, 0.6667), // 11 blue      #3C44AA
+                vec3(0.5137, 0.3294, 0.1961), // 12 brown     #835432
+                vec3(0.3686, 0.4863, 0.0863), // 13 green     #5E7C16
+                vec3(0.6902, 0.1804, 0.1490), // 14 red       #B02E26
+                vec3(0.1137, 0.1137, 0.1294)  // 15 black     #1D1D21
             );
 
             /** 1 字节体素编码取回（R8 存储，不用整型采样器）。 */
@@ -157,15 +159,22 @@ public final class GpuBeamOcclusionPass {
             }
 
             /**
-             * Vanilla Minecraft Beacon-style color mixing: 50/50 linear RGB average with
-             * peak normalisation so stacked stained glasses blend intuitively (e.g.
-             * red + blue -> purple, red + yellow -> orange, red + white -> pink) without
-             * darkening the spotlight beam.
+             * Exact vanilla Minecraft Beacon-style color mixing (ARGB.average in raw
+             * DyeColor space): (current + next) * 0.5 with zero premature normalization.
              */
             vec3 beaconMix(vec3 current, vec3 nextGlass) {
-                vec3 avg = 0.5 * (current + nextGlass);
-                float peak = max(max(avg.r, avg.g), avg.b);
-                return peak > 1.0e-4 ? avg / peak : vec3(1.0);
+                return 0.5 * (current + nextGlass);
+            }
+
+            /**
+             * Gentle output luminance lift applied ONCE after all beacon layers are mixed:
+             * keeps rich hues (green, blue, purple) vivid on dark walls while preserving
+             * exact vanilla hue ratios and keeping black/gray smoked glass genuinely dim.
+             */
+            vec3 liftBeaconColor(vec3 c) {
+                float peak = max(max(c.r, c.g), c.b);
+                float scale = peak > 0.20 ? mix(1.0, 1.0 / peak, 0.45) : 1.0;
+                return clamp(c * scale, vec3(0.0), vec3(1.0));
             }
 
             void writeDefault() {
@@ -322,8 +331,8 @@ public final class GpuBeamOcclusionPass {
                 }
 
                 outCut = vec4(cut, cross0, cross1, 1.0);
-                outCol1 = vec4(color1, 1.0);
-                outCol2 = vec4(color2, 1.0);
+                outCol1 = vec4(glassLayers >= 1 ? liftBeaconColor(color1) : vec3(1.0), 1.0);
+                outCol2 = vec4(glassLayers >= 2 ? liftBeaconColor(color2) : vec3(1.0), 1.0);
             }
             """;
     private int program = -1;
@@ -358,7 +367,10 @@ public final class GpuBeamOcclusionPass {
         if (failed) {
             return false;
         }
-        int requested = gridSize <= 0 ? IrisAddonConfig.DEFAULT_GRID_SIZE : gridSize;
+        int baseGrid = gridSize <= 0 ? IrisAddonConfig.DEFAULT_GRID_SIZE : gridSize;
+        // GPU 4× 超采样（默认 64 -> 256×256，128 -> 512×512）：把墙面实体/方块阴影与彩色玻璃
+        // 投影分辨率提升 16 倍，彻底消除低分辨率遮挡图的锯齿台阶，同时显存仅 3~12 MB。
+        int requested = Math.max(64, Math.min(512, baseGrid * 4));
         try {
             if (program <= 0) {
                 int vertexShader = GlShaders.compile(GL20.GL_VERTEX_SHADER,

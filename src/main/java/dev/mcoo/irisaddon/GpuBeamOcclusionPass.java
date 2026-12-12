@@ -156,10 +156,16 @@ public final class GpuBeamOcclusionPass {
                 return hit ? bestT : -1.0;
             }
 
-            vec3 multiplyTint(vec3 a, vec3 b) {
-                vec3 mixed = a * b;
-                float peak = max(max(mixed.r, mixed.g), mixed.b);
-                return peak > 1.0e-4 ? mixed / peak : vec3(1.0);
+            /**
+             * Vanilla Minecraft Beacon-style color mixing: 50/50 linear RGB average with
+             * peak normalisation so stacked stained glasses blend intuitively (e.g.
+             * red + blue -> purple, red + yellow -> orange, red + white -> pink) without
+             * darkening the spotlight beam.
+             */
+            vec3 beaconMix(vec3 current, vec3 nextGlass) {
+                vec3 avg = 0.5 * (current + nextGlass);
+                float peak = max(max(avg.r, avg.g), avg.b);
+                return peak > 1.0e-4 ? avg / peak : vec3(1.0);
             }
 
             void writeDefault() {
@@ -227,7 +233,9 @@ public final class GpuBeamOcclusionPass {
                 float cross1 = NO_CROSSING;
                 vec3 color1 = vec3(1.0);
                 vec3 color2 = vec3(1.0);
+                vec3 runningColor = vec3(1.0);
                 int glassLayers = 0;
+                int lastGlassCode = -1;
 
                 int maxSteps = min(int(ceil(maxRayDist)) + 2, 260);
                 for (int i = 0; i < maxSteps; i++) {
@@ -252,16 +260,28 @@ public final class GpuBeamOcclusionPass {
                     }
                     if (code >= 3 && code <= 18) {
                         float axial = uAxialOrigin + t * axisCos;
+                        vec3 glassColor = DYE_COLORS[code - 3];
                         if (glassLayers == 0) {
                             if (axial > 0.05) {
                                 cross0 = axial;
-                                color1 = DYE_COLORS[code - 3];
+                                runningColor = glassColor;
+                                color1 = runningColor;
                                 glassLayers = 1;
+                                lastGlassCode = code;
                             }
-                        } else if (glassLayers == 1 && axial > cross0 + 0.05) {
-                            cross1 = axial;
-                            color2 = multiplyTint(color1, DYE_COLORS[code - 3]);
-                            glassLayers = 2;
+                        } else if (code != lastGlassCode && axial > cross0 + 0.05) {
+                            runningColor = beaconMix(runningColor, glassColor);
+                            if (glassLayers == 1) {
+                                cross1 = axial;
+                            }
+                            color2 = runningColor;
+                            glassLayers++;
+                            lastGlassCode = code;
+                        } else if (code == lastGlassCode && glassLayers >= 2) {
+                            // Passing through another block of the same glass keeps beacon-style
+                            // weighting towards the repeated color (just like stacking panes on a beacon).
+                            runningColor = beaconMix(runningColor, glassColor);
+                            color2 = runningColor;
                         }
                     }
                     if (tMax.x <= tMax.y && tMax.x <= tMax.z) {

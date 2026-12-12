@@ -389,9 +389,13 @@ public final class ConeOcclusion2D {
         if (maxDistance <= 0.0) {
             return;
         }
-        float[] crossings = new float[MAX_GLASS_LAYERS];
-        int[] tints = new int[MAX_GLASS_LAYERS];
-        int count = 0;
+        float cross0 = NO_CROSSING;
+        float cross1 = NO_CROSSING;
+        int color1 = 0xFFFFFF;
+        int color2 = 0xFFFFFF;
+        int runningColor = 0xFFFFFF;
+        int glassLayers = 0;
+        int lastGlassTint = -1;
         double progress = 0.0;
         for (int guard = 0; guard <= MAX_RAY_STEPS; guard++) {
             double remaining = maxDistance - progress;
@@ -411,7 +415,7 @@ public final class ConeOcclusion2D {
             double entityDistance = nearestEntityDistance(entityOccluders, from, to, origin);
             if (entityDistance < blockDistance && entityDistance <= maxDistance) {
                 HIT[0] = clamp((float) (axialOrigin + entityDistance * axisCos), 0.0f, coneLen);
-                writeGlassTints(crossings, tints, count);
+                writeGlassTints(cross0, cross1, color1, color2, glassLayers);
                 return;
             }
             if (!blockHit) {
@@ -423,18 +427,36 @@ public final class ConeOcclusion2D {
             BlockState state = level.getBlockState(pos);
             if (!isTransmissiveGlass(state)) {
                 HIT[0] = axial;
-                writeGlassTints(crossings, tints, count);
+                writeGlassTints(cross0, cross1, color1, color2, glassLayers);
                 return;
             }
-            if (count < MAX_GLASS_LAYERS && (count == 0 || axial > crossings[count - 1] + 1.0E-3f)) {
-                crossings[count] = axial;
-                tints[count] = tintOf(state);
-                count++;
+            int glassTint = stainedTintOf(state);
+            if (glassTint >= 0) {
+                if (glassLayers == 0) {
+                    if (axial > 0.05f) {
+                        cross0 = axial;
+                        runningColor = glassTint;
+                        color1 = runningColor;
+                        glassLayers = 1;
+                        lastGlassTint = glassTint;
+                    }
+                } else if (glassTint != lastGlassTint && axial > cross0 + 0.05f) {
+                    runningColor = beaconMixTint(runningColor, glassTint);
+                    if (glassLayers == 1) {
+                        cross1 = axial;
+                    }
+                    color2 = runningColor;
+                    glassLayers++;
+                    lastGlassTint = glassTint;
+                } else if (glassTint == lastGlassTint && glassLayers >= 2) {
+                    runningColor = beaconMixTint(runningColor, glassTint);
+                    color2 = runningColor;
+                }
             }
             double exit = exitDistance(from, direction, pos);
             progress += (exit > GLASS_PROGRESS ? exit : 0.5) + GLASS_PROGRESS;
         }
-        writeGlassTints(crossings, tints, count);
+        writeGlassTints(cross0, cross1, color1, color2, glassLayers);
     }
 
     /**
@@ -462,15 +484,14 @@ public final class ConeOcclusion2D {
         return best;
     }
 
-    private static void writeGlassTints(float[] crossings, int[] tints, int count) {        if (count <= 0) {
+    private static void writeGlassTints(float cross0, float cross1, int color1, int color2, int glassLayers) {
+        if (glassLayers <= 0) {
             return;
         }
-        HIT[1] = crossings[0];
-        int color1 = tints[0];
+        HIT[1] = cross0;
         putColor(HIT, 3, color1);
-        if (count > 1) {
-            HIT[2] = crossings[1];
-            int color2 = multiplyTint(color1, tints[1]);
+        if (glassLayers >= 2) {
+            HIT[2] = cross1;
             putColor(HIT, 6, color2);
         }
     }
@@ -512,15 +533,15 @@ public final class ConeOcclusion2D {
                 || path.endsWith("_stained_glass_pane");
     }
 
-    /** 玻璃的染色（0xRRGGBB，已拉满亮度）；普通玻璃返回白色。 */
-    private static int tintOf(BlockState state) {
+    /** 染色玻璃的染色（0xRRGGBB，已拉满亮度）；普通透明玻璃返回 {@code -1}（不占位不混色）。 */
+    private static int stainedTintOf(BlockState state) {
         String path = blockPath(state);
         if (path == null) {
-            return 0xFFFFFF;
+            return -1;
         }
         int stained = path.indexOf("_stained_");
         if (stained < 0) {
-            return 0xFFFFFF;
+            return -1;
         }
         DyeColor dye = DyeColor.byName(path.substring(0, stained), DyeColor.WHITE);
         return normalizeTint(dye.getTextureDiffuseColor());
@@ -546,16 +567,16 @@ public final class ConeOcclusion2D {
         return ((r * 255 / max) << 16) | ((g * 255 / max) << 8) | (b * 255 / max);
     }
 
-    /** 两层玻璃的颜色相乘（RGB 各通道相乘后重新拉满亮度）。 */
-    private static int multiplyTint(int a, int b) {
-        int r = ((a >> 16) & 0xFF) * ((b >> 16) & 0xFF) / 255;
-        int g = ((a >> 8) & 0xFF) * ((b >> 8) & 0xFF) / 255;
-        int bl = (a & 0xFF) * (b & 0xFF) / 255;
-        int max = Math.max(r, Math.max(g, bl));
+    /** 原版信标光柱混色：50/50 线性 RGB 平均后重新拉满峰值亮度，保证多层叠色自然且不发暗。 */
+    private static int beaconMixTint(int current, int nextGlass) {
+        int r = (((current >> 16) & 0xFF) + ((nextGlass >> 16) & 0xFF)) / 2;
+        int g = (((current >> 8) & 0xFF) + ((nextGlass >> 8) & 0xFF)) / 2;
+        int b = ((current & 0xFF) + (nextGlass & 0xFF)) / 2;
+        int max = Math.max(r, Math.max(g, b));
         if (max <= 0) {
             return 0xFFFFFF;
         }
-        return ((r * 255 / max) << 16) | ((g * 255 / max) << 8) | (bl * 255 / max);
+        return ((r * 255 / max) << 16) | ((g * 255 / max) << 8) | (b * 255 / max);
     }
 
     private static float clamp(float value, float min, float max) {

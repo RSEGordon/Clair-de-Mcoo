@@ -46,6 +46,8 @@ public final class IrisPipelineAccess {
 
     /**
      * 检查当前安装的 Iris 是否仍包含 1.11.2 的 {@code UndoReverseZFour} Mixin。
+     * <p>注意：绝不能用 {@code Class.forName} 加载 {@code @Mixin} 类（SpongeMixin 会直接拦截抛异常），
+     * 必须通过 {@code ClassLoader#getResource} 检查字节码资源是否存在。</p>
      * Iris 1.11.4+ 移除了它并改用 GLSL Depth Transformer，保留 MC 26.2 原生 Reverse-Z 深度缓冲。
      */
     private static boolean hasIrisUndoReverseZ() {
@@ -53,15 +55,18 @@ public final class IrisPipelineAccess {
         if (cached != null) {
             return cached;
         }
-        boolean found;
+        boolean found = false;
         try {
-            Class.forName("net.irisshaders.iris.mixin.UndoReverseZFour", false,
-                    Iris.class.getClassLoader());
-            found = true;
+            ClassLoader cl = Iris.class.getClassLoader();
+            if (cl != null) {
+                found = cl.getResource("net/irisshaders/iris/mixin/UndoReverseZFour.class") != null;
+            }
         } catch (Throwable ignored) {
             found = false;
         }
         undoReverseZPresent = found;
+        LOGGER.info("[mcoo_light_iris_addon] Iris 深度约定探测：hasUndoReverseZ={} (Iris 1.11.2=true, Iris 1.11.4+=false)",
+                found);
         return found;
     }
 

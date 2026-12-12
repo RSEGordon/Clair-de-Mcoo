@@ -1,0 +1,540 @@
+package dev.mcoo.irisaddon;
+
+import java.nio.ByteBuffer;
+
+import com.mojang.blaze3d.opengl.GlStateManager;
+import org.joml.Vector3f;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
+import org.lwjgl.opengl.GL13;
+import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL30;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * 纯 OpenGL 3.3 GPU DDA 遮挡 / 染色图烘焙 Pass（Round 2A）。
+ *
+ * <p>维护一个可复用的 {@code G×G} MRT FBO（{@code G = beam.gridSize}，默认 64，可选
+ * 32 / 64 / 128；尺寸变化自动重建），3 个 {@code RGBA32F} 颜色附件：</p>
+ * <ul>
+ *   <li>{@code color0} ({@code uOccCutTex})：{@code (cut, cross0, cross1, 1.0)}；</li>
+ *   <li>{@code color1} ({@code uOccCol1Tex})：{@code (col1.rgb, 1.0)}；</li>
+ *   <li>{@code color2} ({@code uOccCol2Tex})：{@code (col2.rgb, 1.0)}。</li>
+ * </ul>
+ *
+ * <p>全屏三角形片元着色器对每一条射线执行 <b>Amanatides &amp; Woo 3D 网格 DDA</b>：
+ * 从灯口沿 {@code normalize(axis + tanHalf*(ux*side + uy*side2))} 步进
+ * {@link GpuVoxelGrid} 的 3D 体素纹理，命中实心块（code 1）即为 {@code cut}；
+ * 穿过染色玻璃（code 3..18）记录最多两层交点与颜色（第二层与第一层相乘并重新拉满亮度，
+ * 与原 {@code BeamOcclusion.multiplyTint} 一致）。</p>
+ *
+ * <h2>为什么不会漂移</h2>
+ * <p>灯口世界坐标在 CPU 侧先用 {@code double} 减去滑窗整数原点，只把“相对滑窗”的小数值
+ * 传给着色器；纹素坐标再用 {@code (localCell + texelBase) & (255/127/255)} 还原，
+ * 单精度浮点在 20 万格外依然精确。</p>
+ *
+ * <h2>为什么没有边界黑边</h2>
+ * <p>片元把 {@code vUV} 转成圆盘坐标后，超出半径 1.04 的分量沿径向夹紧到 1.04，
+ * 相当于天然 radial clamp：{@code GL_LINEAR} 永远不会采到“圆外未发射射线”的零值。</p>
+ */
+public final class GpuBeamOcclusionPass {
+    private static final Logger LOGGER = LoggerFactory.getLogger(McooLightIrisAddon.MOD_ID);
+
+    /** 射线步数硬上限（与着色器一致）。 */
+    private static final int MAX_DDA_STEPS = 260;
+    private static final int[] DRAW_BUFFERS = {
+            GL30.GL_COLOR_ATTACHMENT0, GL30.GL_COLOR_ATTACHMENT1, GL30.GL_COLOR_ATTACHMENT2
+    };
+
+    private static final String VERTEX_SHADER = """
+            #version 330 core
+            out vec2 vUV;
+
+            void main() {
+                // Fullscreen triangle (no vertex buffer: gl_VertexID only).
+                vec2 p;
+                if (gl_VertexID == 0) {
+                    p = vec2(-1.0, -1.0);
+                } else if (gl_VertexID == 1) {
+                    p = vec2(3.0, -1.0);
+                } else {
+                    p = vec2(-1.0, 3.0);
+                }
+                vUV = p * 0.5 + 0.5;
+                gl_Position = vec4(p, 0.0, 1.0);
+            }
+            """;
+
+    private static final String FRAGMENT_SHADER = """
+            #version 330 core
+
+            in vec2 vUV;
+            layout(location = 0) out vec4 outCut;
+            layout(location = 1) out vec4 outCol1;
+            layout(location = 2) out vec4 outCol2;
+
+            uniform sampler3D uVoxelTex;
+            uniform ivec3 uTexelBase;
+            uniform vec3 uBoxMin;
+            uniform vec3 uBoxMax;
+            uniform vec3 uWorldOrigin;
+            uniform vec3 uAxis;
+            uniform vec3 uSide;
+            uniform vec3 uSide2;
+            uniform float uTanHalf;
+            uniform float uConeLen;
+            uniform float uAxialOrigin;
+
+            const float NO_CROSSING = 1.0e6;
+            const ivec3 VOXEL_MASK = ivec3(255, 127, 255);
+
+            // DyeColor textureDiffuseColor, max channel normalised to 1.0 exactly like
+            // ConeOcclusion2D#normalizeTint (integer r*255/max, truncated).
+            const vec3 DYE_COLORS[16] = vec3[16](
+                vec3(0.9765, 1.0000, 0.9961), // 0 white
+                vec3(1.0000, 0.5137, 0.1176), // 1 orange
+                vec3(1.0000, 0.3922, 0.9490), // 2 magenta
+                vec3(0.2667, 0.8196, 1.0000), // 3 light_blue
+                vec3(1.0000, 0.8510, 0.2392), // 4 yellow
+                vec3(0.6431, 1.0000, 0.1569), // 5 lime
+                vec3(1.0000, 0.5725, 0.6980), // 6 pink
+                vec3(0.8667, 0.9647, 1.0000), // 7 gray
+                vec3(1.0000, 1.0000, 0.9608), // 8 light_gray
+                vec3(0.1412, 1.0000, 1.0000), // 9 cyan
+                vec3(0.7451, 0.2706, 1.0000), // 10 purple
+                vec3(0.3529, 0.4000, 1.0000), // 11 blue
+                vec3(1.0000, 0.6431, 0.3804), // 12 brown
+                vec3(0.7569, 1.0000, 0.1765), // 13 green
+                vec3(1.0000, 0.2627, 0.2157), // 14 red
+                vec3(0.8784, 0.8784, 1.0000)  // 15 black
+            );
+
+            /** 1 字节体素编码取回（R8 存储，不用整型采样器）。 */
+            int sampleVoxel(ivec3 local) {
+                ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
+                float raw = texelFetch(uVoxelTex, texel, 0).r;
+                return int(floor(raw * 255.0 + 0.5));
+            }
+
+            vec3 multiplyTint(vec3 a, vec3 b) {
+                vec3 mixed = a * b;
+                float peak = max(max(mixed.r, mixed.g), mixed.b);
+                return peak > 1.0e-4 ? mixed / peak : vec3(1.0);
+            }
+
+            void writeDefault() {
+                outCut = vec4(uConeLen, NO_CROSSING, NO_CROSSING, 1.0);
+                outCol1 = vec4(1.0);
+                outCol2 = vec4(1.0);
+            }
+
+            vec3 safeDirection(vec3 d) {
+                return vec3(
+                    abs(d.x) < 1.0e-8 ? (d.x < 0.0 ? -1.0e-8 : 1.0e-8) : d.x,
+                    abs(d.y) < 1.0e-8 ? (d.y < 0.0 ? -1.0e-8 : 1.0e-8) : d.y,
+                    abs(d.z) < 1.0e-8 ? (d.z < 0.0 ? -1.0e-8 : 1.0e-8) : d.z);
+            }
+
+            void main() {
+                vec2 disk = vUV * 2.0 - 1.0;
+                float radius = length(disk);
+                if (radius > 1.04) {
+                    disk *= 1.04 / radius;
+                }
+
+                vec3 dir = normalize(uAxis + uTanHalf * (disk.x * uSide + disk.y * uSide2));
+                float axisCos = max(dot(dir, uAxis), 1.0e-4);
+                float maxRayDist = (uConeLen - uAxialOrigin) / axisCos;
+                if (maxRayDist <= 1.0e-4) {
+                    writeDefault();
+                    return;
+                }
+
+                vec3 safeDir = safeDirection(dir);
+                vec3 invDir = 1.0 / safeDir;
+                vec3 near3 = (uBoxMin - uWorldOrigin) * invDir;
+                vec3 far3 = (uBoxMax - uWorldOrigin) * invDir;
+                vec3 tNear = min(near3, far3);
+                vec3 tFar = max(near3, far3);
+                float tEnter = max(max(tNear.x, tNear.y), tNear.z);
+                float tExit = min(min(tFar.x, tFar.y), tFar.z);
+                tEnter = max(tEnter, 0.0);
+                tExit = min(tExit, maxRayDist);
+                if (tExit <= tEnter + 1.0e-4) {
+                    writeDefault();
+                    return;
+                }
+
+                ivec3 boxMin = ivec3(floor(uBoxMin + vec3(1.0e-3)));
+                ivec3 boxMax = ivec3(ceil(uBoxMax - vec3(1.0e-3)));
+                float t = tEnter + 1.0e-4;
+                vec3 entry = uWorldOrigin + dir * t;
+                ivec3 cell = clamp(ivec3(floor(entry)), boxMin, boxMax - ivec3(1));
+
+                ivec3 stepDir = ivec3(dir.x >= 0.0 ? 1 : -1, dir.y >= 0.0 ? 1 : -1, dir.z >= 0.0 ? 1 : -1);
+                vec3 delta = abs(invDir);
+                vec3 boundary = vec3(
+                    dir.x >= 0.0 ? float(cell.x + 1) : float(cell.x),
+                    dir.y >= 0.0 ? float(cell.y + 1) : float(cell.y),
+                    dir.z >= 0.0 ? float(cell.z + 1) : float(cell.z));
+                vec3 tMax = vec3(
+                    t + (boundary.x - entry.x) / safeDir.x,
+                    t + (boundary.y - entry.y) / safeDir.y,
+                    t + (boundary.z - entry.z) / safeDir.z);
+
+                float cut = uConeLen;
+                float cross0 = NO_CROSSING;
+                float cross1 = NO_CROSSING;
+                vec3 color1 = vec3(1.0);
+                vec3 color2 = vec3(1.0);
+                int glassLayers = 0;
+
+                int maxSteps = min(int(ceil(maxRayDist)) + 2, 260);
+                for (int i = 0; i < maxSteps; i++) {
+                    if (t > tExit) {
+                        break;
+                    }
+                    if (any(lessThan(cell, boxMin)) || any(greaterThanEqual(cell, boxMax))) {
+                        break;
+                    }
+                    int code = sampleVoxel(cell);
+                    if (code == 1) {
+                        cut = uAxialOrigin + t * axisCos;
+                        break;
+                    }
+                    if (code >= 3 && code <= 18) {
+                        float axial = uAxialOrigin + t * axisCos;
+                        if (glassLayers == 0) {
+                            if (axial > 0.05) {
+                                cross0 = axial;
+                                color1 = DYE_COLORS[code - 3];
+                                glassLayers = 1;
+                            }
+                        } else if (glassLayers == 1 && axial > cross0 + 0.05) {
+                            cross1 = axial;
+                            color2 = multiplyTint(color1, DYE_COLORS[code - 3]);
+                            glassLayers = 2;
+                        }
+                    }
+                    if (tMax.x <= tMax.y && tMax.x <= tMax.z) {
+                        cell.x += stepDir.x;
+                        t = tMax.x;
+                        tMax.x += delta.x;
+                    } else if (tMax.y <= tMax.z) {
+                        cell.y += stepDir.y;
+                        t = tMax.y;
+                        tMax.y += delta.y;
+                    } else {
+                        cell.z += stepDir.z;
+                        t = tMax.z;
+                        tMax.z += delta.z;
+                    }
+                }
+
+                outCut = vec4(cut, cross0, cross1, 1.0);
+                outCol1 = vec4(color1, 1.0);
+                outCol2 = vec4(color2, 1.0);
+            }
+            """;
+
+    private int program = -1;
+    private int vao = -1;
+    private int framebuffer = -1;
+    private final int[] textures = {-1, -1, -1};
+    private int size = -1;
+    private boolean failed;
+    private boolean loggedBake;
+    private long lastBakeNanos;
+
+    private int uniformVoxelTex = -1;
+    private int uniformTexelBase = -1;
+    private int uniformBoxMin = -1;
+    private int uniformBoxMax = -1;
+    private int uniformWorldOrigin = -1;
+    private int uniformAxis = -1;
+    private int uniformSide = -1;
+    private int uniformSide2 = -1;
+    private int uniformTanHalf = -1;
+    private int uniformConeLen = -1;
+    private int uniformAxialOrigin = -1;
+
+    /**
+     * 确保程序 / FBO / 3 张 RGBA32F 附件就绪；{@code gridSize} 变化时重建附件。
+     */
+    public boolean ensureInitialized(int gridSize) {
+        if (failed) {
+            return false;
+        }
+        int requested = gridSize <= 0 ? IrisAddonConfig.DEFAULT_GRID_SIZE : gridSize;
+        try {
+            if (program <= 0) {
+                int vertexShader = GlShaders.compile(GL20.GL_VERTEX_SHADER,
+                        "mcoo_gpu_dda.vsh", VERTEX_SHADER);
+                int fragmentShader = GlShaders.compile(GL20.GL_FRAGMENT_SHADER,
+                        "mcoo_gpu_dda.fsh", FRAGMENT_SHADER);
+                program = GlShaders.link("mcoo_gpu_dda", vertexShader, fragmentShader);
+                uniformVoxelTex = GlStateManager._glGetUniformLocation(program, "uVoxelTex");
+                uniformTexelBase = GlStateManager._glGetUniformLocation(program, "uTexelBase");
+                uniformBoxMin = GlStateManager._glGetUniformLocation(program, "uBoxMin");
+                uniformBoxMax = GlStateManager._glGetUniformLocation(program, "uBoxMax");
+                uniformWorldOrigin = GlStateManager._glGetUniformLocation(program, "uWorldOrigin");
+                uniformAxis = GlStateManager._glGetUniformLocation(program, "uAxis");
+                uniformSide = GlStateManager._glGetUniformLocation(program, "uSide");
+                uniformSide2 = GlStateManager._glGetUniformLocation(program, "uSide2");
+                uniformTanHalf = GlStateManager._glGetUniformLocation(program, "uTanHalf");
+                uniformConeLen = GlStateManager._glGetUniformLocation(program, "uConeLen");
+                uniformAxialOrigin = GlStateManager._glGetUniformLocation(program, "uAxialOrigin");
+                if (program <= 0 || uniformVoxelTex < 0 || uniformTexelBase < 0 || uniformBoxMin < 0
+                        || uniformBoxMax < 0 || uniformWorldOrigin < 0 || uniformAxis < 0
+                        || uniformSide < 0 || uniformSide2 < 0 || uniformTanHalf < 0
+                        || uniformConeLen < 0 || uniformAxialOrigin < 0) {
+                    throw new IllegalStateException("GPU DDA 程序 / uniform 缺失 program=" + program);
+                }
+                vao = GlStateManager._glGenVertexArrays();
+                if (vao <= 0) {
+                    throw new IllegalStateException("GPU DDA VAO 创建失败");
+                }
+            }
+            if (framebuffer > 0 && size == requested) {
+                return true;
+            }
+            destroyTargets();
+            for (int i = 0; i < 3; i++) {
+                textures[i] = createTargetTexture(requested);
+            }
+            createFramebuffer(requested);
+            size = requested;
+            LOGGER.info("GPU DDA 遮挡 Pass 就绪：{}×{} 圆盘射线，3× RGBA32F MRT（GL_LINEAR / "
+                            + "GL_CLAMP_TO_EDGE），最多 {} 步 Amanatides & Woo DDA",
+                    requested, requested, MAX_DDA_STEPS);
+            return true;
+        } catch (Throwable throwable) {
+            LOGGER.error("GPU DDA 遮挡 Pass 初始化失败，遮挡退回 CPU 路径", throwable);
+            destroy();
+            failed = true;
+            return false;
+        }
+    }
+
+    private static int createTargetTexture(int targetSize) {
+        int texture = GlStateManager._genTexture();
+        if (texture <= 0) {
+            throw new IllegalStateException("GPU DDA glGenTextures 返回 0");
+        }
+        GlStateManager._activeTexture(GL13.GL_TEXTURE1);
+        GlStateManager._bindTexture(0);
+        GlStateManager._bindTexture(texture);
+        GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+        GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+        GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+        GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RGBA32F, targetSize, targetSize,
+                0, GL11.GL_RGBA, GL11.GL_FLOAT, (ByteBuffer) null);
+        GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+        return texture;
+    }
+
+    private void createFramebuffer(int targetSize) throws IllegalStateException {
+        int previousFramebuffer = GlStateManager._getInteger(GL30.GL_FRAMEBUFFER_BINDING);
+        try {
+            framebuffer = GlStateManager.glGenFramebuffers();
+            if (framebuffer <= 0) {
+                throw new IllegalStateException("GPU DDA glGenFramebuffers 返回 0");
+            }
+            GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
+            for (int i = 0; i < 3; i++) {
+                GlStateManager._glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,
+                        GL30.GL_COLOR_ATTACHMENT0 + i, GL11.GL_TEXTURE_2D, textures[i], 0);
+            }
+            GL20.glDrawBuffers(DRAW_BUFFERS);
+            GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+            int status = GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
+            if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
+                throw new IllegalStateException("GPU DDA FBO incomplete: 0x" + Integer.toHexString(status)
+                        + " size=" + targetSize);
+            }
+        } finally {
+            // Never leak the bake FBO into the caller's screen-space pass.
+            GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, previousFramebuffer);
+        }
+    }
+
+    /**
+     * 用 GPU DDA 实时烘焙一盏灯的遮挡 / 染色图。成功返回 {@code true}，随后
+     * {@link #cutTexture()} / {@link #color1Texture()} / {@link #color2Texture()} 可直接绑定采样。
+     */
+    public boolean bake(VolumetricBeam beam, GpuVoxelGrid grid) {
+        if (beam == null || grid == null || !grid.isReady()) {
+            return false;
+        }
+        if (!ensureInitialized(IrisAddonConfig.beamGridSize())) {
+            return false;
+        }
+        try {
+            long started = System.nanoTime();
+            Vector3f axis = new Vector3f(beam.axis()).normalize();
+            Vector3f[] basis = VolumetricBeam.basis(axis);
+            Vector3f side = basis[0];
+            Vector3f side2 = basis[1];
+            float tanHalf = beam.tanHalf();
+            if (!(tanHalf > 0.0F) || !Float.isFinite(tanHalf)) {
+                return false;
+            }
+            float coneLen = beam.coneLength();
+            float axialOrigin = -beam.startOffset();
+            float originX = (float) (beam.originX() - grid.minBlockX());
+            float originY = (float) (beam.originY() - grid.minBlockY());
+            float originZ = (float) (beam.originZ() - grid.minBlockZ());
+            float boxMaxX = grid.maxBlockX() - grid.minBlockX() + 1;
+            float boxMaxY = grid.maxBlockY() - grid.minBlockY() + 1;
+            float boxMaxZ = grid.maxBlockZ() - grid.minBlockZ() + 1;
+
+            int previousFramebuffer = GlStateManager._getInteger(GL30.GL_FRAMEBUFFER_BINDING);
+            int[] viewport = new int[4];
+            GL11.glGetIntegerv(GL11.GL_VIEWPORT, viewport);
+            int previousProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
+            int previousVao = GlStateManager._getInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+            try {
+                GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+                GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
+                GlStateManager._viewport(0, 0, size, size);
+                GlStateManager._disableScissorTest();
+                GlStateManager._disableDepthTest();
+                GlStateManager._depthMask(false);
+                GlStateManager._disableBlend(0);
+                GlStateManager._disableCull();
+                GlStateManager._colorMask(0, 0xF);
+
+                GlStateManager._glUseProgram(program);
+                GL20.glUniform1i(uniformVoxelTex, grid.textureUnit());
+                GL20.glUniform3i(uniformTexelBase,
+                        grid.texelBaseX(), grid.texelBaseY(), grid.texelBaseZ());
+                GL20.glUniform3f(uniformBoxMin, 0.0F, 0.0F, 0.0F);
+                GL20.glUniform3f(uniformBoxMax, boxMaxX, boxMaxY, boxMaxZ);
+                GL20.glUniform3f(uniformWorldOrigin, originX, originY, originZ);
+                GL20.glUniform3f(uniformAxis, axis.x, axis.y, axis.z);
+                GL20.glUniform3f(uniformSide, side.x, side.y, side.z);
+                GL20.glUniform3f(uniformSide2, side2.x, side2.y, side2.z);
+                GL20.glUniform1f(uniformTanHalf, tanHalf);
+                GL20.glUniform1f(uniformConeLen, coneLen);
+                GL20.glUniform1f(uniformAxialOrigin, axialOrigin);
+
+                GlStateManager._activeTexture(GL13.GL_TEXTURE0 + grid.textureUnit());
+                GL11.glBindTexture(GL12.GL_TEXTURE_3D, grid.textureId());
+                GlStateManager._glBindVertexArray(vao);
+                GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
+            } finally {
+                GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
+                GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+                GlStateManager._glBindVertexArray(previousVao > 0 ? previousVao : 0);
+                GlStateManager._glUseProgram(previousProgram > 0 ? previousProgram : 0);
+                GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+                GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, previousFramebuffer);
+                GlStateManager._viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+                GlStateManager._depthMask(true);
+                GlStateManager._enableDepthTest();
+                GlStateManager._enableCull();
+                GlStateManager._colorMask(0, 0xF);
+                // The caller re-applies beginBeamState(), but restore blend here too so a
+                // failed bake can never leave the following beam draw in overwrite mode.
+                GlStateManager._enableBlend(0);
+                GlStateManager._blendFuncSeparate(
+                        GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_COLOR,
+                        GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_COLOR);
+            }
+            lastBakeNanos = System.nanoTime() - started;
+            if (!loggedBake) {
+                loggedBake = true;
+                LOGGER.info("GPU DDA 遮挡烘焙已激活：grid={}×{}，体素滑窗包围盒 [{},{}]×[{},{}]×[{},{}]，"
+                                + "首帧耗时 {} µs",
+                        size, size,
+                        grid.minBlockX(), grid.maxBlockX(), grid.minBlockY(), grid.maxBlockY(),
+                        grid.minBlockZ(), grid.maxBlockZ(), lastBakeNanos / 1000L);
+            }
+            return true;
+        } catch (Throwable throwable) {
+            failed = true;
+            LOGGER.error("GPU DDA 烘焙失败，本帧光束退回无 GPU 遮挡", throwable);
+            return false;
+        }
+    }
+
+    public int cutTexture() {
+        return textures[0];
+    }
+
+    public int color1Texture() {
+        return textures[1];
+    }
+
+    public int color2Texture() {
+        return textures[2];
+    }
+
+    public int gridSize() {
+        return size;
+    }
+
+    public long lastBakeNanos() {
+        return lastBakeNanos;
+    }
+
+    private void destroyTargets() {
+        if (framebuffer > 0) {
+            try {
+                GlStateManager._glDeleteFramebuffers(framebuffer);
+            } catch (Throwable ignored) {
+                // GL context may already be gone.
+            }
+            framebuffer = -1;
+        }
+        for (int i = 0; i < 3; i++) {
+            if (textures[i] > 0) {
+                try {
+                    GlStateManager._deleteTexture(textures[i]);
+                } catch (Throwable ignored) {
+                    // GL context may already be gone.
+                }
+                textures[i] = -1;
+            }
+        }
+        size = -1;
+    }
+
+    public void destroy() {
+        destroyTargets();
+        if (vao > 0) {
+            try {
+                GL30.glDeleteVertexArrays(vao);
+            } catch (Throwable ignored) {
+                // GL context may already be gone.
+            }
+            vao = -1;
+        }
+        if (program > 0) {
+            try {
+                GlStateManager.glDeleteProgram(program);
+            } catch (Throwable ignored) {
+                // GL context may already be gone.
+            }
+            program = -1;
+        }
+        uniformVoxelTex = -1;
+        uniformTexelBase = -1;
+        uniformBoxMin = -1;
+        uniformBoxMax = -1;
+        uniformWorldOrigin = -1;
+        uniformAxis = -1;
+        uniformSide = -1;
+        uniformSide2 = -1;
+        uniformTanHalf = -1;
+        uniformConeLen = -1;
+        uniformAxialOrigin = -1;
+        loggedBake = false;
+        failed = false;
+        lastBakeNanos = 0L;
+    }
+}

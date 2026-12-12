@@ -76,8 +76,12 @@ public final class VolumetricBeamCollector {
         double originZ = entityZ + localOrigin.z();
         Vector3f axis = new Vector3f(direction).normalize();
         float startOffset = VolumetricBeam.SEARCHLIGHT_START_OFFSET;
-        ConeOcclusion2D.Grid grid = ConeOcclusion2D.observe(pos, originX, originY, originZ,
-                axis, range, angleDeg, startOffset);
+        // Round 2A: the default GPU backend bakes the occlusion map from the 3D voxel
+        // window every frame, so the CPU disk raycaster is only fed in cpu mode.
+        ConeOcclusion2D.Grid grid = IrisAddonConfig.beamOcclusionGpu()
+                ? null
+                : ConeOcclusion2D.observe(pos, originX, originY, originZ,
+                        axis, range, angleDeg, startOffset);
         float brightness = brightnessPercent / 100.0f;
         add(new VolumetricBeam(originX, originY, originZ, axis, range, angleDeg, startOffset,
                 1.0f, 1.0f, 1.0f, brightness, grid));

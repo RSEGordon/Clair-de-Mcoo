@@ -29,14 +29,17 @@ public final class IrisAddonConfig {
     private static final String FILE_NAME = "mcoo_light_iris_addon.properties";
     private static final long RELOAD_CHECK_INTERVAL_NANOS = 1_000_000_000L;
 
-    public static final int[] GRID_OPTIONS = {8, 12, 16};
-    public static final int DEFAULT_GRID_SIZE = 16;
+    public static final int[] GRID_OPTIONS = {16, 32, 64, 128};
+    public static final int DEFAULT_GRID_SIZE = 64;
 
     private static final String KEY_BEAM_ENABLED = "beam.enabled";
+    private static final String KEY_BEAM_OCCLUSION_MODE = "beam.occlusionMode";
     private static final String KEY_BEAM_GRID_SIZE = "beam.gridSize";
     private static final String KEY_BEAM_INTENSITY = "beam.intensity";
     private static final String KEY_BEAM_EDGE_SHARPNESS = "beam.edgeSharpness";
     private static final String KEY_BEAM_MAX_OPACITY = "beam.maxOpacity";
+    private static final String KEY_BEAM_SURFACE_LIGHT_ENABLED = "beam.surfaceLightEnabled";
+    private static final String KEY_BEAM_SURFACE_LIGHT_INTENSITY = "beam.surfaceLightIntensity";
     private static final String KEY_BLOOM_ENABLED = "bloom.enabled";
     private static final String KEY_BLOOM_MIN_BRIGHTNESS = "bloom.minBrightness";
     private static final String KEY_BLOOM_STRENGTH = "bloom.strength";
@@ -50,10 +53,16 @@ public final class IrisAddonConfig {
 
     // ---- Round 1: volumetric searchlight beam ----
     private static volatile boolean beamEnabled = true;
+    /** 遮挡后端：{@code gpu}（GPU 3D 体素 DDA）或 {@code cpu}（ConeOcclusion2D 兼容开关）。 */
+    private static volatile boolean beamOcclusionGpu = true;
     private static volatile int beamGridSize = DEFAULT_GRID_SIZE;
     private static volatile float beamIntensity = 1.0f;
     private static volatile float beamEdgeSharpness = 0.72f;
     private static volatile float beamMaxOpacity = 0.68f;
+
+    // ---- Round 2A: deferred spotlight surface illumination ----
+    private static volatile boolean beamSurfaceLightEnabled = true;
+    private static volatile float beamSurfaceLightIntensity = 1.0f;
 
     // ---- Migrated Phase 3: Block Display HDR bloom ----
     private static volatile boolean bloomEnabled = true;
@@ -92,10 +101,14 @@ public final class IrisAddonConfig {
             }
             read(path);
             loaded = true;
-            McooLightIrisAddon.LOGGER.info("附加模组配置已读取：beam.enabled={}, beam.gridSize={}, beam.intensity={}, "
-                            + "beam.edgeSharpness={}, beam.maxOpacity={}, bloom.enabled={}, bloom.minBrightness={}, "
-                            + "bloom.strength={}, bloom.radius={}, bloom.gamma={}, bloom.resolutionScale={}",
-                    beamEnabled, beamGridSize, beamIntensity, beamEdgeSharpness, beamMaxOpacity,
+            McooLightIrisAddon.LOGGER.info("附加模组配置已读取：beam.enabled={}, beam.occlusionMode={}, beam.gridSize={}, "
+                            + "beam.intensity={}, beam.edgeSharpness={}, beam.maxOpacity={}, "
+                            + "beam.surfaceLightEnabled={}, beam.surfaceLightIntensity={}, bloom.enabled={}, "
+                            + "bloom.minBrightness={}, bloom.strength={}, bloom.radius={}, bloom.gamma={}, "
+                            + "bloom.resolutionScale={}",
+                    beamEnabled, beamOcclusionGpu ? "gpu" : "cpu", beamGridSize,
+                    beamIntensity, beamEdgeSharpness, beamMaxOpacity,
+                    beamSurfaceLightEnabled, beamSurfaceLightIntensity,
                     bloomEnabled, bloomMinBrightness, bloomStrength, bloomRadius, bloomGamma,
                     bloomResolutionScale);
         } catch (Throwable throwable) {
@@ -130,8 +143,10 @@ public final class IrisAddonConfig {
             read(path);
             lastModified = modified;
             loaded = true;
-            McooLightIrisAddon.LOGGER.info("附加模组配置已热重载：beam.enabled={}, beam.gridSize={}, bloom.enabled={}",
-                    beamEnabled, beamGridSize, bloomEnabled);
+            McooLightIrisAddon.LOGGER.info("附加模组配置已热重载：beam.enabled={}, beam.occlusionMode={}, beam.gridSize={}, "
+                            + "beam.surfaceLightEnabled={}, bloom.enabled={}",
+                    beamEnabled, beamOcclusionGpu ? "gpu" : "cpu", beamGridSize,
+                    beamSurfaceLightEnabled, bloomEnabled);
         } catch (Throwable throwable) {
             logFailure("热重载", throwable);
         }
@@ -161,6 +176,11 @@ public final class IrisAddonConfig {
         return beamEnabled;
     }
 
+    /** {@code true} = GPU 3D 体素 DDA；{@code false} = CPU {@code ConeOcclusion2D} 兼容路径。 */
+    public static boolean beamOcclusionGpu() {
+        return beamOcclusionGpu;
+    }
+
     public static int beamGridSize() {
         return beamGridSize;
     }
@@ -175,6 +195,14 @@ public final class IrisAddonConfig {
 
     public static float beamMaxOpacity() {
         return beamMaxOpacity;
+    }
+
+    public static boolean beamSurfaceLightEnabled() {
+        return beamSurfaceLightEnabled;
+    }
+
+    public static float beamSurfaceLightIntensity() {
+        return beamSurfaceLightIntensity;
     }
 
     public static boolean bloomEnabled() {
@@ -225,9 +253,22 @@ public final class IrisAddonConfig {
         beamEnabled = value;
     }
 
-    /** 只接受 {@link #GRID_OPTIONS} 里的值；非法值按默认 16 处理。 */
+    /** {@code "gpu"} / {@code "cpu"}（大小写不敏感）；其它值保持默认 GPU。 */
+    public static void setBeamOcclusionMode(String value) {
+        beamOcclusionGpu = parseOcclusionMode(value, true);
+    }
+
+    /** 只接受 {@link #GRID_OPTIONS} 里的值；非法值按默认 64 处理。 */
     public static void setBeamGridSize(int value) {
         beamGridSize = sanitizeGridSize(value);
+    }
+
+    public static void setBeamSurfaceLightEnabled(boolean value) {
+        beamSurfaceLightEnabled = value;
+    }
+
+    public static void setBeamSurfaceLightIntensity(float value) {
+        beamSurfaceLightIntensity = clamp(value, 0.0f, 3.0f, 1.0f);
     }
 
     public static void setBeamIntensity(float value) {
@@ -301,10 +342,14 @@ public final class IrisAddonConfig {
                     trimmed.substring(split + 1).trim());
         }
         beamEnabled = parseBoolean(values.get(KEY_BEAM_ENABLED), true);
+        beamOcclusionGpu = parseOcclusionMode(values.get(KEY_BEAM_OCCLUSION_MODE), true);
         beamGridSize = sanitizeGridSize((int) parseFloat(values.get(KEY_BEAM_GRID_SIZE), DEFAULT_GRID_SIZE));
         beamIntensity = clamp(parseFloat(values.get(KEY_BEAM_INTENSITY), 1.0f), 0.1f, 3.0f, 1.0f);
         beamEdgeSharpness = clamp(parseFloat(values.get(KEY_BEAM_EDGE_SHARPNESS), 0.72f), 0.30f, 0.92f, 0.72f);
         beamMaxOpacity = clamp(parseFloat(values.get(KEY_BEAM_MAX_OPACITY), 0.68f), 0.20f, 0.90f, 0.68f);
+        beamSurfaceLightEnabled = parseBoolean(values.get(KEY_BEAM_SURFACE_LIGHT_ENABLED), true);
+        beamSurfaceLightIntensity = clamp(
+                parseFloat(values.get(KEY_BEAM_SURFACE_LIGHT_INTENSITY), 1.0f), 0.0f, 3.0f, 1.0f);
 
         bloomEnabled = parseBoolean(values.get(KEY_BLOOM_ENABLED), true);
         bloomMinBrightness = clamp(parseFloat(values.get(KEY_BLOOM_MIN_BRIGHTNESS), 8.0f), 0.0f, 15.0f, 8.0f);
@@ -321,10 +366,13 @@ public final class IrisAddonConfig {
 
     private static void writeDefaults() {
         beamEnabled = true;
+        beamOcclusionGpu = true;
         beamGridSize = DEFAULT_GRID_SIZE;
         beamIntensity = 1.0f;
         beamEdgeSharpness = 0.72f;
         beamMaxOpacity = 0.68f;
+        beamSurfaceLightEnabled = true;
+        beamSurfaceLightIntensity = 1.0f;
         bloomEnabled = true;
         bloomMinBrightness = 8.0f;
         bloomStrength = 1.0f;
@@ -342,17 +390,23 @@ public final class IrisAddonConfig {
         StringBuilder out = new StringBuilder();
         out.append("# Mcoo Light Iris Addon configuration (client-only; edits hot-reload within 1s)\n")
                 .append("# beam.enabled: master switch for the Iris volumetric searchlight beam path\n")
-                .append("# beam.gridSize: 2D disk ray grid per cone (8 / 12 / 16; 16 = smoothest)\n")
+                .append("# beam.occlusionMode: gpu (3D voxel DDA, default) | cpu (legacy 2D disk rays)\n")
+                .append("# beam.gridSize: disk ray grid per cone (16 / 32 / 64 / 128; 64 = default, 128 = 16384 rays)\n")
                 .append("# beam.intensity: beam radiance multiplier (0.1 .. 3.0)\n")
                 .append("# beam.edgeSharpness: rim start of the spotlight falloff (0.30 .. 0.92)\n")
                 .append("# beam.maxOpacity: Beer-Lambert transmission cap (0.20 .. 0.90)\n")
+                .append("# beam.surfaceLightEnabled: deferred spotlight pseudo-illumination on walls/ground\n")
+                .append("# beam.surfaceLightIntensity: spot light strength (0.0 .. 3.0)\n")
                 .append("# bloom.*: Block Display HDR bloom parameters\n")
                 .append("# flyme.*: reserved for Round 2/3 flymetothemcoo plane searchlights\n");
         out.append(KEY_BEAM_ENABLED).append('=').append(beamEnabled).append('\n');
+        out.append(KEY_BEAM_OCCLUSION_MODE).append('=').append(beamOcclusionGpu ? "gpu" : "cpu").append('\n');
         out.append(KEY_BEAM_GRID_SIZE).append('=').append(beamGridSize).append('\n');
         out.append(KEY_BEAM_INTENSITY).append('=').append(beamIntensity).append('\n');
         out.append(KEY_BEAM_EDGE_SHARPNESS).append('=').append(beamEdgeSharpness).append('\n');
         out.append(KEY_BEAM_MAX_OPACITY).append('=').append(beamMaxOpacity).append('\n');
+        out.append(KEY_BEAM_SURFACE_LIGHT_ENABLED).append('=').append(beamSurfaceLightEnabled).append('\n');
+        out.append(KEY_BEAM_SURFACE_LIGHT_INTENSITY).append('=').append(beamSurfaceLightIntensity).append('\n');
         out.append(KEY_BLOOM_ENABLED).append('=').append(bloomEnabled).append('\n');
         out.append(KEY_BLOOM_MIN_BRIGHTNESS).append('=').append(bloomMinBrightness).append('\n');
         out.append(KEY_BLOOM_STRENGTH).append('=').append(bloomStrength).append('\n');
@@ -373,6 +427,20 @@ public final class IrisAddonConfig {
             }
         }
         return DEFAULT_GRID_SIZE;
+    }
+
+    private static boolean parseOcclusionMode(String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        String value = raw.trim().toLowerCase(Locale.ROOT);
+        if ("gpu".equals(value)) {
+            return true;
+        }
+        if ("cpu".equals(value)) {
+            return false;
+        }
+        return fallback;
     }
 
     private static boolean parseBoolean(String raw, boolean fallback) {

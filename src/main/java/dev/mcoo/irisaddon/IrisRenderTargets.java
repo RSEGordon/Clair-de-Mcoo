@@ -11,6 +11,7 @@ import com.mojang.blaze3d.textures.GpuTexture;
 import net.irisshaders.iris.gl.framebuffer.GlFramebuffer;
 import net.minecraft.client.Minecraft;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL30;
 import org.slf4j.Logger;
@@ -48,6 +49,14 @@ public final class IrisRenderTargets {
     private int screenHeight = -1;
     private int width = -1;
     private int height = -1;
+
+    // ---------------------------------------------------------------------
+    // Round 2A: 原场景颜色副本（deferred spotlight surface illumination）
+    // 与 mainRenderTarget 同尺寸 RGBA8；每帧光束绘制前拷贝一次，绝不边读边写。
+    // ---------------------------------------------------------------------
+    private int sceneColorCopy = -1;
+    private int sceneColorCopyWidth = -1;
+    private int sceneColorCopyHeight = -1;
 
     // ---------------------------------------------------------------------
     // Emission Mask：RGBA16F 颜色 + 本地 DEPTH_COMPONENT24
@@ -319,6 +328,99 @@ public final class IrisRenderTargets {
     }
 
     /**
+     * 确保“原场景颜色副本”纹理存在且与最终画面同尺寸（{@code RGBA8}）。
+     *
+     * @return 可用返回 true
+     */
+    public boolean ensureSceneColorCopy(int targetWidth, int targetHeight) {
+        if (targetWidth <= 0 || targetHeight <= 0) {
+            return false;
+        }
+        if (sceneColorCopy > 0
+                && sceneColorCopyWidth == targetWidth
+                && sceneColorCopyHeight == targetHeight) {
+            return true;
+        }
+        destroySceneColorCopy();
+        try {
+            int texture = GlStateManager._genTexture();
+            if (texture <= 0) {
+                throw new IllegalStateException("sceneColorCopy glGenTextures 返回 0");
+            }
+            GlStateManager._activeTexture(GL13.GL_TEXTURE4);
+            GlStateManager._bindTexture(0);
+            GlStateManager._bindTexture(texture);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, targetWidth, targetHeight,
+                    0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+            sceneColorCopy = texture;
+            sceneColorCopyWidth = targetWidth;
+            sceneColorCopyHeight = targetHeight;
+            LOGGER.info("[mcoo_light_iris_addon] 延迟光斑：原场景颜色副本已分配 {}x{} RGBA8（unit 4）",
+                    targetWidth, targetHeight);
+            return true;
+        } catch (Throwable throwable) {
+            LOGGER.error("[mcoo_light_iris_addon] 延迟光斑：原场景颜色副本分配失败", throwable);
+            destroySceneColorCopy();
+            return false;
+        }
+    }
+
+    /**
+     * 把当前读帧缓冲（调用前必须是最终画面 FBO）的颜色拷进 {@link #sceneColorCopyTexture()}，
+     * 并把纹理绑定到 {@code GL_TEXTURE4} 供片元着色器采样。
+     *
+     * <p>用 {@code glCopyTexSubImage2D} 而不是 {@code glBlitFramebuffer}：只读一次最终画面，
+     * 不创建第二个 FBO，也不会在 Iris 自己的 FBO 缓存里制造 read/draw 绑定错位。</p>
+     */
+    public boolean copySceneColor(int targetWidth, int targetHeight) {
+        if (sceneColorCopy <= 0
+                || sceneColorCopyWidth != targetWidth
+                || sceneColorCopyHeight != targetHeight) {
+            return false;
+        }
+        try {
+            GlStateManager._activeTexture(GL13.GL_TEXTURE4);
+            GlStateManager._bindTexture(0);
+            GlStateManager._bindTexture(sceneColorCopy);
+            IrisPipelineAccess.drainGlErrors();
+            GL11.glCopyTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, 0, 0, targetWidth, targetHeight);
+            int error = GL11.glGetError();
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+            if (error != 0) {
+                LOGGER.warn("[mcoo_light_iris_addon] 延迟光斑：场景颜色拷贝 glError=0x{}",
+                        Integer.toHexString(error));
+                return false;
+            }
+            return true;
+        } catch (Throwable throwable) {
+            LOGGER.debug("[mcoo_light_iris_addon] 延迟光斑：场景颜色拷贝异常", throwable);
+            return false;
+        }
+    }
+
+    public int sceneColorCopyTexture() {
+        return sceneColorCopy;
+    }
+
+    private void destroySceneColorCopy() {
+        if (sceneColorCopy > 0) {
+            try {
+                GlStateManager._deleteTexture(sceneColorCopy);
+            } catch (Throwable ignored) {
+                // GL context may already be gone.
+            }
+            sceneColorCopy = -1;
+        }
+        sceneColorCopyWidth = -1;
+        sceneColorCopyHeight = -1;
+    }
+
+    /**
      * 取得“最终世界画面”的 FBO：颜色 attachment 直接指向
      * {@code mainRenderTarget().getColorTexture()} 的底层 GL 纹理。
      *
@@ -394,6 +496,7 @@ public final class IrisRenderTargets {
      */
     public void destroy() {
         destroyBloomTargets();
+        destroySceneColorCopy();
         destroyScreenFramebuffer();
         if (scratch != null) {
             try {
@@ -409,7 +512,7 @@ public final class IrisRenderTargets {
     }
 
     public boolean isAllocated() {
-        return scratch != null || screenFramebuffer != null || isBloomAllocated();
+        return scratch != null || screenFramebuffer != null || isBloomAllocated() || sceneColorCopy > 0;
     }
 
     public int width() {

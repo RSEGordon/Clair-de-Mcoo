@@ -12,6 +12,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector3f;
@@ -108,6 +109,8 @@ public final class VolumetricBeamRenderer {
             uniform sampler2D uOccCutTex;
             uniform sampler2D uOccCol1Tex;
             uniform sampler2D uOccCol2Tex;
+            uniform sampler2D uSceneColor;
+            uniform mat3 uInvViewRot;
             uniform vec2 uResolution;
             uniform int uReverseZ;
             uniform mat4 uInvProj;
@@ -117,6 +120,8 @@ public final class VolumetricBeamRenderer {
             uniform float uMaxOpacity;
             uniform float uEdgeSharpness;
             uniform int uHasOcclusion;
+            uniform int uSurfaceLightEnabled;
+            uniform float uSurfaceLightIntensity;
 
             uniform vec3 uApex;
             uniform vec3 uAxis;
@@ -127,6 +132,7 @@ public final class VolumetricBeamRenderer {
             uniform float uConeLen;
             uniform float uBrightness;
             uniform vec3 uBaseColor;
+            uniform vec3 uWorldOriginCamRel;
 
             const float INF = 1.0e6;
 
@@ -220,10 +226,30 @@ public final class VolumetricBeamRenderer {
                         : sceneDepth * 2.0 - 1.0;
                 vec4 sceneView = uInvProj * vec4(ndcXY, sceneNdcZ, 1.0);
                 float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
+                bool isSky = !(sceneView.w > 1.0e-6 && abs(sceneDepth - farValue) > 1.0e-7);
+                vec3 sceneViewPos = vec3(0.0);
                 float tScene = 1.0e9;
-                if (sceneView.w > 1.0e-6 && abs(sceneDepth - farValue) > 1.0e-7) {
-                    tScene = length(sceneView.xyz / sceneView.w);
+                if (!isSky) {
+                    sceneViewPos = sceneView.xyz / sceneView.w;
+                    tScene = length(sceneViewPos);
                 }
+
+                // ---- deferred surface reconstruction (camera-relative world) ----
+                // Evaluated before any discard so the 2x2 quad derivatives stay well
+                // defined for every fragment of the tile.
+                vec3 pSurf = uInvViewRot * sceneViewPos;
+                vec3 nRaw = cross(dFdx(pSurf), dFdy(pSurf));
+                float nLen = length(nRaw);
+                vec3 nSurf = nLen > 1.0e-8 ? nRaw / nLen : vec3(0.0, 1.0, 0.0);
+                if (dot(nSurf, -pSurf) < 0.0) {
+                    nSurf = -nSurf;
+                }
+                // Reject silhouettes and depth cliffs: derivatives across two surfaces
+                // would give a nonsense normal.
+                float depthJump = max(abs(dFdx(tScene)), abs(dFdy(tScene)));
+                bool surfaceOk = !isSky && nLen > 1.0e-8
+                        && depthJump < 1.0 + tScene * 0.03
+                        && !any(isnan(nSurf));
 
                 vec3 rayDir = normalize(vCamRelPos);
                 float tEnter;
@@ -319,12 +345,66 @@ public final class VolumetricBeamRenderer {
                 float saturation = (peak - minc) / max(peak, 1.0e-4);
                 radiance = mix(radiance, uFogColor * peak, 0.10 * (1.0 - saturation));
 
-                // Beer-Lambert transmission cap, then Screen blend.
-                vec3 outColor = (1.0 - exp(-radiance)) * uMaxOpacity;
-                if (max(max(outColor.r, outColor.g), outColor.b) < 1.0e-4) {
+                // ---- Beer-Lambert transmission cap ----
+                vec3 beamOut = (1.0 - exp(-radiance)) * uMaxOpacity;
+
+                // ---- deferred spotlight surface illumination ----
+                // Reuses the exact same G x G occlusion / stained-glass map that was
+                // just baked for this beam (GPU 3D voxel DDA by default).
+                vec3 litDelta = vec3(0.0);
+                if (uSurfaceLightEnabled != 0 && surfaceOk) {
+                    vec3 relSurf = pSurf - uApex;
+                    float axialSurf = dot(relSurf, uAxis);
+                    if (axialSurf > 0.25 && axialSurf < uConeLen) {
+                        vec3 perpSurf = relSurf - uAxis * axialSurf;
+                        float maxRSurf = max(uTanHalf * axialSurf, 1.0e-4);
+                        float uxSurf = dot(perpSurf, uSide) / maxRSurf;
+                        float uySurf = dot(perpSurf, uSide2) / maxRSurf;
+                        float rNormSurf = length(vec2(uxSurf, uySurf));
+                        if (rNormSurf < 1.0) {
+                            vec2 occUv = vec2(uxSurf, uySurf) * 0.5 + 0.5;
+                            vec4 occ = texture(uOccCutTex, occUv);
+                            vec3 col1 = texture(uOccCol1Tex, occUv).rgb;
+                            vec3 col2 = texture(uOccCol2Tex, occUv).rgb;
+
+                            // Voxel-sized tolerance: the lit wall itself sits at
+                            // axialSurf ~= occ.r, so bias the shadow test outward;
+                            // points well behind an occluder fall into real shadow.
+                            float shadowBias = 0.85;
+                            float shadowVis = 1.0 - smoothstep(
+                                    occ.r + shadowBias, occ.r + shadowBias + 1.0, axialSurf);
+                            if (uHasOcclusion == 0) {
+                                shadowVis = 1.0;
+                            }
+                            float k0 = smoothstep(occ.g - 0.18, occ.g + 0.18, axialSurf);
+                            float k1 = smoothstep(occ.b - 0.18, occ.b + 0.18, axialSurf);
+                            vec3 spotTint = mix(mix(vec3(1.0), col1, k0), col2, k1) * uBaseColor;
+
+                            float ndotl = max(0.0,
+                                    dot(nSurf, normalize(uWorldOriginCamRel - pSurf)));
+                            float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
+                            float rimSpot = 1.0 - smoothstep(edgeStart, 1.0, rNormSurf);
+                            float uSurf = clamp(axialSurf / max(uConeLen, 1.0), 0.0, 1.0);
+                            float distAtten = (1.0 - uSurf) / (1.0 + 0.0016 * axialSurf * axialSurf);
+                            float spotEnergy = ndotl * rimSpot * distAtten * shadowVis * uBrightness;
+                            vec3 spotLight = spotTint * spotEnergy * uSurfaceLightIntensity;
+
+                            // Keep the real block texture: multiply by the scene colour,
+                            // add a tiny lift so deep slate still shows its grain.
+                            vec3 sceneCol = texture(uSceneColor, screenUv).rgb;
+                            litDelta = sceneCol * spotLight * 1.55 + spotLight * 0.20;
+                            litDelta = litDelta / (1.0 + 0.60 * litDelta);
+                        }
+                    }
+                }
+
+                // Screen-blend safe composition of the volumetric beam and the spot.
+                litDelta = min(litDelta * 0.85, vec3(0.985));
+                vec3 finalOut = 1.0 - (1.0 - beamOut) * (1.0 - litDelta);
+                if (max(max(finalOut.r, finalOut.g), finalOut.b) < 1.0e-4) {
                     discard;
                 }
-                fragColor = vec4(outColor, 0.0);
+                fragColor = vec4(finalOut, 0.0);
             }
             """;
 
@@ -338,6 +418,10 @@ public final class VolumetricBeamRenderer {
     private boolean initialized;
     private boolean failed;
 
+    /** Round 2A：GPU 3D 体素滑窗 + GPU DDA 遮挡烘焙 Pass。 */
+    private final GpuVoxelGrid voxelGrid = new GpuVoxelGrid();
+    private final GpuBeamOcclusionPass gpuOcclusion = new GpuBeamOcclusionPass();
+
     // Vertex shader uniforms
     private int uniformViewProj = -1;
     private int uniformApex = -1;
@@ -349,6 +433,11 @@ public final class VolumetricBeamRenderer {
     private int uniformOccCutTex = -1;
     private int uniformOccCol1Tex = -1;
     private int uniformOccCol2Tex = -1;
+    private int uniformSceneColor = -1;
+    private int uniformInvViewRot = -1;
+    private int uniformSurfaceLightEnabled = -1;
+    private int uniformSurfaceLightIntensity = -1;
+    private int uniformWorldOriginCamRel = -1;
     private int uniformResolution = -1;
     private int uniformReverseZ = -1;
     private int uniformInvProj = -1;
@@ -368,6 +457,7 @@ public final class VolumetricBeamRenderer {
     private int uniformBaseColor = -1;
 
     private final FloatBuffer matrixBuffer = BufferUtils.createFloatBuffer(16);
+    private final FloatBuffer matrix3Buffer = BufferUtils.createFloatBuffer(9);
     private final Vector3f fogColor = new Vector3f();
 
     private boolean loggedFirstDraw;
@@ -397,6 +487,11 @@ public final class VolumetricBeamRenderer {
             uniformOccCutTex = GlStateManager._glGetUniformLocation(program, "uOccCutTex");
             uniformOccCol1Tex = GlStateManager._glGetUniformLocation(program, "uOccCol1Tex");
             uniformOccCol2Tex = GlStateManager._glGetUniformLocation(program, "uOccCol2Tex");
+            uniformSceneColor = GlStateManager._glGetUniformLocation(program, "uSceneColor");
+            uniformInvViewRot = GlStateManager._glGetUniformLocation(program, "uInvViewRot");
+            uniformSurfaceLightEnabled = GlStateManager._glGetUniformLocation(program, "uSurfaceLightEnabled");
+            uniformSurfaceLightIntensity = GlStateManager._glGetUniformLocation(program, "uSurfaceLightIntensity");
+            uniformWorldOriginCamRel = GlStateManager._glGetUniformLocation(program, "uWorldOriginCamRel");
             uniformResolution = GlStateManager._glGetUniformLocation(program, "uResolution");
             uniformReverseZ = GlStateManager._glGetUniformLocation(program, "uReverseZ");
             uniformInvProj = GlStateManager._glGetUniformLocation(program, "uInvProj");
@@ -426,7 +521,10 @@ public final class VolumetricBeamRenderer {
                     || uniformIntensity < 0 || uniformMaxOpacity < 0 || uniformEdgeSharpness < 0
                     || uniformHasOcclusion < 0 || uniformAxis < 0 || uniformSide < 0
                     || uniformSide2 < 0 || uniformCosHalf < 0 || uniformTanHalf < 0
-                    || uniformConeLen < 0 || uniformBrightness < 0 || uniformBaseColor < 0) {
+                    || uniformConeLen < 0 || uniformBrightness < 0 || uniformBaseColor < 0
+                    || uniformSceneColor < 0 || uniformInvViewRot < 0
+                    || uniformSurfaceLightEnabled < 0 || uniformSurfaceLightIntensity < 0
+                    || uniformWorldOriginCamRel < 0) {
                 throw new IllegalStateException("VolumetricBeamRenderer shader uniform missing");
             }
 
@@ -620,6 +718,15 @@ public final class VolumetricBeamRenderer {
         Vec3 eye = camera.position();
         readFogColor(minecraft.level, fogColor);
 
+        // Round 2A: keep the toroidal 3D voxel window in sync with the player before
+        // any beam is baked (per-frame budgeted section uploads).
+        if (minecraft.level != null && minecraft.player != null) {
+            if (voxelGrid.ensureInitialized()) {
+                voxelGrid.update(minecraft.level, minecraft.player.getX(),
+                        minecraft.player.getY(), minecraft.player.getZ());
+            }
+        }
+
         int previousFramebuffer = GlStateManager._getInteger(GL30.GL_FRAMEBUFFER_BINDING);
         GlFramebuffer screenTarget = renderTargets.screenFramebuffer();
         if (screenTarget == null) {
@@ -648,6 +755,15 @@ public final class VolumetricBeamRenderer {
             bindTextureUnit(GL13.GL_TEXTURE2, occCol1Texture);
             bindTextureUnit(GL13.GL_TEXTURE3, occCol2Texture);
 
+            // Round 2A: copy the finished scene colour once, before any beam writes to
+            // mainRenderTarget, so the deferred spot light can read the real block
+            // texture without ever reading and writing the same target.
+            boolean sceneCopied = false;
+            if (IrisAddonConfig.beamSurfaceLightEnabled()) {
+                sceneCopied = renderTargets.ensureSceneColorCopy(width, height)
+                        && renderTargets.copySceneColor(width, height);
+            }
+
             beginBeamState();
 
             GlStateManager._glBindVertexArray(vao);
@@ -658,10 +774,17 @@ public final class VolumetricBeamRenderer {
             matrixBuffer.clear();
             inverseProjection.get(matrixBuffer);
             GL20.glUniformMatrix4fv(uniformInvProj, false, matrixBuffer);
+            // mat3(transpose(viewRotation)) == inverse view rotation: view space -> world.
+            matrix3Buffer.clear();
+            viewRotation.get3x3(new Matrix3f()).transpose().get(matrix3Buffer);
+            GL20.glUniformMatrix3fv(uniformInvViewRot, false, matrix3Buffer);
             GL20.glUniform1i(uniformSceneDepth, 0);
             GL20.glUniform1i(uniformOccCutTex, 1);
             GL20.glUniform1i(uniformOccCol1Tex, 2);
             GL20.glUniform1i(uniformOccCol2Tex, 3);
+            GL20.glUniform1i(uniformSceneColor, 4);
+            GL20.glUniform1i(uniformSurfaceLightEnabled, sceneCopied ? 1 : 0);
+            GL20.glUniform1f(uniformSurfaceLightIntensity, IrisAddonConfig.beamSurfaceLightIntensity());
             GL20.glUniform2f(uniformResolution, (float) width, (float) height);
             GL20.glUniform1i(uniformReverseZ, reverseZ ? 1 : 0);
             GL20.glUniform3f(uniformFogColor, fogColor.x, fogColor.y, fogColor.z);
@@ -670,8 +793,26 @@ public final class VolumetricBeamRenderer {
             GL20.glUniform1f(uniformMaxOpacity, IrisAddonConfig.beamMaxOpacity());
             GL20.glUniform1f(uniformEdgeSharpness, IrisAddonConfig.beamEdgeSharpness());
 
+            boolean gpuMode = IrisAddonConfig.beamOcclusionGpu() && voxelGrid.isReady();
             for (VolumetricBeam beam : candidates) {
-                if (drawBeam(beam, eye, farPlane)) {
+                boolean gpuBaked = false;
+                if (gpuMode) {
+                    gpuBaked = gpuOcclusion.bake(beam, voxelGrid);
+                    // The bake pass rebinds FBO / program / VAO and disables cull, blend
+                    // and depth: restore everything the cone draw relies on (also after a
+                    // failed bake, which may have touched GL state already).
+                    IrisPipelineAccess.forceBindFramebuffer(screenTarget);
+                    GlStateManager._viewport(0, 0, width, height);
+                    GlStateManager._glUseProgram(program);
+                    GlStateManager._glBindVertexArray(vao);
+                    beginBeamState();
+                    if (gpuBaked) {
+                        bindTextureUnit(GL13.GL_TEXTURE1, gpuOcclusion.cutTexture());
+                        bindTextureUnit(GL13.GL_TEXTURE2, gpuOcclusion.color1Texture());
+                        bindTextureUnit(GL13.GL_TEXTURE3, gpuOcclusion.color2Texture());
+                    }
+                }
+                if (drawBeam(beam, eye, farPlane, gpuBaked)) {
                     drawnBeams++;
                 }
             }
@@ -680,9 +821,11 @@ public final class VolumetricBeamRenderer {
                 loggedFirstDraw = true;
                 LOGGER.info("Iris 通用体积光锥 Pass 已激活：candidates={} drawnBeams={} samples={} "
                                 + "target=mainRenderTarget({}x{}) depthSource={} reverseZ={} farPlane={} "
-                                + "gridSize={} intensity={} edgeSharpness={} maxOpacity={}",
+                                + "occlusionMode={} grid={} surfaceLight={} intensity={} edgeSharpness={} maxOpacity={}",
                         candidates.size(), drawnBeams, SAMPLES, width, height, depthSource, reverseZ,
-                        farPlane, occlusionSize, IrisAddonConfig.beamIntensity(),
+                        farPlane, gpuMode ? "gpu(3d-voxel-dda)" : "cpu(2d-disk)",
+                        gpuMode ? gpuOcclusion.gridSize() : occlusionSize,
+                        sceneCopied, IrisAddonConfig.beamIntensity(),
                         IrisAddonConfig.beamEdgeSharpness(), IrisAddonConfig.beamMaxOpacity());
             }
         } catch (Throwable throwable) {
@@ -703,8 +846,13 @@ public final class VolumetricBeamRenderer {
         GlStateManager._activeTexture(GL13.GL_TEXTURE0);
     }
 
-    /** 画一盏灯：上传该灯的 2D 圆盘遮挡图 + 逐灯 uniform + 一次 drawArrays。 */
-    private boolean drawBeam(VolumetricBeam beam, Vec3 eye, float farPlane) {
+    /**
+     * 画一盏灯：逐灯 uniform + 遮挡纹理绑定 + 一次 drawArrays。
+     *
+     * @param gpuOcclusionBound {@code true} 表示调用方刚刚用 GPU DDA 烘焙好这盏灯的
+     *                          {@code color0/1/2} 并已绑定到 unit 1..3，这里不再上传 CPU 圆盘数据
+     */
+    private boolean drawBeam(VolumetricBeam beam, Vec3 eye, float farPlane, boolean gpuOcclusionBound) {
         float brightness = beam.brightness();
         if (!(brightness > 0.0F) || Float.isNaN(brightness)) {
             return false;
@@ -728,6 +876,7 @@ public final class VolumetricBeamRenderer {
                 (float) (beam.originY() - eye.y),
                 (float) (beam.originZ() - eye.z))
                 .fma(beam.startOffset(), axis);
+        Vector3f originCamRel = new Vector3f(apex).fma(-beam.startOffset(), axis);
 
         float radiusScale = tanHalf * renderLength;
         Vector3f sideScaled = new Vector3f(side).mul(radiusScale);
@@ -747,13 +896,20 @@ public final class VolumetricBeamRenderer {
         GL20.glUniform1f(uniformConeLen, coneLen);
         GL20.glUniform1f(uniformBrightness, brightness);
         GL20.glUniform3f(uniformBaseColor, beam.baseR(), beam.baseG(), beam.baseB());
+        GL20.glUniform3f(uniformWorldOriginCamRel,
+                originCamRel.x, originCamRel.y, originCamRel.z);
 
-        ConeOcclusion2D.Grid grid = beam.occlusion();
-        if (grid != null && grid.size() == occlusionSize) {
+        if (gpuOcclusionBound) {
+            // The caller baked + bound this beam's GPU DDA occlusion map already.
             GL20.glUniform1i(uniformHasOcclusion, 1);
-            uploadOcclusion(grid);
         } else {
-            GL20.glUniform1i(uniformHasOcclusion, 0);
+            ConeOcclusion2D.Grid grid = beam.occlusion();
+            if (grid != null && grid.size() == occlusionSize) {
+                GL20.glUniform1i(uniformHasOcclusion, 1);
+                uploadOcclusion(grid);
+            } else {
+                GL20.glUniform1i(uniformHasOcclusion, 0);
+            }
         }
 
         GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, CONE_VERTEX_COUNT);
@@ -919,6 +1075,9 @@ public final class VolumetricBeamRenderer {
             program = -1;
         }
         destroyOcclusionTextures();
+        // Round 2A: release the 3D voxel texture and the GPU DDA MRT pass completely.
+        gpuOcclusion.destroy();
+        voxelGrid.destroy();
         if (vbo != -1) {
             try {
                 GlStateManager._glDeleteBuffers(vbo);
@@ -944,6 +1103,11 @@ public final class VolumetricBeamRenderer {
         uniformOccCutTex = -1;
         uniformOccCol1Tex = -1;
         uniformOccCol2Tex = -1;
+        uniformSceneColor = -1;
+        uniformInvViewRot = -1;
+        uniformSurfaceLightEnabled = -1;
+        uniformSurfaceLightIntensity = -1;
+        uniformWorldOriginCamRel = -1;
         uniformResolution = -1;
         uniformReverseZ = -1;
         uniformInvProj = -1;

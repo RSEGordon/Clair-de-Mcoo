@@ -3,10 +3,12 @@ package dev.mcoo.irisaddon;
 import java.nio.FloatBuffer;
 
 import com.mojang.blaze3d.opengl.GlStateManager;
+import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
@@ -70,22 +72,74 @@ public final class EmissionMaskRenderer {
 
             uniform sampler2D uBlockAtlas;
             uniform sampler2D uSceneDepth;
+            uniform sampler2D uFullDepth;
+            uniform sampler3D uVoxelTex;
             uniform mat4 uInvProj;
+            uniform mat4 uInvView;
+            uniform int uHasVoxelGrid;
+            uniform vec3 uCamMinusVoxelMin;
+            uniform ivec3 uVoxelSize;
+            uniform ivec3 uTexelBase;
             uniform vec2 uMaskResolution;
             uniform int uReverseZ;
             uniform float uDepthTolerance;
             uniform float uHdrGain;
 
+            const ivec3 VOXEL_MASK = ivec3(255, 127, 255);
+
+            int sampleWorldVoxel(vec3 camRelPos) {
+                if (uHasVoxelGrid == 0) {
+                    return 0;
+                }
+                ivec3 local = ivec3(floor(uCamMinusVoxelMin + camRelPos));
+                if (any(lessThan(local, ivec3(0))) || any(greaterThanEqual(local, uVoxelSize))) {
+                    return 0;
+                }
+                ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
+                return int(floor(texelFetch(uVoxelTex, texel, 0).r * 255.0 + 0.5));
+            }
+
             /**
              * 把 depth 纹理的 [0,1] 值按 Z 约定转成 NDC z，再用逆投影反推视图空间
-             * 线性距离。返回负值表示不可用（w 退化）。
+             * 位置与线性距离。
              */
-            float linearViewZ(vec2 ndcXY, float ndcZ) {
+            vec3 viewPosFromDepth(vec2 ndcXY, float depth, out bool valid) {
+                float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
+                if (abs(depth - farValue) < 1.0e-7) {
+                    valid = false;
+                    return vec3(0.0);
+                }
+                float ndcZ = (uReverseZ != 0) ? (1.0 - depth) * 2.0 - 1.0 : depth * 2.0 - 1.0;
                 vec4 view = uInvProj * vec4(ndcXY, ndcZ, 1.0);
                 if (abs(view.w) < 1.0e-6) {
-                    return -1.0;
+                    valid = false;
+                    return vec3(0.0);
                 }
-                return -view.z / view.w;
+                valid = true;
+                return view.xyz / view.w;
+            }
+
+            float effectiveSceneLinearZ(vec2 screenUv, vec2 ndcXY) {
+                bool opOk;
+                vec3 opPos = viewPosFromDepth(ndcXY, texture(uSceneDepth, screenUv).r, opOk);
+                float opZ = opOk ? -opPos.z : 1.0e9;
+
+                bool fullOk;
+                vec3 fullPos = viewPosFromDepth(ndcXY, texture(uFullDepth, screenUv).r, fullOk);
+                if (fullOk) {
+                    float fullZ = -fullPos.z;
+                    if (fullZ > 0.0 && fullZ + 0.04 < opZ) {
+                        // depthtex0 is closer than depthtex1: either glass/water (code >= 2)
+                        // or a translucent player/entity in air (code < 2).
+                        vec3 camOrigin = (uInvView * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+                        vec3 pFull = (uInvView * vec4(fullPos, 1.0)).xyz;
+                        int vCode = sampleWorldVoxel(pFull + normalize(pFull - camOrigin) * 0.04);
+                        if (vCode < 2) {
+                            return fullZ;
+                        }
+                    }
+                }
+                return opOk ? opZ : -1.0;
             }
 
             void main() {
@@ -96,20 +150,12 @@ public final class EmissionMaskRenderer {
                 }
 
                 vec2 screenUv = gl_FragCoord.xy / uMaskResolution;
-                float sceneDepth = texture(uSceneDepth, screenUv).r;
-                float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
-                bool skyOrFar = abs(sceneDepth - farValue) < 1.0e-7;
-                if (!skyOrFar) {
-                    vec2 ndcXY = screenUv * 2.0 - 1.0;
-                    float sceneNdcZ = (uReverseZ != 0)
-                            ? (1.0 - sceneDepth) * 2.0 - 1.0
-                            : sceneDepth * 2.0 - 1.0;
-                    float fragNdcZ = (uReverseZ != 0)
-                            ? (1.0 - gl_FragCoord.z) * 2.0 - 1.0
-                            : gl_FragCoord.z * 2.0 - 1.0;
-                    float sceneLinearZ = linearViewZ(ndcXY, sceneNdcZ);
-                    float fragLinearZ = linearViewZ(ndcXY, fragNdcZ);
-                    if (sceneLinearZ > 0.0 && fragLinearZ > sceneLinearZ + uDepthTolerance) {
+                vec2 ndcXY = screenUv * 2.0 - 1.0;
+                float sceneLinearZ = effectiveSceneLinearZ(screenUv, ndcXY);
+                if (sceneLinearZ > 0.0) {
+                    bool fragOk;
+                    vec3 fragPos = viewPosFromDepth(ndcXY, gl_FragCoord.z, fragOk);
+                    if (fragOk && (-fragPos.z) > sceneLinearZ + uDepthTolerance) {
                         discard;
                     }
                 }
@@ -192,7 +238,14 @@ public final class EmissionMaskRenderer {
     private int uniformViewProj = -1;
     private int uniformBlockAtlas = -1;
     private int uniformSceneDepth = -1;
+    private int uniformFullDepth = -1;
+    private int uniformVoxelTex = -1;
     private int uniformInvProj = -1;
+    private int uniformInvView = -1;
+    private int uniformHasVoxelGrid = -1;
+    private int uniformCamMinusVoxelMin = -1;
+    private int uniformVoxelSize = -1;
+    private int uniformTexelBase = -1;
     private int uniformMaskResolution = -1;
     private int uniformReverseZ = -1;
     private int uniformDepthTolerance = -1;
@@ -232,14 +285,23 @@ public final class EmissionMaskRenderer {
             uniformViewProj = GlStateManager._glGetUniformLocation(program, "uViewProj");
             uniformBlockAtlas = GlStateManager._glGetUniformLocation(program, "uBlockAtlas");
             uniformSceneDepth = GlStateManager._glGetUniformLocation(program, "uSceneDepth");
+            uniformFullDepth = GlStateManager._glGetUniformLocation(program, "uFullDepth");
+            uniformVoxelTex = GlStateManager._glGetUniformLocation(program, "uVoxelTex");
             uniformInvProj = GlStateManager._glGetUniformLocation(program, "uInvProj");
+            uniformInvView = GlStateManager._glGetUniformLocation(program, "uInvView");
+            uniformHasVoxelGrid = GlStateManager._glGetUniformLocation(program, "uHasVoxelGrid");
+            uniformCamMinusVoxelMin = GlStateManager._glGetUniformLocation(program, "uCamMinusVoxelMin");
+            uniformVoxelSize = GlStateManager._glGetUniformLocation(program, "uVoxelSize");
+            uniformTexelBase = GlStateManager._glGetUniformLocation(program, "uTexelBase");
             uniformMaskResolution = GlStateManager._glGetUniformLocation(program, "uMaskResolution");
             uniformReverseZ = GlStateManager._glGetUniformLocation(program, "uReverseZ");
             uniformDepthTolerance = GlStateManager._glGetUniformLocation(program, "uDepthTolerance");
             uniformHdrGain = GlStateManager._glGetUniformLocation(program, "uHdrGain");
             if (program <= 0 || uniformViewProj < 0 || uniformBlockAtlas < 0 || uniformSceneDepth < 0
-                    || uniformInvProj < 0 || uniformMaskResolution < 0 || uniformReverseZ < 0
-                    || uniformDepthTolerance < 0 || uniformHdrGain < 0) {
+                    || uniformFullDepth < 0 || uniformVoxelTex < 0 || uniformInvProj < 0
+                    || uniformInvView < 0 || uniformHasVoxelGrid < 0 || uniformCamMinusVoxelMin < 0
+                    || uniformVoxelSize < 0 || uniformTexelBase < 0 || uniformMaskResolution < 0
+                    || uniformReverseZ < 0 || uniformDepthTolerance < 0 || uniformHdrGain < 0) {
                 throw new IllegalStateException("EmissionMaskRenderer uniform/program 缺失");
             }
 
@@ -317,8 +379,9 @@ public final class EmissionMaskRenderer {
      */
     public boolean render(IrisRenderTargets targets, float[] mesh, int meshFloatCount, int vertexCount,
                           float[] solidMesh, int solidFloatCount, int solidVertexCount,
-                          Matrix4f viewProjection, Matrix4f inverseProjection,
-                          int sceneDepthId, int blockAtlasId, boolean reverseZ, float hdrGain) {
+                          Matrix4f viewProjection, Matrix4f inverseProjection, Matrix4f inverseView, Vec3 eye,
+                          int sceneDepthId, int fullDepthId, int blockAtlasId, GpuVoxelGrid voxelGrid,
+                          boolean reverseZ, float hdrGain) {
         boolean hasTextured = meshFloatCount > 0 && vertexCount > 0;
         boolean hasSolid = solidFloatCount > 0 && solidVertexCount > 0;
         if (targets == null || (!hasTextured && !hasSolid)) {
@@ -388,12 +451,46 @@ public final class EmissionMaskRenderer {
                 GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL30.GL_CLAMP_TO_EDGE);
             }
 
+            // 完整深度 (depthtex0, 含玩家实体) -> unit 2
+            GlStateManager._activeTexture(GL13.GL_TEXTURE2);
+            GlStateManager._bindTexture(0);
+            GlStateManager._bindTexture(fullDepthId > 0 ? fullDepthId : sceneDepthId);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL30.GL_CLAMP_TO_EDGE);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL30.GL_CLAMP_TO_EDGE);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL30.GL_TEXTURE_COMPARE_MODE, GL11.GL_NONE);
+
+            // 3D 体素网格 -> unit 5（用于区分玻璃/水与半透明玩家实体）
+            boolean voxelReady = voxelGrid != null && voxelGrid.isReady() && eye != null;
+            if (voxelReady) {
+                GlStateManager._activeTexture(GL13.GL_TEXTURE5);
+                GL11.glBindTexture(GL12.GL_TEXTURE_3D, voxelGrid.textureId());
+            }
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+
             if (hasTextured) {
             GlStateManager._glUseProgram(program);
             uploadMatrix(uniformViewProj, viewProjection);
             uploadMatrix(uniformInvProj, inverseProjection);
+            uploadMatrix(uniformInvView, inverseView);
             GlStateManager._glUniform1i(uniformBlockAtlas, 1);
             GlStateManager._glUniform1i(uniformSceneDepth, 0);
+            GlStateManager._glUniform1i(uniformFullDepth, 2);
+            GlStateManager._glUniform1i(uniformVoxelTex, 5);
+            GlStateManager._glUniform1i(uniformHasVoxelGrid, voxelReady ? 1 : 0);
+            if (voxelReady) {
+                GL20.glUniform3f(uniformCamMinusVoxelMin,
+                        (float) (eye.x - voxelGrid.minBlockX()),
+                        (float) (eye.y - voxelGrid.minBlockY()),
+                        (float) (eye.z - voxelGrid.minBlockZ()));
+                GL20.glUniform3i(uniformVoxelSize,
+                        voxelGrid.maxBlockX() - voxelGrid.minBlockX() + 1,
+                        voxelGrid.maxBlockY() - voxelGrid.minBlockY() + 1,
+                        voxelGrid.maxBlockZ() - voxelGrid.minBlockZ() + 1);
+                GL20.glUniform3i(uniformTexelBase,
+                        voxelGrid.texelBaseX(), voxelGrid.texelBaseY(), voxelGrid.texelBaseZ());
+            }
             GL20.glUniform2f(uniformMaskResolution, (float) width, (float) height);
             GL20.glUniform1i(uniformReverseZ, reverseZ ? 1 : 0);
             GL20.glUniform1f(uniformDepthTolerance, DEPTH_TOLERANCE);
@@ -415,10 +512,11 @@ public final class EmissionMaskRenderer {
             }
             if (hasSolid) {
                 // Round 2B: aircraft lamp lenses (untextured pure-colour emission).
+                // Use unit 2 (depthtex0) so aircraft hull & players always occlude lamp lenses.
                 GlStateManager._glUseProgram(solidProgram);
                 uploadMatrix(solidUniformViewProj, viewProjection);
                 uploadMatrix(solidUniformInvProj, inverseProjection);
-                GlStateManager._glUniform1i(solidUniformSceneDepth, 0);
+                GlStateManager._glUniform1i(solidUniformSceneDepth, 2);
                 GL20.glUniform2f(solidUniformMaskResolution, (float) width, (float) height);
                 GL20.glUniform1i(solidUniformReverseZ, reverseZ ? 1 : 0);
                 GL20.glUniform1f(solidUniformDepthTolerance, DEPTH_TOLERANCE);
@@ -444,6 +542,12 @@ public final class EmissionMaskRenderer {
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
             GlStateManager._glUseProgram(0);
+            GlStateManager._activeTexture(GL13.GL_TEXTURE5);
+            GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
+            GlStateManager._activeTexture(GL13.GL_TEXTURE2);
+            GlStateManager._bindTexture(0);
+            GlStateManager._activeTexture(GL13.GL_TEXTURE1);
+            GlStateManager._bindTexture(0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             GlStateManager._bindTexture(0);
             GlStateManager._colorMask(0, 0xF);

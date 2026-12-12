@@ -165,6 +165,13 @@ public final class IrisStageHooks {
                 logFailure("probe render3d+renderScreenOverlay", throwable);
             }
         }
+        // Keep the shared 3D voxel grid updated once per frame whenever beams OR bloom need
+        // glass-vs-player depth disambiguation (players render in depthtex0 only).
+        if (!VolumetricBeamCollector.candidates().isEmpty()
+                || IrisBloomCollector.hasGeometry()
+                || IrisLampFaceCollector.hasGeometry()) {
+            BEAM.syncVoxelGrid(Minecraft.getInstance());
+        }
         try {
             BEAM.render(pipeline, RENDER_TARGETS);
         } catch (Throwable throwable) {
@@ -186,7 +193,7 @@ public final class IrisStageHooks {
             IrisPointLightCollector.clear();
         }
         try {
-            BLOOM.render(pipeline, RENDER_TARGETS);
+            BLOOM.render(pipeline, RENDER_TARGETS, BEAM.voxelGrid());
         } catch (Throwable throwable) {
             logFailure("IrisBloomRenderer", throwable);
             IrisBloomCollector.clear();

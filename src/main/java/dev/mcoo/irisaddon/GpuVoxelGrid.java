@@ -435,6 +435,11 @@ public final class GpuVoxelGrid {
         if (glass != 0) {
             return glass;
         }
+        // Liquids (water/lava) are transmissive to beams & bloom just like clear glass,
+        // distinguishing them from translucent player entities (which stand in air = code 0).
+        if (!state.getFluidState().isEmpty() && state.getCollisionShape(level, mutablePos.set(blockX, blockY, blockZ)).isEmpty()) {
+            return 2;
+        }
         mutablePos.set(blockX, blockY, blockZ);
         if (!state.getCollisionShape(level, mutablePos).isEmpty()) {
             return 1;

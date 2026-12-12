@@ -43,6 +43,10 @@ public final class IrisBloomRenderer {
     private long frameCount;
 
     public void render(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets) {
+        render(pipeline, renderTargets, null);
+    }
+
+    public void render(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets, GpuVoxelGrid voxelGrid) {
         if (!IrisAddonConfig.bloomEnabled()) {
             // Round 4: BlockDisplays may still be collected for starbursts with bloom off;
             // never run the mask/blur/composite chain in that case.
@@ -93,6 +97,9 @@ public final class IrisBloomRenderer {
             return;
         }
         int depthId = glDepth.glId();
+        GpuTexture fullDepthTex = irisTargets.getDepthTexture();
+        int fullDepthId = (fullDepthTex instanceof GlTexture glFull && !fullDepthTex.isClosed() && glFull.glId() > 0)
+                ? glFull.glId() : depthId;
         String depthSource = depthTexture == irisTargets.getDepthTextureNoTranslucents()
                 ? "depthtex1(noTranslucents)" : "depthtex0(scene)";
         if ("depthtex0(scene)".equals(depthSource) && !loggedDepthFallback) {
@@ -136,6 +143,13 @@ public final class IrisBloomRenderer {
             return;
         }
         Matrix4f viewMatrix = IrisPipelineAccess.viewMatrix(camera);
+        Matrix4f inverseView;
+        try {
+            inverseView = new Matrix4f(viewMatrix).invert();
+        } catch (Throwable throwable) {
+            viewMatrix = camera.getViewRotationMatrix(new Matrix4f());
+            inverseView = new Matrix4f(viewMatrix).invert();
+        }
         Matrix4f viewProjection = new Matrix4f(projection).mul(viewMatrix);
 
         int meshFloatCount = IrisBloomCollector.meshFloatCount();
@@ -145,7 +159,8 @@ public final class IrisBloomRenderer {
             if (!maskRenderer.render(renderTargets, IrisBloomCollector.mesh(), meshFloatCount, vertexCount,
                     IrisLampFaceCollector.mesh(), IrisLampFaceCollector.meshFloatCount(),
                     IrisLampFaceCollector.vertexCount(),
-                    viewProjection, inverseProjection, depthId, blockAtlasId, reverseZ,
+                    viewProjection, inverseProjection, inverseView, camera.position(),
+                    depthId, fullDepthId, blockAtlasId, voxelGrid, reverseZ,
                     IrisBloomCollector.emissionHdrGain())) {
                 return;
             }

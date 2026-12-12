@@ -6,6 +6,7 @@
   "plugin": "dev.mcoo.irisaddon.mixin.flyme.FlyMeIrisMixinPlugin",
   "client": [
     "GlowRenderTypesIrisMixin",
+    "ProxyEntityCullingMixin",
     "VehicleLightIrisMixin"
   ],
   "injectors": {

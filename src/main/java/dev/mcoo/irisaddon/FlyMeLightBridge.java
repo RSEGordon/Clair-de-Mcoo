@@ -44,8 +44,42 @@ public final class FlyMeLightBridge {
     private static boolean loggedFlare;
     private static boolean loggedBeam;
     private static boolean loggedLamp;
+    private static String currentObjectName;
 
     private FlyMeLightBridge() {
+    }
+
+    public static void setCurrentObjectName(String name) {
+        currentObjectName = name;
+    }
+
+    /**
+     * 判断当前灯具是否为座舱内部指示灯/仪表灯（关闭星芒渲染，避免干扰驾驶视角）。
+     * 结合官方载具包命名约定（light_* / &light_* / gearin / gearout / cockpit 等）与
+     * 物理尺寸/近距特征双重判断，不误伤外部航行灯、频闪灯、防撞灯和着陆灯。
+     */
+    private static boolean isCockpitIndicator(String objectName, float rawMaxFlare, float distanceToCamera) {
+        if (rawMaxFlare <= 0.35F) {
+            return true;
+        }
+        if (objectName != null && !objectName.isEmpty()) {
+            String lower = objectName.toLowerCase(java.util.Locale.ROOT);
+            while (lower.startsWith("&")) {
+                lower = lower.substring(1);
+            }
+            if (lower.startsWith("light_")
+                    || lower.equals("gearin") || lower.equals("gearout")
+                    || lower.contains("cockpit") || lower.contains("cabin")
+                    || lower.contains("interior") || lower.contains("panel")
+                    || lower.contains("gauge") || lower.contains("indicator")
+                    || lower.contains("fuellow") || lower.contains("battery")
+                    || lower.contains("genoff") || lower.contains("oillow")
+                    || lower.contains("autopilot") || lower.contains("pbrake")) {
+                return true;
+            }
+        }
+        // 距离驾驶员眼睛很近（< 2.4 格）且非大型着陆/频闪灯（<= 0.65 格）视为座舱内灯
+        return distanceToCamera < 2.4F && rawMaxFlare <= 0.65F;
     }
 
     // ------------------------------------------------------------------
@@ -101,14 +135,16 @@ public final class FlyMeLightBridge {
             return;
         }
         float worldHalf = Math.max(halfWidth, halfHeight);
+        float rawMaxFlare = Math.max(flareWidth, flareHeight);
+        boolean cockpit = isCockpitIndicator(currentObjectName, rawMaxFlare, center.length());
         IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
                 center.x, center.y, center.z,
                 axisWorld.x, axisWorld.y, axisWorld.z,
                 halfWidth, halfHeight,
                 clamp(r, 0.0F, 1.0F), clamp(g, 0.0F, 1.0F), clamp(b, 0.0F, 1.0F),
                 finalIntensity,
-                // Cockpit micro indicators (<= 0.25 blocks) never produce a big starburst.
-                worldHalf > 0.25F ? 1.0F : 0.0F, false));
+                // 座舱指示灯直接关闭星芒，外部航行/频闪/防撞/着陆灯保留星芒。
+                cockpit ? 0.0F : 1.0F, false));
         if (!loggedFlare) {
             loggedFlare = true;
             LOGGER.info("[mcoo_light_iris_addon] flyme flare 接管首次：pos=({}, {}, {}) half={}x{} "

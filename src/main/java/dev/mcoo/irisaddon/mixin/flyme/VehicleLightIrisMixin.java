@@ -1,6 +1,11 @@
 package dev.mcoo.irisaddon.mixin.flyme;
 
 import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBFaceContainer;
+import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBModel;
+import dev.flymetothemcoo.adapter262.client.render.bbmodel.LodSelection;
+import dev.flymetothemcoo.adapter262.client.render.bbmodel.ModelPartContext;
+import dev.flymetothemcoo.adapter262.client.render.bbmodel.ModelPartRenderHandler;
+import com.mojang.blaze3d.vertex.PoseStack;
 import dev.mcoo.irisaddon.FlyMeLightBridge;
 import dev.mcoo.irisaddon.IrisAddonConfig;
 import dev.mcoo.irisaddon.IrisCompat;
@@ -58,6 +63,22 @@ public abstract class VehicleLightIrisMixin {
                 && VolumetricBeamCollector.stageReady()
                 && IrisPointLightCollector.stageReady()
                 && IrisLampFaceCollector.stageReady();
+    }
+
+    @Inject(method = "onFaceContainer", at = @At("HEAD"), require = 0)
+    private void mcooIris$beginFaceContainer(BBModel model, BBFaceContainer container, PoseStack poseStack,
+                                             float partialTick, LodSelection selection,
+                                             ModelPartContext context, ModelPartRenderHandler parts,
+                                             CallbackInfo callbackInfo) {
+        FlyMeLightBridge.setCurrentObjectName(container != null ? container.getName() : null);
+    }
+
+    @Inject(method = "onFaceContainer", at = @At("RETURN"), require = 0)
+    private void mcooIris$endFaceContainer(BBModel model, BBFaceContainer container, PoseStack poseStack,
+                                           float partialTick, LodSelection selection,
+                                           ModelPartContext context, ModelPartRenderHandler parts,
+                                           CallbackInfo callbackInfo) {
+        FlyMeLightBridge.setCurrentObjectName(null);
     }
 
     @Inject(method = "submitFlare", at = @At("HEAD"), cancellable = true, require = 0)

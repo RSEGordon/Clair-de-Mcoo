@@ -3,7 +3,7 @@
   "id": "mcoo_light_iris_addon",
   "version": "${version}",
   "name": "Mcoo Light Iris Addon",
-  "description": "Client-only Iris rendering add-on for mcoo-lights-client: 2D disk volumetric searchlight occlusion, crisp spotlight cones, and Block Display HDR bloom. Only active while an Iris shaderpack is in use; without shaders the official mod behaves exactly as before.",
+  "description": "Client-only Iris rendering add-on for mcoo-lights-client and flymetothemcoo: volumetric searchlight / aircraft landing-light cones with GPU 3D voxel DDA shadows, deferred spotlight surface light, screen-space aircraft point-light halos, luminous lamp lenses and Block Display HDR bloom. Only active while an Iris shaderpack is in use; without shaders the official mods behave exactly as before.",
   "authors": [
     "RSDPolarbear"
   ],
@@ -16,7 +16,8 @@
   },
   "mixins": [
     "mcoo_light_iris_addon.iris.mixins.json",
-    "mcoo_light_iris_addon.mcoo_lights.mixins.json"
+    "mcoo_light_iris_addon.mcoo_lights.mixins.json",
+    "mcoo_light_iris_addon.flymetothemcoo.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=0.19.2",

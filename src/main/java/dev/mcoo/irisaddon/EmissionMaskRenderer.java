@@ -119,6 +119,73 @@ public final class EmissionMaskRenderer {
             }
             """;
 
+    // ---------------------------------------------------------------------
+    // Round 2B: untextured (solid colour) emissive faces — aircraft lamp lenses.
+    // Same mask FBO / depth test as the textured path, but no atlas lookup:
+    // the vertex colour IS the emission.
+    // ---------------------------------------------------------------------
+    /** pos(3) + rgb(3). */
+    public static final int SOLID_FLOATS_PER_VERTEX = 6;
+
+    private static final String SOLID_VERTEX_SHADER = """
+            #version 330 core
+            layout(location = 0) in vec3 aPos;
+            layout(location = 1) in vec3 aColor;
+
+            uniform mat4 uViewProj;
+
+            out vec3 vColor;
+
+            void main() {
+                vColor = aColor;
+                gl_Position = uViewProj * vec4(aPos, 1.0);
+            }
+            """;
+
+    private static final String SOLID_FRAGMENT_SHADER = """
+            #version 330 core
+
+            in vec3 vColor;
+            out vec4 fragColor;
+
+            uniform sampler2D uSceneDepth;
+            uniform mat4 uInvProj;
+            uniform vec2 uMaskResolution;
+            uniform int uReverseZ;
+            uniform float uDepthTolerance;
+            uniform float uHdrGain;
+
+            float linearViewZ(vec2 ndcXY, float ndcZ) {
+                vec4 view = uInvProj * vec4(ndcXY, ndcZ, 1.0);
+                if (abs(view.w) < 1.0e-6) {
+                    return -1.0;
+                }
+                return -view.z / view.w;
+            }
+
+            void main() {
+                vec2 screenUv = gl_FragCoord.xy / uMaskResolution;
+                float sceneDepth = texture(uSceneDepth, screenUv).r;
+                float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
+                bool skyOrFar = abs(sceneDepth - farValue) < 1.0e-7;
+                if (!skyOrFar) {
+                    vec2 ndcXY = screenUv * 2.0 - 1.0;
+                    float sceneNdcZ = (uReverseZ != 0)
+                            ? (1.0 - sceneDepth) * 2.0 - 1.0
+                            : sceneDepth * 2.0 - 1.0;
+                    float fragNdcZ = (uReverseZ != 0)
+                            ? (1.0 - gl_FragCoord.z) * 2.0 - 1.0
+                            : gl_FragCoord.z * 2.0 - 1.0;
+                    float sceneLinearZ = linearViewZ(ndcXY, sceneNdcZ);
+                    float fragLinearZ = linearViewZ(ndcXY, fragNdcZ);
+                    if (sceneLinearZ > 0.0 && fragLinearZ > sceneLinearZ + uDepthTolerance) {
+                        discard;
+                    }
+                }
+                fragColor = vec4(vColor * uHdrGain, 1.0);
+            }
+            """;
+
     private int program = -1;
     private int vao = -1;
     private int vbo = -1;
@@ -130,10 +197,25 @@ public final class EmissionMaskRenderer {
     private int uniformReverseZ = -1;
     private int uniformDepthTolerance = -1;
     private int uniformHdrGain = -1;
+
+    // Round 2B solid (untextured) emission path
+    private int solidProgram = -1;
+    private int solidVao = -1;
+    private int solidVbo = -1;
+    private int solidUniformViewProj = -1;
+    private int solidUniformSceneDepth = -1;
+    private int solidUniformInvProj = -1;
+    private int solidUniformMaskResolution = -1;
+    private int solidUniformReverseZ = -1;
+    private int solidUniformDepthTolerance = -1;
+    private int solidUniformHdrGain = -1;
+
     private boolean initialized;
     private boolean failed;
     private boolean loggedFirstDraw;
+    private boolean loggedFirstSolidDraw;
     private FloatBuffer uploadBuffer = BufferUtils.createFloatBuffer(0);
+    private FloatBuffer solidUploadBuffer = BufferUtils.createFloatBuffer(0);
     private final FloatBuffer matrixBuffer = BufferUtils.createFloatBuffer(16);
 
     public boolean ensureInitialized() {
@@ -180,9 +262,42 @@ public final class EmissionMaskRenderer {
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
 
+            // ---- Round 2B: untextured solid emission (aircraft lamp lenses) ----
+            int solidVertex = compileShader(GL20.GL_VERTEX_SHADER, "mcoo_bloom_solid.vsh", SOLID_VERTEX_SHADER);
+            int solidFragment = compileShader(GL20.GL_FRAGMENT_SHADER, "mcoo_bloom_solid.fsh", SOLID_FRAGMENT_SHADER);
+            solidProgram = linkProgram("mcoo_bloom_solid", solidVertex, solidFragment);
+            solidUniformViewProj = GlStateManager._glGetUniformLocation(solidProgram, "uViewProj");
+            solidUniformSceneDepth = GlStateManager._glGetUniformLocation(solidProgram, "uSceneDepth");
+            solidUniformInvProj = GlStateManager._glGetUniformLocation(solidProgram, "uInvProj");
+            solidUniformMaskResolution = GlStateManager._glGetUniformLocation(solidProgram, "uMaskResolution");
+            solidUniformReverseZ = GlStateManager._glGetUniformLocation(solidProgram, "uReverseZ");
+            solidUniformDepthTolerance = GlStateManager._glGetUniformLocation(solidProgram, "uDepthTolerance");
+            solidUniformHdrGain = GlStateManager._glGetUniformLocation(solidProgram, "uHdrGain");
+            if (solidProgram <= 0 || solidUniformViewProj < 0 || solidUniformSceneDepth < 0
+                    || solidUniformInvProj < 0 || solidUniformMaskResolution < 0
+                    || solidUniformReverseZ < 0 || solidUniformDepthTolerance < 0
+                    || solidUniformHdrGain < 0) {
+                throw new IllegalStateException("EmissionMaskRenderer solid uniform/program 缺失");
+            }
+            solidVao = GlStateManager._glGenVertexArrays();
+            solidVbo = GlStateManager._glGenBuffers();
+            if (solidVao <= 0 || solidVbo <= 0) {
+                throw new IllegalStateException("EmissionMaskRenderer solid VAO/VBO 创建失败");
+            }
+            int solidStride = SOLID_FLOATS_PER_VERTEX * Float.BYTES;
+            GlStateManager._glBindVertexArray(solidVao);
+            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, solidVbo);
+            GlStateManager._vertexAttribPointer(0, 3, GL11.GL_FLOAT, false, solidStride, 0L);
+            GlStateManager._vertexAttribPointer(1, 3, GL11.GL_FLOAT, false, solidStride, 3L * Float.BYTES);
+            GlStateManager._enableVertexAttribArray(0);
+            GlStateManager._enableVertexAttribArray(1);
+            GlStateManager._glBindVertexArray(0);
+            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+
             initialized = true;
             LOGGER.info("[mcoo_light_iris_addon] EmissionMaskRenderer: 真实模型轮廓 Mask 程序编译完成 "
-                    + "(program={}, vao={}, vbo={})", program, vao, vbo);
+                    + "(program={}, vao={}, vbo={}) + 纯色发光面程序 (program={}, vao={}, vbo={})",
+                    program, vao, vbo, solidProgram, solidVao, solidVbo);
             return true;
         } catch (Throwable throwable) {
             failed = true;
@@ -201,9 +316,12 @@ public final class EmissionMaskRenderer {
      * @param blockAtlasId     方块图集 GL 纹理 id
      */
     public boolean render(IrisRenderTargets targets, float[] mesh, int meshFloatCount, int vertexCount,
+                          float[] solidMesh, int solidFloatCount, int solidVertexCount,
                           Matrix4f viewProjection, Matrix4f inverseProjection,
                           int sceneDepthId, int blockAtlasId, boolean reverseZ, float hdrGain) {
-        if (targets == null || meshFloatCount <= 0 || vertexCount <= 0) {
+        boolean hasTextured = meshFloatCount > 0 && vertexCount > 0;
+        boolean hasSolid = solidFloatCount > 0 && solidVertexCount > 0;
+        if (targets == null || (!hasTextured && !hasSolid)) {
             return false;
         }
         if (!ensureInitialized()) {
@@ -214,12 +332,22 @@ public final class EmissionMaskRenderer {
         if (width <= 0 || height <= 0) {
             return false;
         }
-        if (uploadBuffer.capacity() < meshFloatCount) {
-            uploadBuffer = BufferUtils.createFloatBuffer(Math.max(meshFloatCount, 8192));
+        if (hasTextured) {
+            if (uploadBuffer.capacity() < meshFloatCount) {
+                uploadBuffer = BufferUtils.createFloatBuffer(Math.max(meshFloatCount, 8192));
+            }
+            uploadBuffer.clear();
+            uploadBuffer.put(mesh, 0, meshFloatCount);
+            uploadBuffer.flip();
         }
-        uploadBuffer.clear();
-        uploadBuffer.put(mesh, 0, meshFloatCount);
-        uploadBuffer.flip();
+        if (hasSolid) {
+            if (solidUploadBuffer.capacity() < solidFloatCount) {
+                solidUploadBuffer = BufferUtils.createFloatBuffer(Math.max(solidFloatCount, 8192));
+            }
+            solidUploadBuffer.clear();
+            solidUploadBuffer.put(solidMesh, 0, solidFloatCount);
+            solidUploadBuffer.flip();
+        }
 
         int previousFramebuffer = GlStateManager._getInteger(GL30.GL_FRAMEBUFFER_BINDING);
         try {
@@ -248,15 +376,19 @@ public final class EmissionMaskRenderer {
             GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL30.GL_CLAMP_TO_EDGE);
             GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL30.GL_TEXTURE_COMPARE_MODE, GL11.GL_NONE);
 
-            // 方块图集 -> unit 1
+            // 方块图集 -> unit 1 (Round 2B: may be -1 when only solid lamp faces are drawn;
+            // binding a negative name is GL_INVALID_OPERATION, so skip the bind entirely).
             GlStateManager._activeTexture(GL13.GL_TEXTURE1);
             GlStateManager._bindTexture(0);
-            GlStateManager._bindTexture(blockAtlasId);
-            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
-            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
-            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL30.GL_CLAMP_TO_EDGE);
-            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL30.GL_CLAMP_TO_EDGE);
+            if (blockAtlasId > 0) {
+                GlStateManager._bindTexture(blockAtlasId);
+                GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+                GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+                GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL30.GL_CLAMP_TO_EDGE);
+                GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL30.GL_CLAMP_TO_EDGE);
+            }
 
+            if (hasTextured) {
             GlStateManager._glUseProgram(program);
             uploadMatrix(uniformViewProj, viewProjection);
             uploadMatrix(uniformInvProj, inverseProjection);
@@ -279,6 +411,30 @@ public final class EmissionMaskRenderer {
                                 + "depthTolerance={}，hdrGain={}",
                         IrisBloomCollector.size(), vertexCount / 3, width, height, blockAtlasId,
                         sceneDepthId, reverseZ, DEPTH_TOLERANCE, hdrGain);
+            }
+            }
+            if (hasSolid) {
+                // Round 2B: aircraft lamp lenses (untextured pure-colour emission).
+                GlStateManager._glUseProgram(solidProgram);
+                uploadMatrix(solidUniformViewProj, viewProjection);
+                uploadMatrix(solidUniformInvProj, inverseProjection);
+                GlStateManager._glUniform1i(solidUniformSceneDepth, 0);
+                GL20.glUniform2f(solidUniformMaskResolution, (float) width, (float) height);
+                GL20.glUniform1i(solidUniformReverseZ, reverseZ ? 1 : 0);
+                GL20.glUniform1f(solidUniformDepthTolerance, DEPTH_TOLERANCE);
+                GL20.glUniform1f(solidUniformHdrGain, hdrGain);
+
+                GlStateManager._glBindVertexArray(solidVao);
+                GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, solidVbo);
+                GL15.glBufferData(GL15.GL_ARRAY_BUFFER, solidUploadBuffer, GL15.GL_STREAM_DRAW);
+                GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, solidVertexCount);
+
+                if (!loggedFirstSolidDraw) {
+                    loggedFirstSolidDraw = true;
+                    LOGGER.info("[mcoo_light_iris_addon] Bloom solid lamp faces active: {} triangles, "
+                                    + "target={}x{}, sceneDepth={}, reverseZ={}, hdrGain={}",
+                            solidVertexCount / 3, width, height, sceneDepthId, reverseZ, hdrGain);
+                }
             }
             return true;
         } catch (Throwable throwable) {
@@ -345,6 +501,39 @@ public final class EmissionMaskRenderer {
             }
             program = -1;
         }
+        if (solidProgram != -1) {
+            try {
+                GlStateManager.glDeleteProgram(solidProgram);
+            } catch (Throwable ignored) {
+                // GL 上下文可能已经销毁
+            }
+            solidProgram = -1;
+        }
+        if (solidVbo != -1) {
+            try {
+                GlStateManager._glDeleteBuffers(solidVbo);
+            } catch (Throwable ignored) {
+                // GL 上下文可能已经销毁
+            }
+            solidVbo = -1;
+        }
+        if (solidVao != -1) {
+            try {
+                GL30.glDeleteVertexArrays(solidVao);
+            } catch (Throwable ignored) {
+                // GL 上下文可能已经销毁
+            }
+            solidVao = -1;
+        }
+        solidUniformViewProj = -1;
+        solidUniformSceneDepth = -1;
+        solidUniformInvProj = -1;
+        solidUniformMaskResolution = -1;
+        solidUniformReverseZ = -1;
+        solidUniformDepthTolerance = -1;
+        solidUniformHdrGain = -1;
+        loggedFirstSolidDraw = false;
+        solidUploadBuffer = BufferUtils.createFloatBuffer(0);
         if (vbo != -1) {
             try {
                 GlStateManager._glDeleteBuffers(vbo);

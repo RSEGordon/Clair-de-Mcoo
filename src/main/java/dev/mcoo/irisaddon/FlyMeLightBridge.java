@@ -1,0 +1,328 @@
+package dev.mcoo.irisaddon;
+
+import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBFace;
+import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBFaceContainer;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix3f;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * {@code flymetothemcoo} → 本模组渲染管线的数值桥（<b>唯一引用 flymetothemcoo 类型的业务类</b>）。
+ *
+ * <p>只在 {@code VehicleLightIrisMixin} 里被调用；没装飞机模组时该类永远不会被加载，
+ * 因此不会产生 {@code NoClassDefFoundError}。</p>
+ *
+ * <h2>反查得到的精确约定（26.35.67+26.2 字节码）</h2>
+ * <ul>
+ *   <li>{@code poseMatrix} = <b>模型局部 → 相机相对</b>（{@code addVertex(pose, x, y, z)} 直接写入
+ *       延迟缓冲；{@code LightCameraAnchor.inverseOrigin} 用 {@code pose^-1} 的原点求相机局部坐标）；</li>
+ *   <li>{@code submitFlare(pose, localPos, axis, flareWidth, flareHeight, r, g, b, brightness)}：
+ *       {@code axis} 是<b>局部空间</b>朝向；原版 {@code dot = axis · towardCamera} 必须 &gt; 0 才画，
+ *       亮度 = {@code brightness * dot^0.6 * (1 + 0.6 * darkness)}；四角半宽
+ *       {@code FLARE_SIZE_SCALE(1.2) * flareWidth}、半高 {@code 1.2 * flareHeight}；</li>
+ *   <li>{@code submitBeam(pose, localPos, axis, beamLength, beamDiameter, r, g, b, brightness)}：
+ *       起点 = {@code localPos + axis * 0.02}（半径 {@code BEAM_START_RADIUS = 0.15}），
+ *       终点 = {@code localPos + axis * beamLength}（半径 {@code beamDiameter / 2}）；</li>
+ *   <li>{@code renderLampFaces(container, pose, r, g, b, brightness)}：只取 4 顶点 {@code BBFace}，
+ *       顶点位置乘 pose，颜色 = {@code clamp(rgb * clamp(brightness, 0, 1))}。</li>
+ * </ul>
+ */
+public final class FlyMeLightBridge {
+    private static final Logger LOGGER = LoggerFactory.getLogger("mcoo_light_iris_addon");
+
+    /** {@code VehicleLightRenderer.BEAM_START_RADIUS}（private static final，字节码已核实）。 */
+    private static final float BEAM_START_RADIUS = 0.15F;
+    /** {@code VehicleLightRenderer.FLARE_SIZE_SCALE}（private static final，字节码已核实）。 */
+    private static final float FLARE_SIZE_SCALE = 1.2F;
+    /** 与官方一致的灯束起点前移量。 */
+    private static final float BEAM_START_EPSILON = 0.02F;
+
+    private static boolean loggedFlare;
+    private static boolean loggedBeam;
+    private static boolean loggedLamp;
+
+    private FlyMeLightBridge() {
+    }
+
+    // ------------------------------------------------------------------
+    // ① submitFlare -> 屏幕空间点光源
+    // ------------------------------------------------------------------
+
+    public static void submitFlare(Matrix4f pose, Vector3f localPos, float[] axis,
+                                   float flareWidth, float flareHeight,
+                                   float r, float g, float b, float brightness) {
+        if (pose == null || localPos == null || axis == null || axis.length < 3) {
+            return;
+        }
+        if (!(flareWidth > 0.0F) || !(flareHeight > 0.0F)) {
+            return; // 与官方一致的早退：没有尺寸就没有 flare
+        }
+        Matrix3f linear = pose.get3x3(new Matrix3f());
+        Vector3f center = pose.transformPosition(new Vector3f(localPos));
+        if (!finite(center) || center.lengthSquared() < 1.0E-6F) {
+            return;
+        }
+        // 相机在相机相对空间的原点：towardCamera = -center。
+        Vector3f toward = new Vector3f(center).negate().normalize();
+        Vector3f axisLocal = new Vector3f(axis[0], axis[1], axis[2]);
+        if (axisLocal.lengthSquared() < 1.0E-6F) {
+            return;
+        }
+        axisLocal.normalize();
+        Vector3f axisWorld = linear.transform(new Vector3f(axisLocal), new Vector3f());
+        if (axisWorld.lengthSquared() < 1.0E-9F) {
+            return;
+        }
+        axisWorld.normalize();
+        float facing = axisWorld.dot(toward);
+        if (!(facing > 0.0F)) {
+            return; // 灯背对相机：官方同样不画
+        }
+        float darkness = currentDarkness();
+        float intensity = (float) (brightness * Math.pow(facing, 0.6D)
+                * (1.0D + 0.6D * darkness));
+        intensity = clamp(intensity, 0.0F, 1.0F);
+        if (!(intensity > 0.01F)) {
+            return;
+        }
+        float scale = uniformScale(linear);
+        float flareScale = IrisAddonConfig.flymeFlareScale();
+        float halfWidth = FLARE_SIZE_SCALE * flareWidth * scale * flareScale;
+        float halfHeight = FLARE_SIZE_SCALE * flareHeight * scale * flareScale;
+        if (!(halfWidth > 1.0E-4F) || !(halfHeight > 1.0E-4F)) {
+            return;
+        }
+        float finalIntensity = intensity * IrisAddonConfig.flymeFlareIntensity();
+        if (!(finalIntensity > 1.0E-4F)) {
+            return;
+        }
+        IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
+                center.x, center.y, center.z,
+                axisWorld.x, axisWorld.y, axisWorld.z,
+                halfWidth, halfHeight,
+                clamp(r, 0.0F, 1.0F), clamp(g, 0.0F, 1.0F), clamp(b, 0.0F, 1.0F),
+                finalIntensity));
+        if (!loggedFlare) {
+            loggedFlare = true;
+            LOGGER.info("[mcoo_light_iris_addon] flyme flare 接管首次：pos=({}, {}, {}) half={}x{} "
+                            + "rgb=({}, {}, {}) intensity={} flareScale={}",
+                    String.format("%.2f", center.x), String.format("%.2f", center.y),
+                    String.format("%.2f", center.z),
+                    String.format("%.3f", halfWidth), String.format("%.3f", halfHeight),
+                    String.format("%.2f", r), String.format("%.2f", g), String.format("%.2f", b),
+                    String.format("%.3f", finalIntensity), flareScale);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // ② submitBeam -> 通用体积光锥（GPU 3D 体素 DDA + 延迟光斑）
+    // ------------------------------------------------------------------
+
+    public static void submitBeam(Matrix4f pose, Vector3f localPos, float[] axis,
+                                  float beamLength, float beamDiameter,
+                                  float r, float g, float b, float brightness) {
+        if (pose == null || localPos == null || axis == null || axis.length < 3) {
+            return;
+        }
+        if (!(beamLength > 0.0F) || !(beamDiameter > 0.0F)) {
+            return;
+        }
+        Matrix3f linear = pose.get3x3(new Matrix3f());
+        Vector3f axisLocal = new Vector3f(axis[0], axis[1], axis[2]);
+        if (axisLocal.lengthSquared() < 1.0E-6F) {
+            return;
+        }
+        axisLocal.normalize();
+        Vector3f axisWorld = linear.transform(new Vector3f(axisLocal), new Vector3f());
+        if (axisWorld.lengthSquared() < 1.0E-9F) {
+            return;
+        }
+        axisWorld.normalize();
+
+        // 与官方完全一致的灯束几何：mouth = localPos + axis * 0.02，radius0 = 0.15。
+        Vector3f mouthLocal = new Vector3f(localPos).fma(BEAM_START_EPSILON, axisLocal);
+        Vector3f farLocal = new Vector3f(localPos).fma(beamLength, axisLocal);
+        Vector3f mouthCam = pose.transformPosition(new Vector3f(mouthLocal));
+        Vector3f farCam = pose.transformPosition(new Vector3f(farLocal));
+        if (!finite(mouthCam) || !finite(farCam)) {
+            return;
+        }
+        float length = farCam.distance(mouthCam);
+        if (!(length > 0.05F)) {
+            return;
+        }
+        Vector3f[] basis = VolumetricBeam.basis(axisLocal);
+        float radiusStart = linear.transform(
+                new Vector3f(basis[0]).mul(BEAM_START_RADIUS), new Vector3f()).length();
+        float radiusEnd = linear.transform(
+                new Vector3f(basis[0]).mul(beamDiameter * 0.5F), new Vector3f()).length();
+        if (!(radiusEnd > 1.0E-4F) || !Float.isFinite(radiusStart)) {
+            return;
+        }
+        float tanHalf;
+        if (radiusEnd > radiusStart + 1.0E-4F) {
+            tanHalf = (radiusEnd - radiusStart) / length;
+        } else {
+            // 近似柱状（半径不增长）：给一个很窄的锥角，仍然画出干净的光柱。
+            tanHalf = Math.max(0.02F, radiusEnd / length);
+        }
+        tanHalf = clamp(tanHalf, 0.005F, 6.0F);
+        float angleDeg = (float) Math.toDegrees(2.0D * Math.atan(tanHalf));
+        float startOffset = -radiusStart / tanHalf;
+
+        // 世界坐标 = 相机相对 + 相机世界位置（VolumetricBeamRenderer 绘制时会再减去同一个相机位置）。
+        Vec3 eye = cameraPosition();
+        if (eye == null) {
+            return;
+        }
+        double originX = eye.x + mouthCam.x;
+        double originY = eye.y + mouthCam.y;
+        double originZ = eye.z + mouthCam.z;
+
+        float darkness = currentDarkness();
+        float beamBrightness = clamp(brightness, 0.0F, 4.0F)
+                * (0.55F + 0.45F * clamp(darkness, 0.0F, 1.0F))
+                * IrisAddonConfig.flymeBeamIntensity();
+        if (!(beamBrightness > 1.0E-4F)) {
+            return;
+        }
+        VolumetricBeamCollector.add(new VolumetricBeam(originX, originY, originZ,
+                axisWorld, length, angleDeg, startOffset,
+                clamp(r, 0.0F, 1.0F), clamp(g, 0.0F, 1.0F), clamp(b, 0.0F, 1.0F),
+                beamBrightness, null));
+        if (!loggedBeam) {
+            loggedBeam = true;
+            LOGGER.info("[mcoo_light_iris_addon] flyme beam 接管首次：len={} radiusStart={} radiusEnd={} "
+                            + "angleDeg={} startOffset={} brightness={} axis=({}, {}, {})",
+                    String.format("%.2f", length), String.format("%.3f", radiusStart),
+                    String.format("%.3f", radiusEnd), String.format("%.2f", angleDeg),
+                    String.format("%.3f", startOffset), String.format("%.3f", beamBrightness),
+                    String.format("%.2f", axisWorld.x), String.format("%.2f", axisWorld.y),
+                    String.format("%.2f", axisWorld.z));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // ③ renderLampFaces -> 灯罩自发光面（屏幕 + Bloom Mask）
+    // ------------------------------------------------------------------
+
+    public static void collectLampFaces(BBFaceContainer container, Matrix4f pose,
+                                        float r, float g, float b, float brightness) {
+        if (container == null || pose == null) {
+            return;
+        }
+        float level = clamp(brightness, 0.0F, 1.0F);
+        float cr = clamp(r, 0.0F, 1.0F) * level;
+        float cg = clamp(g, 0.0F, 1.0F) * level;
+        float cb = clamp(b, 0.0F, 1.0F) * level;
+        if (!(cr > 0.002F) && !(cg > 0.002F) && !(cb > 0.002F)) {
+            return;
+        }
+        int quads = 0;
+        for (BBFace face : container.getFaces()) {
+            if (face == null || face.vertices == null || face.vertices.length != 4) {
+                continue;
+            }
+            BBFace.BBVertex[] vertices = face.vertices;
+            float[] xs = new float[4];
+            float[] ys = new float[4];
+            float[] zs = new float[4];
+            boolean ok = true;
+            for (int i = 0; i < 4; i++) {
+                BBFace.BBVertex vertex = vertices[i];
+                if (vertex == null) {
+                    ok = false;
+                    break;
+                }
+                Vector3f world = pose.transformPosition(
+                        new Vector3f(vertex.x, vertex.y, vertex.z));
+                if (!finite(world)) {
+                    ok = false;
+                    break;
+                }
+                xs[i] = world.x;
+                ys[i] = world.y;
+                zs[i] = world.z;
+            }
+            if (!ok) {
+                continue;
+            }
+            // 与原版一致的两个三角形：0-1-2 + 0-2-3。
+            IrisLampFaceCollector.addVertex(xs[0], ys[0], zs[0], cr, cg, cb);
+            IrisLampFaceCollector.addVertex(xs[1], ys[1], zs[1], cr, cg, cb);
+            IrisLampFaceCollector.addVertex(xs[2], ys[2], zs[2], cr, cg, cb);
+            IrisLampFaceCollector.addVertex(xs[0], ys[0], zs[0], cr, cg, cb);
+            IrisLampFaceCollector.addVertex(xs[2], ys[2], zs[2], cr, cg, cb);
+            IrisLampFaceCollector.addVertex(xs[3], ys[3], zs[3], cr, cg, cb);
+            quads++;
+        }
+        if (quads > 0) {
+            IrisLampFaceCollector.countQuad(container.getName());
+            if (!loggedLamp) {
+                loggedLamp = true;
+                LOGGER.info("[mcoo_light_iris_addon] flyme 灯罩面接管首次：object={} quads={} rgb=({}, {}, {}) "
+                                + "brightness={}",
+                        container.getName(), quads, String.format("%.2f", r),
+                        String.format("%.2f", g), String.format("%.2f", b),
+                        String.format("%.2f", brightness));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // helpers
+    // ------------------------------------------------------------------
+
+    /** 原版 {@code LightPass#darkness} 的等价量：{@code clamp(1 + 0.5 * clamp(skyDarken/11, 0, 1), 0, 1.5)}。 */
+    private static float currentDarkness() {
+        try {
+            Minecraft minecraft = Minecraft.getInstance();
+            if (minecraft == null || minecraft.level == null) {
+                return 1.0F;
+            }
+            int skyDarken = minecraft.level.getSkyDarken();
+            return clamp(1.0F + 0.5F * clamp(skyDarken / 11.0F, 0.0F, 1.0F), 0.0F, 1.5F);
+        } catch (Throwable throwable) {
+            return 1.0F;
+        }
+    }
+
+    private static Vec3 cameraPosition() {
+        try {
+            Minecraft minecraft = Minecraft.getInstance();
+            if (minecraft == null || minecraft.gameRenderer == null
+                    || minecraft.gameRenderer.mainCamera() == null) {
+                return null;
+            }
+            return minecraft.gameRenderer.mainCamera().position();
+        } catch (Throwable throwable) {
+            return null;
+        }
+    }
+
+    /** 均匀缩放估计（BB 模型只用统一 scale）：立方根 |det(3x3)|。 */
+    private static float uniformScale(Matrix3f linear) {
+        float determinant = linear.determinant();
+        float scale = (float) Math.cbrt(Math.abs(determinant));
+        if (!Float.isFinite(scale) || scale <= 1.0E-5F) {
+            Vector3f x = linear.transform(new Vector3f(1.0F, 0.0F, 0.0F), new Vector3f());
+            scale = x.length();
+        }
+        return Float.isFinite(scale) && scale > 1.0E-5F ? scale : 1.0F;
+    }
+
+    private static boolean finite(Vector3f vector) {
+        return Float.isFinite(vector.x) && Float.isFinite(vector.y) && Float.isFinite(vector.z);
+    }
+
+    private static float clamp(float value, float min, float max) {
+        if (!Float.isFinite(value)) {
+            return min;
+        }
+        return Math.max(min, Math.min(max, value));
+    }
+}

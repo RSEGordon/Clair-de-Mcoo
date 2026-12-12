@@ -33,6 +33,9 @@ public final class IrisStageHooks {
     private static final IrisRenderTargets RENDER_TARGETS = new IrisRenderTargets();
     private static final IrisProbePass PROBE = new IrisProbePass();
     private static final VolumetricBeamRenderer BEAM = new VolumetricBeamRenderer();
+    /** Round 2B：飞机灯罩自发光面 + 屏幕空间点光源光晕。 */
+    private static final IrisLampFaceRenderer LAMP = new IrisLampFaceRenderer();
+    private static final IrisPointLightRenderer POINT_LIGHT = new IrisPointLightRenderer();
     private static final IrisBloomRenderer BLOOM = new IrisBloomRenderer();
     private static final Set<String> LOGGED_STAGES = new HashSet<>();
 
@@ -41,6 +44,8 @@ public final class IrisStageHooks {
         // so this is the authoritative "stage hooks are live" signal.
         VolumetricBeamCollector.setStageReady(true);
         IrisBloomCollector.setStageReady(true);
+        IrisLampFaceCollector.setStageReady(true);
+        IrisPointLightCollector.setStageReady(true);
     }
 
     private static int lastVersion = Integer.MIN_VALUE;
@@ -62,6 +67,8 @@ public final class IrisStageHooks {
         // Clear last frame's candidates (no ghost beams / ghost bloom) and hot-reload config.
         VolumetricBeamCollector.beginFrame();
         IrisBloomCollector.beginFrame();
+        IrisLampFaceCollector.beginFrame();
+        IrisPointLightCollector.beginFrame();
         IrisAddonConfig.reloadIfChanged();
         if (pipeline == null) {
             return;
@@ -71,6 +78,8 @@ public final class IrisStageHooks {
         }
         VolumetricBeamCollector.setStageReady(true);
         IrisBloomCollector.setStageReady(true);
+        IrisLampFaceCollector.setStageReady(true);
+        IrisPointLightCollector.setStageReady(true);
         if (!ENABLED) {
             return;
         }
@@ -134,6 +143,8 @@ public final class IrisStageHooks {
         if (skipShadowPass()) {
             VolumetricBeamCollector.clear();
             IrisBloomCollector.clear();
+            IrisLampFaceCollector.clear();
+            IrisPointLightCollector.clear();
             return;
         }
         if (ENABLED) {
@@ -154,10 +165,25 @@ public final class IrisStageHooks {
             VolumetricBeamCollector.clear();
         }
         try {
+            // Round 2B: luminous lamp lenses first (they are the actual emissive surfaces),
+            // then the screen-space point-light halos, then HDR bloom (which also eats the lenses).
+            LAMP.render(pipeline, RENDER_TARGETS);
+        } catch (Throwable throwable) {
+            logFailure("IrisLampFaceRenderer", throwable);
+            IrisLampFaceCollector.clear();
+        }
+        try {
+            POINT_LIGHT.render(pipeline, RENDER_TARGETS);
+        } catch (Throwable throwable) {
+            logFailure("IrisPointLightRenderer", throwable);
+            IrisPointLightCollector.clear();
+        }
+        try {
             BLOOM.render(pipeline, RENDER_TARGETS);
         } catch (Throwable throwable) {
             logFailure("IrisBloomRenderer", throwable);
             IrisBloomCollector.clear();
+            IrisLampFaceCollector.clear();
         }
     }
 
@@ -220,11 +246,15 @@ public final class IrisStageHooks {
 
     private static void releaseAll() {
         BEAM.destroy();
+        LAMP.destroy();
+        POINT_LIGHT.destroy();
         BLOOM.destroy();
         PROBE.destroy();
         RENDER_TARGETS.destroy();
         VolumetricBeamCollector.clear();
         IrisBloomCollector.clear();
+        IrisLampFaceCollector.clear();
+        IrisPointLightCollector.clear();
         ConeOcclusion2D.clear();
         resetState();
     }

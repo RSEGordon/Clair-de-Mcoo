@@ -43,17 +43,22 @@ public final class IrisBloomRenderer {
     private long frameCount;
 
     public void render(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets) {
-        if (IrisBloomCollector.candidates().isEmpty() || !IrisBloomCollector.hasGeometry()) {
+        boolean hasBlockDisplay = !IrisBloomCollector.candidates().isEmpty()
+                && IrisBloomCollector.hasGeometry();
+        boolean hasLampFaces = IrisAddonConfig.flymeEnabled() && IrisLampFaceCollector.hasGeometry();
+        if (!hasBlockDisplay && !hasLampFaces) {
             if (lastHadCandidates) {
                 lastHadCandidates = false;
-                LOGGER.info("[mcoo_light_iris_addon] Bloom Pass 已跳过：本帧无 Block Display 候选"
+                LOGGER.info("[mcoo_light_iris_addon] Bloom Pass 已跳过：本帧无 Block Display / 飞机灯罩候选"
                         + "（Mask/Blur/Composite 全部零 GPU 调用）");
             }
             IrisBloomCollector.clear();
+            IrisLampFaceCollector.clear();
             return;
         }
         if (pipeline == null || renderTargets == null) {
             IrisBloomCollector.clear();
+            IrisLampFaceCollector.clear();
             return;
         }
         lastHadCandidates = true;
@@ -88,13 +93,14 @@ public final class IrisBloomRenderer {
             LOGGER.warn("[mcoo_light_iris_addon] IrisBloomRenderer: depthtex1 不可用，遮挡采样退回 depthtex0");
         }
 
-        int blockAtlasId = resolveBlockAtlasTexture(minecraft);
-        if (blockAtlasId <= 0) {
+        int blockAtlasId = hasBlockDisplay ? resolveBlockAtlasTexture(minecraft) : -1;
+        if (hasBlockDisplay && blockAtlasId <= 0) {
             if (!loggedAtlasUnavailable) {
                 loggedAtlasUnavailable = true;
                 LOGGER.warn("[mcoo_light_iris_addon] IrisBloomRenderer: 方块图集 GL 纹理不可用，跳过 Bloom");
             }
             IrisBloomCollector.clear();
+            IrisLampFaceCollector.clear();
             return;
         }
 
@@ -130,6 +136,8 @@ public final class IrisBloomRenderer {
 
         try {
             if (!maskRenderer.render(renderTargets, IrisBloomCollector.mesh(), meshFloatCount, vertexCount,
+                    IrisLampFaceCollector.mesh(), IrisLampFaceCollector.meshFloatCount(),
+                    IrisLampFaceCollector.vertexCount(),
                     viewProjection, inverseProjection, depthId, blockAtlasId, reverseZ,
                     IrisBloomCollector.emissionHdrGain())) {
                 return;
@@ -161,6 +169,7 @@ public final class IrisBloomRenderer {
             LOGGER.error("[mcoo_light_iris_addon] Iris Bloom Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
         } finally {
             IrisBloomCollector.clear();
+            IrisLampFaceCollector.clear();
         }
     }
 

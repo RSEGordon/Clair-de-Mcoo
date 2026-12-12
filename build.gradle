@@ -155,11 +155,14 @@ if (devMods) {
     if (hioreJar != null) {
         devStageFiles['hiore-26.53.62+26.2.jar'] = hioreJar
     }
+    if (flymeJar != null) {
+        devStageFiles['flymetothemcoo-26.35.67+26.2.jar'] = flymeJar
+    }
 }
 
 tasks.register('stageDevMods') {
     group = 'fabric'
-    description = 'Copy the official client jar + Iris + Sodium + Fabric API + HiOre into run/mods (-Pdev_mods=false to skip)'
+    description = 'Copy the official client jar + Iris + Sodium + Fabric API + HiOre + flymetothemcoo into run/mods (-Pdev_mods=false to skip)'
     doLast {
         File modsDir = layout.projectDirectory.dir('run/mods').asFile
         modsDir.mkdirs()

@@ -105,12 +105,14 @@ public final class IrisAddonConfig {
                             + "beam.intensity={}, beam.edgeSharpness={}, beam.maxOpacity={}, "
                             + "beam.surfaceLightEnabled={}, beam.surfaceLightIntensity={}, bloom.enabled={}, "
                             + "bloom.minBrightness={}, bloom.strength={}, bloom.radius={}, bloom.gamma={}, "
-                            + "bloom.resolutionScale={}",
+                            + "bloom.resolutionScale={}, flyme.enabled={}, flyme.beamIntensity={}, "
+                            + "flyme.flareIntensity={}, flyme.flareScale={}",
                     beamEnabled, beamOcclusionGpu ? "gpu" : "cpu", beamGridSize,
                     beamIntensity, beamEdgeSharpness, beamMaxOpacity,
                     beamSurfaceLightEnabled, beamSurfaceLightIntensity,
                     bloomEnabled, bloomMinBrightness, bloomStrength, bloomRadius, bloomGamma,
-                    bloomResolutionScale);
+                    bloomResolutionScale, flymeEnabled, flymeBeamIntensity, flymeFlareIntensity,
+                    flymeFlareScale);
         } catch (Throwable throwable) {
             logFailure("读取", throwable);
         }
@@ -398,7 +400,7 @@ public final class IrisAddonConfig {
                 .append("# beam.surfaceLightEnabled: deferred spotlight pseudo-illumination on walls/ground\n")
                 .append("# beam.surfaceLightIntensity: spot light strength (0.0 .. 3.0)\n")
                 .append("# bloom.*: Block Display HDR bloom parameters\n")
-                .append("# flyme.*: reserved for Round 2/3 flymetothemcoo plane searchlights\n");
+                .append("# flyme.*: flymetothemcoo aircraft landing-light beam / point-light flare adaptation\n");
         out.append(KEY_BEAM_ENABLED).append('=').append(beamEnabled).append('\n');
         out.append(KEY_BEAM_OCCLUSION_MODE).append('=').append(beamOcclusionGpu ? "gpu" : "cpu").append('\n');
         out.append(KEY_BEAM_GRID_SIZE).append('=').append(beamGridSize).append('\n');

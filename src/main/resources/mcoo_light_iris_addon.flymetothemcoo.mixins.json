@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.mcoo.irisaddon.mixin.flyme",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "dev.mcoo.irisaddon.mixin.flyme.FlyMeIrisMixinPlugin",
+  "client": [
+    "GlowRenderTypesIrisMixin",
+    "VehicleLightIrisMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

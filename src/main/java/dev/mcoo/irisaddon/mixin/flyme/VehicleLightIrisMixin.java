@@ -6,6 +6,7 @@ import dev.mcoo.irisaddon.IrisAddonConfig;
 import dev.mcoo.irisaddon.IrisCompat;
 import dev.mcoo.irisaddon.IrisLampFaceCollector;
 import dev.mcoo.irisaddon.IrisPointLightCollector;
+import dev.mcoo.irisaddon.IrisStageHooks;
 import dev.mcoo.irisaddon.VolumetricBeamCollector;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -51,7 +52,8 @@ public abstract class VehicleLightIrisMixin {
     private static boolean mcooIris$lampErrorLogged;
 
     private static boolean mcooIris$intercept() {
-        return IrisCompat.shadersActive()
+        return IrisStageHooks.isInWorldRender()
+                && IrisCompat.shadersActive()
                 && IrisAddonConfig.flymeEnabled()
                 && VolumetricBeamCollector.stageReady()
                 && IrisPointLightCollector.stageReady()

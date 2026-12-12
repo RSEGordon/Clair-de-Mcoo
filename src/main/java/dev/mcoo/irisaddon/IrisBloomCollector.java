@@ -20,6 +20,8 @@ import net.minecraft.core.Direction;
 import net.minecraft.util.ARGB;
 import net.minecraft.util.Brightness;
 import net.minecraft.world.entity.Display;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.MapColor;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector3f;
@@ -277,6 +279,71 @@ public final class IrisBloomCollector {
     }
 
     /**
+     * Round 4: 星芒用的发光强度（与 Bloom 的 {@code bloom.strength}/{@code gamma} 解耦）。
+     *
+     * <p>亮度 8 以上开始产生星芒，15 时达到满强度；即使 Bloom 被关掉，
+     * 小灯的星芒也照常工作。</p>
+     */
+    public static float starburstIntensityFor(int packed) {
+        if (packed < 0) {
+            return 0.0F;
+        }
+        Brightness brightness = Brightness.unpack(packed);
+        int effective = Math.max(brightness.block(), brightness.sky());
+        if (effective < 8) {
+            return 0.0F;
+        }
+        float norm = clamp((effective - 7.0F) / 8.0F, 0.0F, 1.0F);
+        return 0.40F + 0.60F * norm;
+    }
+
+    /**
+     * 方块主色（{@code BlockState#getMapColor} 归一化提亮）与暖白混合，作为星芒色相。
+     *
+     * @return {@code 0xRRGGBB}；非 Block Display / 无方块状态时返回 {@code 0}（调用方用暖白兜底）
+     */
+    public static int computeEmissiveColor(Display display) {
+        if (!(display instanceof Display.BlockDisplay blockDisplay)) {
+            return 0;
+        }
+        try {
+            Display.BlockDisplay.BlockRenderState renderState = blockDisplay.blockRenderState();
+            if (renderState == null) {
+                return 0;
+            }
+            BlockState blockState = renderState.blockState();
+            if (blockState == null) {
+                return 0;
+            }
+            MapColor mapColor = blockState.getMapColor(display.level(), display.blockPosition());
+            int rgb = mapColor == null ? 0 : (mapColor.col & 0xFFFFFF);
+            if (rgb == 0) {
+                return 0;
+            }
+            float r = ((rgb >> 16) & 0xFF) / 255.0F;
+            float g = ((rgb >> 8) & 0xFF) / 255.0F;
+            float b = (rgb & 0xFF) / 255.0F;
+            // MapColor is deliberately dark (map shading); pull it toward a warm white light
+            // colour without losing the block's hue (orange lantern, light-blue sea lantern...).
+            r = r * 0.62F + 0.38F;
+            g = g * 0.62F + 0.35F;
+            b = b * 0.62F + 0.27F;
+            float peak = Math.max(r, Math.max(g, b));
+            if (peak <= 1.0E-4F) {
+                return 0;
+            }
+            r /= peak;
+            g /= peak;
+            b /= peak;
+            return ((int) Math.round(r * 255.0F) << 16)
+                    | ((int) Math.round(g * 255.0F) << 8)
+                    | (int) Math.round(b * 255.0F);
+        } catch (Throwable throwable) {
+            return 0;
+        }
+    }
+
+    /**
      * 由 {@code BlockDisplayRenderer#submitInner} HEAD 调用。
      *
      * <p>{@code poseStack} 此时已经包含 Display 实体的位置、朝向（billboard/entity rotation）
@@ -305,11 +372,11 @@ public final class IrisBloomCollector {
             }
             return;
         }
-        if (!IrisAddonConfig.bloomEnabled() || !stageReady()) {
+        if ((!IrisAddonConfig.bloomEnabled() && !IrisAddonConfig.starburstEnabled()) || !stageReady()) {
             if (!loggedSkipConfig) {
                 loggedSkipConfig = true;
-                LOGGER.info("[mcoo_light_iris_addon] Bloom 候选跳过：bloomEnabled={} stageReady={}",
-                        IrisAddonConfig.bloomEnabled(), stageReady());
+                LOGGER.info("[mcoo_light_iris_addon] Bloom 候选跳过：bloomEnabled={} starburstEnabled={} stageReady={}",
+                        IrisAddonConfig.bloomEnabled(), IrisAddonConfig.starburstEnabled(), stageReady());
             }
             return;
         }
@@ -359,6 +426,7 @@ public final class IrisBloomCollector {
                 if (addedVertexCount > 0) {
                     CANDIDATES.add(new BloomCandidate(intensity, firstFloat, meshFloatCount - firstFloat,
                             startVertex, addedVertexCount));
+                    registerStarburst(state, firstFloat, meshFloatCount);
                     if (!loggedFirstCandidate) {
                         loggedFirstCandidate = true;
                         LOGGER.info("[mcoo_light_iris_addon] Bloom 候选首次登记（FRAPI Mesh）：intensity={} "
@@ -405,6 +473,7 @@ public final class IrisBloomCollector {
         }
         CANDIDATES.add(new BloomCandidate(intensity, firstFloat, meshFloatCount - firstFloat,
                 startVertex, addedVertexCount));
+        registerStarburst(state, firstFloat, meshFloatCount);
         if (!loggedFirstCandidate) {
             loggedFirstCandidate = true;
             LOGGER.info("[mcoo_light_iris_addon] Bloom 候选首次登记：intensity={} parts={} vertices={} "
@@ -412,6 +481,90 @@ public final class IrisBloomCollector {
                     intensity, parts.size(), addedVertexCount, lastBlockLight, lastSkyLight,
                     lastEffectiveLight);
         }
+    }
+
+    /**
+     * Round 4: 把本帧这个小发光 BlockDisplay 登记成一颗星芒光源。
+     *
+     * <p>顶点已经按真实模型展开并写在 {@code mesh[firstFloat, endFloat)}；这里扫描这一小段顶点求
+     * 真实模型 AABB 中心 + 包围球半径 + 平均 tint，再与方块主色相乘得到星芒色。真正的
+     * “屏幕投影直径 ≤ 42 px 且 worldRadius ≤ 0.95” 过滤在
+     * {@link IrisPointLightRenderer} 里做（那里才有投影矩阵）。</p>
+     */
+    private static void registerStarburst(BlockDisplayEntityRenderState state, int firstFloat, int endFloat) {
+        if (!IrisAddonConfig.starburstEnabled() || state == null || endFloat <= firstFloat) {
+            return;
+        }
+        int packed = state.renderState == null ? -1 : state.renderState.brightnessOverride();
+        float intensity = starburstIntensityFor(packed);
+        if (!(intensity > 0.0F)) {
+            return;
+        }
+        float minX = Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE;
+        float minZ = Float.MAX_VALUE;
+        float maxX = -Float.MAX_VALUE;
+        float maxY = -Float.MAX_VALUE;
+        float maxZ = -Float.MAX_VALUE;
+        float sumR = 0.0F;
+        float sumG = 0.0F;
+        float sumB = 0.0F;
+        int vertices = 0;
+        for (int i = firstFloat; i + FLOATS_PER_VERTEX <= endFloat; i += FLOATS_PER_VERTEX) {
+            float x = mesh[i];
+            float y = mesh[i + 1];
+            float z = mesh[i + 2];
+            if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+                continue;
+            }
+            minX = Math.min(minX, x);
+            minY = Math.min(minY, y);
+            minZ = Math.min(minZ, z);
+            maxX = Math.max(maxX, x);
+            maxY = Math.max(maxY, y);
+            maxZ = Math.max(maxZ, z);
+            sumR += mesh[i + 5];
+            sumG += mesh[i + 6];
+            sumB += mesh[i + 7];
+            vertices++;
+        }
+        if (vertices <= 0) {
+            return;
+        }
+        float dx = maxX - minX;
+        float dy = maxY - minY;
+        float dz = maxZ - minZ;
+        float radius = 0.5F * (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (!(radius > 0.01F) || radius > 2.0F) {
+            return;
+        }
+        float centerX = (minX + maxX) * 0.5F;
+        float centerY = (minY + maxY) * 0.5F;
+        float centerZ = (minZ + maxZ) * 0.5F;
+
+        int base = state instanceof BloomCarrier carrier ? carrier.mcooIris$emissiveColor() : 0;
+        if (base == 0) {
+            base = 0xFFE8C8; // warm white fallback
+        }
+        float tr = (sumR / vertices) * (((base >> 16) & 0xFF) / 255.0F);
+        float tg = (sumG / vertices) * (((base >> 8) & 0xFF) / 255.0F);
+        float tb = (sumB / vertices) * ((base & 0xFF) / 255.0F);
+        float peak = Math.max(tr, Math.max(tg, tb));
+        if (peak <= 1.0E-4F) {
+            tr = 1.0F;
+            tg = 0.91F;
+            tb = 0.78F;
+        } else {
+            tr /= peak;
+            tg /= peak;
+            tb /= peak;
+        }
+        IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
+                centerX, centerY, centerZ,
+                0.0F, 0.0F, 1.0F,
+                radius, radius,
+                clamp(tr, 0.0F, 1.0F), clamp(tg, 0.0F, 1.0F), clamp(tb, 0.0F, 1.0F),
+                intensity, 1.0F, true));
     }
 
     private static void initMeshReflection() {
@@ -636,10 +789,14 @@ private MeshConsumer(Matrix4f pose, int[] tints, float intensity) {
                                  int firstVertex, int vertexCount) {
     }
 
-    /** 由 {@code DisplayEntityRenderStateMixin} 实现，把 extract 阶段算好的强度带到 submit。 */
+    /** 由 {@code DisplayEntityRenderStateMixin} 实现，把 extract 阶段算好的强度/颜色带到 submit。 */
     public interface BloomCarrier {
         float mcooIris$bloomIntensity();
 
         void mcooIris$setBloomIntensity(float intensity);
+
+        int mcooIris$emissiveColor();
+
+        void mcooIris$setEmissiveColor(int argb);
     }
 }

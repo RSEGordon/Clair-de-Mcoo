@@ -233,7 +233,7 @@ public final class IrisLampFaceRenderer {
             return;
         }
         Matrix4f viewProjection = new Matrix4f(projection)
-                .mul(camera.getViewRotationMatrix(new Matrix4f()));
+                .mul(IrisPipelineAccess.viewMatrix(camera));
 
         int floatCount = IrisLampFaceCollector.meshFloatCount();
         int vertexCount = IrisLampFaceCollector.vertexCount();

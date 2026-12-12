@@ -13,6 +13,7 @@ import dev.hiore.components.IconSpec;
 final class IrisAddonPanelIcons {
     static final IconKey BEAM = IconKey.of("mcoo_light_iris_addon:beam");
     static final IconKey BLOOM = IconKey.of("mcoo_light_iris_addon:bloom");
+    static final IconKey STARBURST = IconKey.of("mcoo_light_iris_addon:starburst");
     static final IconKey PLANE = IconKey.of("mcoo_light_iris_addon:plane");
     static final IconKey INFO = IconKey.of("mcoo_light_iris_addon:info");
 
@@ -44,8 +45,16 @@ final class IrisAddonPanelIcons {
                 "...##...",
                 "...##...",
                 "........"));
-        IconRegistry.register(PLANE, IconSpec.ofStrings(
+        IconRegistry.register(STARBURST, IconSpec.ofStrings(
                 "...#....",
+                "#..#..#.",
+                ".#.#.#..",
+                "..###...",
+                "#######.",
+                "..###...",
+                ".#.#.#..",
+                "#..#..#."));
+        IconRegistry.register(PLANE, IconSpec.ofStrings(                "...#....",
                 "..###...",
                 ".#####..",
                 "#######.",

@@ -34,11 +34,14 @@ public final class IrisPointLightCollector {
      * @param halfHeight     世界空间垂直半高（格）
      * @param r,g,b          灯色（0..1）
      * @param intensity      已含方向性衰减与原版亮度曲线的强度（0..1）× 配置强度
+     * @param starburstWeight 光圈星芒权重（0 = 不产生星芒；座舱微小指示灯为 0）
+     * @param starburstOnly   {@code true} = 小发光 BlockDisplay：只叠星芒，光晕交给 Bloom
      */
     public record PointLight(float x, float y, float z,
                              float axisX, float axisY, float axisZ,
                              float halfWidth, float halfHeight,
-                             float r, float g, float b, float intensity) {
+                             float r, float g, float b, float intensity,
+                             float starburstWeight, boolean starburstOnly) {
     }
 
     private static final List<PointLight> CANDIDATES = new ArrayList<>();

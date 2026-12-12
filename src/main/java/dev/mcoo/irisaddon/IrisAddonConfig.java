@@ -4,9 +4,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 
 import net.fabricmc.loader.api.FabricLoader;
 
@@ -31,6 +31,9 @@ public final class IrisAddonConfig {
 
     public static final int[] GRID_OPTIONS = {16, 32, 64, 128};
     public static final int DEFAULT_GRID_SIZE = 64;
+    /** 合法光圈叶片数（星芒页的 6 档分段按钮）。 */
+    public static final int[] APERTURE_BLADES = {4, 5, 6, 7, 8, 9};
+    public static final int DEFAULT_APERTURE_BLADES = 6;
 
     private static final String KEY_BEAM_ENABLED = "beam.enabled";
     private static final String KEY_BEAM_OCCLUSION_MODE = "beam.occlusionMode";
@@ -40,6 +43,11 @@ public final class IrisAddonConfig {
     private static final String KEY_BEAM_MAX_OPACITY = "beam.maxOpacity";
     private static final String KEY_BEAM_SURFACE_LIGHT_ENABLED = "beam.surfaceLightEnabled";
     private static final String KEY_BEAM_SURFACE_LIGHT_INTENSITY = "beam.surfaceLightIntensity";
+    private static final String KEY_BEAM_ENTITY_OCCLUSION = "beam.entityOcclusionEnabled";
+    private static final String KEY_STARBURST_ENABLED = "starburst.enabled";
+    private static final String KEY_STARBURST_APERTURE_BLADES = "starburst.apertureBlades";
+    private static final String KEY_STARBURST_INTENSITY = "starburst.intensity";
+    private static final String KEY_STARBURST_LENGTH = "starburst.length";
     private static final String KEY_BLOOM_ENABLED = "bloom.enabled";
     private static final String KEY_BLOOM_MIN_BRIGHTNESS = "bloom.minBrightness";
     private static final String KEY_BLOOM_STRENGTH = "bloom.strength";
@@ -63,6 +71,14 @@ public final class IrisAddonConfig {
     // ---- Round 2A: deferred spotlight surface illumination ----
     private static volatile boolean beamSurfaceLightEnabled = true;
     private static volatile float beamSurfaceLightIntensity = 1.0f;
+    /** Round 4: analytic entity (player/mob/vehicle) ray occlusion for beams (GPU + CPU). */
+    private static volatile boolean beamEntityOcclusionEnabled = true;
+
+    // ---- Round 4: camera starburst / aperture diffraction ----
+    private static volatile boolean starburstEnabled = true;
+    private static volatile int starburstApertureBlades = DEFAULT_APERTURE_BLADES;
+    private static volatile float starburstIntensity = 0.85f;
+    private static volatile float starburstLength = 1.00f;
 
     // ---- Migrated Phase 3: Block Display HDR bloom ----
     private static volatile boolean bloomEnabled = true;
@@ -106,13 +122,16 @@ public final class IrisAddonConfig {
                             + "beam.surfaceLightEnabled={}, beam.surfaceLightIntensity={}, bloom.enabled={}, "
                             + "bloom.minBrightness={}, bloom.strength={}, bloom.radius={}, bloom.gamma={}, "
                             + "bloom.resolutionScale={}, flyme.enabled={}, flyme.beamIntensity={}, "
-                            + "flyme.flareIntensity={}, flyme.flareScale={}",
+                            + "flyme.flareIntensity={}, flyme.flareScale={}, beam.entityOcclusionEnabled={}, "
+                            + "starburst.enabled={}, starburst.apertureBlades={} (spikes={}), "
+                            + "starburst.intensity={}, starburst.length={}",
                     beamEnabled, beamOcclusionGpu ? "gpu" : "cpu", beamGridSize,
                     beamIntensity, beamEdgeSharpness, beamMaxOpacity,
                     beamSurfaceLightEnabled, beamSurfaceLightIntensity,
                     bloomEnabled, bloomMinBrightness, bloomStrength, bloomRadius, bloomGamma,
                     bloomResolutionScale, flymeEnabled, flymeBeamIntensity, flymeFlareIntensity,
-                    flymeFlareScale);
+                    flymeFlareScale, beamEntityOcclusionEnabled, starburstEnabled,
+                    starburstApertureBlades, starburstSpikeCount(), starburstIntensity, starburstLength);
         } catch (Throwable throwable) {
             logFailure("读取", throwable);
         }
@@ -146,9 +165,13 @@ public final class IrisAddonConfig {
             lastModified = modified;
             loaded = true;
             McooLightIrisAddon.LOGGER.info("附加模组配置已热重载：beam.enabled={}, beam.occlusionMode={}, beam.gridSize={}, "
-                            + "beam.surfaceLightEnabled={}, bloom.enabled={}",
+                            + "beam.surfaceLightEnabled={}, beam.entityOcclusionEnabled={}, bloom.enabled={}, "
+                            + "starburst.enabled={}, starburst.apertureBlades={} (spikes={}), "
+                            + "starburst.intensity={}, starburst.length={}",
                     beamEnabled, beamOcclusionGpu ? "gpu" : "cpu", beamGridSize,
-                    beamSurfaceLightEnabled, bloomEnabled);
+                    beamSurfaceLightEnabled, beamEntityOcclusionEnabled, bloomEnabled,
+                    starburstEnabled, starburstApertureBlades, starburstSpikeCount(),
+                    starburstIntensity, starburstLength);
         } catch (Throwable throwable) {
             logFailure("热重载", throwable);
         }
@@ -162,9 +185,12 @@ public final class IrisAddonConfig {
             lastModified = Files.getLastModifiedTime(path).toMillis();
             loaded = true;
             McooLightIrisAddon.LOGGER.info("附加模组配置已保存：{}（beam.enabled={}, gridSize={}, intensity={}, "
-                            + "edgeSharpness={}, maxOpacity={}, bloom.enabled={}, strength={}）",
+                            + "edgeSharpness={}, maxOpacity={}, bloom.enabled={}, strength={}, "
+                            + "entityOcclusion={}, starburst={}, blades={}, spikes={}, starburstIntensity={}, "
+                            + "starburstLength={}）",
                     path, beamEnabled, beamGridSize, beamIntensity, beamEdgeSharpness, beamMaxOpacity,
-                    bloomEnabled, bloomStrength);
+                    bloomEnabled, bloomStrength, beamEntityOcclusionEnabled, starburstEnabled,
+                    starburstApertureBlades, starburstSpikeCount(), starburstIntensity, starburstLength);
         } catch (Throwable throwable) {
             logFailure("保存", throwable);
         }
@@ -212,6 +238,11 @@ public final class IrisAddonConfig {
         return beamSurfaceLightIntensity;
     }
 
+    /** Round 4: 实体（玩家/生物/载具）射线遮挡是否启用；GPU DDA 与 CPU 2D 两条路径都生效。 */
+    public static boolean beamEntityOcclusionEnabled() {
+        return beamEntityOcclusionEnabled;
+    }
+
     public static boolean bloomEnabled() {
         return bloomEnabled;
     }
@@ -252,6 +283,31 @@ public final class IrisAddonConfig {
         return flymeFlareScale;
     }
 
+    public static boolean starburstEnabled() {
+        return starburstEnabled;
+    }
+
+    public static int starburstApertureBlades() {
+        return starburstApertureBlades;
+    }
+
+    /**
+     * 真实摄影光学规则：偶数叶片 → {@code blades} 道芒；奇数叶片 → {@code 2 * blades} 道芒
+     * （奇数光圈每片叶片两侧都产生一条衍射芒，天然翻倍）。
+     */
+    public static int starburstSpikeCount() {
+        int blades = starburstApertureBlades;
+        return (blades & 1) == 0 ? blades : blades * 2;
+    }
+
+    public static float starburstIntensity() {
+        return starburstIntensity;
+    }
+
+    public static float starburstLength() {
+        return starburstLength;
+    }
+
     // ------------------------------------------------------------------
     // Setters (clamped; call save() to persist)
     // ------------------------------------------------------------------
@@ -276,6 +332,10 @@ public final class IrisAddonConfig {
 
     public static void setBeamSurfaceLightIntensity(float value) {
         beamSurfaceLightIntensity = clamp(value, 0.0f, 3.0f, 1.0f);
+    }
+
+    public static void setBeamEntityOcclusionEnabled(boolean value) {
+        beamEntityOcclusionEnabled = value;
     }
 
     public static void setBeamIntensity(float value) {
@@ -330,12 +390,31 @@ public final class IrisAddonConfig {
         flymeFlareScale = clamp(value, 0.25f, 4.0f, 1.0f);
     }
 
+    public static void setStarburstEnabled(boolean value) {
+        starburstEnabled = value;
+    }
+
+    /** 只接受 {@link #APERTURE_BLADES} 里的值；非法值按默认 6 处理。 */
+    public static void setStarburstApertureBlades(int value) {
+        starburstApertureBlades = sanitizeBlades(value);
+    }
+
+    public static void setStarburstIntensity(float value) {
+        starburstIntensity = clamp(value, 0.10f, 2.50f, 0.85f);
+    }
+
+    public static void setStarburstLength(float value) {
+        starburstLength = clamp(value, 0.40f, 2.00f, 1.00f);
+    }
+
     // ------------------------------------------------------------------
     // Persistence
     // ------------------------------------------------------------------
 
     private static void read(Path path) throws IOException {
-        Map<String, String> values = new LinkedHashMap<>();
+        // Case-insensitive keys: the *.properties writer uses camelCase (beam.occlusionMode,
+        // starburst.apertureBlades, ...), while hand-edited files may use any case.
+        Map<String, String> values = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         for (String line : Files.readAllLines(path, StandardCharsets.UTF_8)) {
             String trimmed = line.trim();
             if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")) {
@@ -345,7 +424,7 @@ public final class IrisAddonConfig {
             if (split <= 0) {
                 continue;
             }
-            values.put(trimmed.substring(0, split).trim().toLowerCase(Locale.ROOT),
+            values.put(trimmed.substring(0, split).trim(),
                     trimmed.substring(split + 1).trim());
         }
         beamEnabled = parseBoolean(values.get(KEY_BEAM_ENABLED), true);
@@ -357,6 +436,13 @@ public final class IrisAddonConfig {
         beamSurfaceLightEnabled = parseBoolean(values.get(KEY_BEAM_SURFACE_LIGHT_ENABLED), true);
         beamSurfaceLightIntensity = clamp(
                 parseFloat(values.get(KEY_BEAM_SURFACE_LIGHT_INTENSITY), 1.0f), 0.0f, 3.0f, 1.0f);
+        beamEntityOcclusionEnabled = parseBoolean(values.get(KEY_BEAM_ENTITY_OCCLUSION), true);
+
+        starburstEnabled = parseBoolean(values.get(KEY_STARBURST_ENABLED), true);
+        starburstApertureBlades = sanitizeBlades(
+                (int) parseFloat(values.get(KEY_STARBURST_APERTURE_BLADES), DEFAULT_APERTURE_BLADES));
+        starburstIntensity = clamp(parseFloat(values.get(KEY_STARBURST_INTENSITY), 0.85f), 0.10f, 2.50f, 0.85f);
+        starburstLength = clamp(parseFloat(values.get(KEY_STARBURST_LENGTH), 1.00f), 0.40f, 2.00f, 1.00f);
 
         bloomEnabled = parseBoolean(values.get(KEY_BLOOM_ENABLED), true);
         bloomMinBrightness = clamp(parseFloat(values.get(KEY_BLOOM_MIN_BRIGHTNESS), 8.0f), 0.0f, 15.0f, 8.0f);
@@ -380,6 +466,11 @@ public final class IrisAddonConfig {
         beamMaxOpacity = 0.68f;
         beamSurfaceLightEnabled = true;
         beamSurfaceLightIntensity = 1.0f;
+        beamEntityOcclusionEnabled = true;
+        starburstEnabled = true;
+        starburstApertureBlades = DEFAULT_APERTURE_BLADES;
+        starburstIntensity = 0.85f;
+        starburstLength = 1.00f;
         bloomEnabled = true;
         bloomMinBrightness = 8.0f;
         bloomStrength = 1.0f;
@@ -404,6 +495,12 @@ public final class IrisAddonConfig {
                 .append("# beam.maxOpacity: Beer-Lambert transmission cap (0.20 .. 0.90)\n")
                 .append("# beam.surfaceLightEnabled: deferred spotlight pseudo-illumination on walls/ground\n")
                 .append("# beam.surfaceLightIntensity: spot light strength (0.0 .. 3.0)\n")
+                .append("# beam.entityOcclusionEnabled: analytic entity (player/mob/vehicle) ray occlusion,\n")
+                .append("#   GPU 3D DDA and CPU 2D paths both honour it\n")
+                .append("# starburst.enabled: camera aperture-diffraction starburst on point lights\n")
+                .append("# starburst.apertureBlades: 4 / 5 / 6 / 7 / 8 / 9 (even -> N spikes, odd -> 2N spikes)\n")
+                .append("# starburst.intensity: spike radiance (0.10 .. 2.50)\n")
+                .append("# starburst.length: spike length multiplier (0.40 .. 2.00)\n")
                 .append("# bloom.*: Block Display HDR bloom parameters\n")
                 .append("# flyme.*: flymetothemcoo aircraft landing-light beam / point-light flare adaptation\n");
         out.append(KEY_BEAM_ENABLED).append('=').append(beamEnabled).append('\n');
@@ -414,6 +511,11 @@ public final class IrisAddonConfig {
         out.append(KEY_BEAM_MAX_OPACITY).append('=').append(beamMaxOpacity).append('\n');
         out.append(KEY_BEAM_SURFACE_LIGHT_ENABLED).append('=').append(beamSurfaceLightEnabled).append('\n');
         out.append(KEY_BEAM_SURFACE_LIGHT_INTENSITY).append('=').append(beamSurfaceLightIntensity).append('\n');
+        out.append(KEY_BEAM_ENTITY_OCCLUSION).append('=').append(beamEntityOcclusionEnabled).append('\n');
+        out.append(KEY_STARBURST_ENABLED).append('=').append(starburstEnabled).append('\n');
+        out.append(KEY_STARBURST_APERTURE_BLADES).append('=').append(starburstApertureBlades).append('\n');
+        out.append(KEY_STARBURST_INTENSITY).append('=').append(starburstIntensity).append('\n');
+        out.append(KEY_STARBURST_LENGTH).append('=').append(starburstLength).append('\n');
         out.append(KEY_BLOOM_ENABLED).append('=').append(bloomEnabled).append('\n');
         out.append(KEY_BLOOM_MIN_BRIGHTNESS).append('=').append(bloomMinBrightness).append('\n');
         out.append(KEY_BLOOM_STRENGTH).append('=').append(bloomStrength).append('\n');
@@ -434,6 +536,15 @@ public final class IrisAddonConfig {
             }
         }
         return DEFAULT_GRID_SIZE;
+    }
+
+    private static int sanitizeBlades(int value) {
+        for (int option : APERTURE_BLADES) {
+            if (option == value) {
+                return value;
+            }
+        }
+        return DEFAULT_APERTURE_BLADES;
     }
 
     private static boolean parseOcclusionMode(String raw, boolean fallback) {

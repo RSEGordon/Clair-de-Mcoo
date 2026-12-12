@@ -43,6 +43,13 @@ public final class IrisBloomRenderer {
     private long frameCount;
 
     public void render(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets) {
+        if (!IrisAddonConfig.bloomEnabled()) {
+            // Round 4: BlockDisplays may still be collected for starbursts with bloom off;
+            // never run the mask/blur/composite chain in that case.
+            IrisBloomCollector.clear();
+            IrisLampFaceCollector.clear();
+            return;
+        }
         boolean hasBlockDisplay = !IrisBloomCollector.candidates().isEmpty()
                 && IrisBloomCollector.hasGeometry();
         boolean hasLampFaces = IrisAddonConfig.flymeEnabled() && IrisLampFaceCollector.hasGeometry();
@@ -128,8 +135,8 @@ public final class IrisBloomRenderer {
             IrisBloomCollector.clear();
             return;
         }
-        Matrix4f viewRotation = camera.getViewRotationMatrix(new Matrix4f());
-        Matrix4f viewProjection = new Matrix4f(projection).mul(viewRotation);
+        Matrix4f viewMatrix = IrisPipelineAccess.viewMatrix(camera);
+        Matrix4f viewProjection = new Matrix4f(projection).mul(viewMatrix);
 
         int meshFloatCount = IrisBloomCollector.meshFloatCount();
         int vertexCount = IrisBloomCollector.meshVertexCount();

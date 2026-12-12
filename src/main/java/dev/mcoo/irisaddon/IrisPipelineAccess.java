@@ -154,6 +154,30 @@ public final class IrisPipelineAccess {
         return RenderSystem.getModelViewMatrixCopy();
     }
 
+    /**
+     * 当前帧渲染主世界使用的完整视图矩阵（优先使用 Iris 捕获的 {@code gbufferModelView}，
+     * 完整包含 {@code flymetothemcoo} 的三轴滚转/俯仰与座舱偏移；首帧未初始化时回退到
+     * {@link net.minecraft.client.Camera#getViewRotationMatrix}）。
+     */
+    public static org.joml.Matrix4f viewMatrix(net.minecraft.client.Camera camera) {
+        Matrix4fc captured = CapturedRenderingState.INSTANCE.getGbufferModelView();
+        if (captured != null && isFiniteMatrix(captured)) {
+            return new org.joml.Matrix4f(captured);
+        }
+        return camera.getViewRotationMatrix(new org.joml.Matrix4f());
+    }
+
+    private static boolean isFiniteMatrix(Matrix4fc matrix) {
+        float[] values = new float[16];
+        new org.joml.Matrix4f(matrix).get(values);
+        for (float v : values) {
+            if (!Float.isFinite(v)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static String depthConvention(IrisRenderingPipeline pipeline) {
         Matrix4fc projection = projection();
         if (projection == null) {

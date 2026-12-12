@@ -30,6 +30,8 @@ public abstract class DisplayRendererExtractMixin {
         if (state instanceof BlockDisplayEntityRenderState
                 && state instanceof IrisBloomCollector.BloomCarrier bloomCarrier) {
             bloomCarrier.mcooIris$setBloomIntensity(IrisBloomCollector.computeIntensity(display));
+            // Round 4: block map colour for the starburst hue (tint is applied per-quad later).
+            bloomCarrier.mcooIris$setEmissiveColor(IrisBloomCollector.computeEmissiveColor(display));
         }
     }
 }

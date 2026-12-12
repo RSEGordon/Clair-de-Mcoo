@@ -2,7 +2,9 @@ package dev.mcoo.irisaddon;
 
 import java.util.ArrayDeque;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -15,6 +17,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -268,6 +271,11 @@ public final class ConeOcclusion2D {
         float coneLen = Math.max(0.01f, entry.range - entry.startOffset);
         float axialOrigin = -entry.startOffset;
         Vec3 origin = entry.origin;
+        // Round 4: one query per beam, shared by every disk ray (never per-ray entity search).
+        List<AABB> entityOccluders = IrisAddonConfig.beamEntityOcclusionEnabled()
+                ? BeamEntityOccluder.collect(level, entry.originX, entry.originY, entry.originZ,
+                        axis, entry.range, entry.angleDeg, entry.startOffset)
+                : List.of();
 
         boolean[] valid = new boolean[cellCount];
         float[] cellUx = new float[cellCount];
@@ -285,7 +293,8 @@ public final class ConeOcclusion2D {
                     continue;
                 }
                 valid[cell] = true;
-                castRay(level, origin, axis, side, side2, tanHalf, coneLen, axialOrigin, ux, uy);
+                castRay(level, origin, axis, side, side2, tanHalf, coneLen, axialOrigin, ux, uy,
+                        entityOccluders);
                 grid.writeCell(cell, HIT[0], HIT[1], HIT[2],
                         HIT[3], HIT[4], HIT[5], HIT[6], HIT[7], HIT[8]);
             }
@@ -358,7 +367,8 @@ public final class ConeOcclusion2D {
      * 结果写进 {@link #HIT}：{@code [cut, cross0, cross1, c1r, c1g, c1b, c2r, c2g, c2b]}。
      */
     private static void castRay(ClientLevel level, Vec3 origin, Vector3f axis, Vector3f side, Vector3f side2,
-                                float tanHalf, float coneLen, float axialOrigin, float ux, float uy) {
+                                float tanHalf, float coneLen, float axialOrigin, float ux, float uy,
+                                List<AABB> entityOccluders) {
         HIT[0] = coneLen;
         HIT[1] = NO_CROSSING;
         HIT[2] = NO_CROSSING;
@@ -394,7 +404,17 @@ public final class ConeOcclusion2D {
                     direction.z() * maxDistance);
             BlockHitResult hit = level.clip(new ClipContext(from, to,
                     ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, CollisionContext.empty()));
-            if (hit.getType() != HitResult.Type.BLOCK) {
+            boolean blockHit = hit.getType() == HitResult.Type.BLOCK;
+            double blockDistance = blockHit ? hit.getLocation().distanceTo(origin) : maxDistance;
+            // Round 4: entity ray cut happens before the block cut, so players/mobs inside the
+            // beam cast a real volumetric silhouette in the CPU 2D path too.
+            double entityDistance = nearestEntityDistance(entityOccluders, from, to, origin);
+            if (entityDistance < blockDistance && entityDistance <= maxDistance) {
+                HIT[0] = clamp((float) (axialOrigin + entityDistance * axisCos), 0.0f, coneLen);
+                writeGlassTints(crossings, tints, count);
+                return;
+            }
+            if (!blockHit) {
                 break;
             }
             double distance = hit.getLocation().distanceTo(origin);
@@ -417,8 +437,32 @@ public final class ConeOcclusion2D {
         writeGlassTints(crossings, tints, count);
     }
 
-    private static void writeGlassTints(float[] crossings, int[] tints, int count) {
-        if (count <= 0) {
+    /**
+     * 射线 {@code from -> to} 与实体包围盒的最近交点距离（距灯口 {@code origin}）。
+     * 没有交点时返回 {@link Double#POSITIVE_INFINITY}。
+     */
+    private static double nearestEntityDistance(List<AABB> boxes, Vec3 from, Vec3 to, Vec3 origin) {
+        if (boxes == null || boxes.isEmpty()) {
+            return Double.POSITIVE_INFINITY;
+        }
+        double best = Double.POSITIVE_INFINITY;
+        for (AABB box : boxes) {
+            if (box == null) {
+                continue;
+            }
+            Optional<Vec3> hit = box.clip(from, to);
+            if (hit.isEmpty()) {
+                continue;
+            }
+            double distance = hit.get().distanceTo(origin);
+            if (distance > 0.05D && distance < best) {
+                best = distance;
+            }
+        }
+        return best;
+    }
+
+    private static void writeGlassTints(float[] crossings, int[] tints, int count) {        if (count <= 0) {
             return;
         }
         HIT[1] = crossings[0];

@@ -52,8 +52,9 @@ import java.util.List;
 public final class IrisPointLightRenderer {
     private static final Logger LOGGER = LoggerFactory.getLogger(McooLightIrisAddon.MOD_ID);
 
-    /** 每顶点：clipXY(2) + uv(2) + rgb(3) + intensity(1) + bulbPx(1) + lightDepth(1) + centerUv(2) + worldHalf(1)。 */
-    private static final int FLOATS_PER_VERTEX = 13;
+    /** 每顶点：clipXY(2) + uv(2) + rgb(3) + intensity(1) + bulbPx(1) + lightDepth(1) + centerUv(2)
+     *  + worldHalf(1) + starburstWeight(1) + starburstOnly(1) + quadScale(1)。 */
+    private static final int FLOATS_PER_VERTEX = 16;
     private static final int VERTICES_PER_LIGHT = 6;
     /** 灯泡自身深度容差（格），避免灯座/灯罩表面 Z-fighting。 */
     private static final float DEPTH_BIAS = 0.14F;
@@ -64,6 +65,14 @@ public final class IrisPointLightRenderer {
     private static final float HALO_RADIUS_SCALE = 0.42F;
     private static final float MIN_BULB_PX = 1.5F;
     private static final float MAX_BULB_PX = 4.5F;
+    /** Round 4: 只有屏幕投影直径不超过这么多像素的小灯才允许星芒。 */
+    private static final float STARBURST_MAX_SCREEN_DIAMETER_PX = 42.0F;
+    /** Round 4: 只有世界包围半径不超过这么多格的小灯/灯罩才允许星芒。 */
+    private static final float STARBURST_MAX_WORLD_RADIUS = 0.95F;
+    /** Round 4: 小灯的星芒四边形至少这么大（像素），否则远处只剩 2 px 光点看不到芒。 */
+    private static final float STARBURST_MIN_RADIUS_PX = 17.0F;
+    /** Round 4: 飞机外部航空灯也要有足够像素让芒尖展开（光晕仍保持物理大小）。 */
+    private static final float STARBURST_MIN_FLYME_RADIUS_PX = 18.0F;
 
     private static final String VERTEX_SHADER = """
             #version 330 core
@@ -75,6 +84,9 @@ public final class IrisPointLightRenderer {
             layout(location = 5) in float aLightDepth;
             layout(location = 6) in vec2 aCenterUv;
             layout(location = 7) in float aWorldHalf;
+            layout(location = 8) in float aStarburstWeight;
+            layout(location = 9) in float aStarburstOnly;
+            layout(location = 10) in float aQuadScale;
 
             out vec2 vUv;
             out vec3 vColor;
@@ -83,6 +95,9 @@ public final class IrisPointLightRenderer {
             out float vLightDepth;
             out vec2 vCenterUv;
             out float vWorldHalf;
+            out float vStarburstWeight;
+            out float vStarburstOnly;
+            out float vQuadScale;
 
             void main() {
                 vUv = aUv;
@@ -92,6 +107,9 @@ public final class IrisPointLightRenderer {
                 vLightDepth = aLightDepth;
                 vCenterUv = aCenterUv;
                 vWorldHalf = aWorldHalf;
+                vStarburstWeight = aStarburstWeight;
+                vStarburstOnly = aStarburstOnly;
+                vQuadScale = aQuadScale;
                 gl_Position = vec4(aClip, 0.0, 1.0);
             }
             """;
@@ -106,6 +124,9 @@ public final class IrisPointLightRenderer {
             in float vLightDepth;
             in vec2 vCenterUv;
             in float vWorldHalf;
+            in float vStarburstWeight;
+            in float vStarburstOnly;
+            in float vQuadScale;
 
             out vec4 fragColor;
 
@@ -114,6 +135,10 @@ public final class IrisPointLightRenderer {
             uniform vec2 uResolution;
             uniform int uReverseZ;
             uniform float uBias;
+            uniform int uStarburstEnabled;
+            uniform int uSpikeCount;
+            uniform float uStarburstIntensity;
+            uniform float uStarburstLength;
 
             const vec2 DISK[9] = vec2[9](
                 vec2(0.0, 0.0),
@@ -145,11 +170,17 @@ public final class IrisPointLightRenderer {
                 float r = sqrt(r2);
 
                 // ---- 9-point tiny bulb-disc visibility (the anti-hard-cut core) ----
+                // BlockDisplay lamps are centred inside their own model: add a depth tolerance
+                // equal to the model's world radius so the lamp body never occludes its own star.
                 vec2 bulbOffset = vec2(vBulb) / uResolution;
+                float bias = uBias;
+                if (vStarburstOnly > 0.5) {
+                    bias += vWorldHalf * 1.05 + 0.12;
+                }
                 float visible = 0.0;
                 for (int i = 0; i < 9; i++) {
                     float sceneZ = sceneViewDepth(vCenterUv + DISK[i] * bulbOffset);
-                    if (sceneZ + uBias >= vLightDepth) {
+                    if (sceneZ + bias >= vLightDepth) {
                         visible += 1.0;
                     }
                 }
@@ -158,32 +189,74 @@ public final class IrisPointLightRenderer {
                     discard;
                 }
 
+                // ---- Round 4: perceptual chroma compensation for coloured aircraft lights ----
+                // Rec.709 luminance of pure red/green is far below white, so an equal vIntensity
+                // made red/green nav lights look much dimmer than white landing lights.
+                float cMax = max(max(vColor.r, vColor.g), vColor.b);
+                float cMin = min(min(vColor.r, vColor.g), vColor.b);
+                float sat = (cMax - cMin) / max(cMax, 1.0e-4);
+                float lum = dot(vColor, vec3(0.2126, 0.7152, 0.0722));
+                vec3 vividColor = mix(vColor, vColor / max(cMax, 1.0e-4), 0.75 * sat);
+                float chromaBoost = mix(1.0, clamp(0.76 / max(lum, 0.18), 1.0, 2.35), sat);
+
                 // ---- continuous optical PSF (Lorentzian + Gaussian, zero step ring & zero disc cutoff) ----
-                float window = pow(max(0.0, 1.0 - r2), 2.5);
-                float core = exp(-r2 * 48.0);
-                float lorentz = 1.0 / (1.0 + r2 * 28.0);
-                float outerGlow = exp(-r2 * 5.5) * window;
+                // The quad may be enlarged for the starburst; the halo keeps its physical size by
+                // evaluating it at the un-expanded radius.
+                float haloR2 = r2 * vQuadScale * vQuadScale;
+                float windowS = pow(max(0.0, 1.0 - r2), 2.5);
+                float windowH = pow(max(0.0, 1.0 - haloR2), 2.5);
+                float core = exp(-haloR2 * 48.0) * windowH;
+                float lorentz = 1.0 / (1.0 + haloR2 * 28.0);
+                float outerGlow = exp(-haloR2 * 5.5) * windowH;
 
-                vec3 whiteHot = mix(vColor, vec3(1.0), 0.72);
-                vec3 col = whiteHot * (core * 1.45)
-                         + vColor * (lorentz * lorentz * 0.85 * window)
-                         + vColor * (outerGlow * 0.22);
+                vec3 col;
+                if (vStarburstOnly > 0.5) {
+                    // Bloom already draws the lamp's halo. The starburst quad is inflated for
+                    // the spike tips, so the tiny point core must use its own fixed falloff
+                    // (not the halo radius) or it would fill the whole quad with a soft disc.
+                    col = vividColor * (exp(-r2 * 240.0) * 0.40);
+                } else {
+                    vec3 whiteHot = mix(vividColor, vec3(1.0), 0.72);
+                    col = whiteHot * (core * 1.45)
+                         + vividColor * chromaBoost * (lorentz * lorentz * 0.85 * windowH)
+                         + vividColor * chromaBoost * (outerGlow * 0.22);
 
-                // Subtle horizontal anamorphic lens streak only for large external lights
-                // (landing / strobe lights; hull half-extents >= 0.45 blocks).
-                float big = smoothstep(0.45, 0.90, vWorldHalf);
-                if (big > 0.0) {
-                    float streak = exp(-abs(vUv.y) * 26.0) * exp(-abs(vUv.x) * 2.8) * window;
-                    col += mix(vColor, vec3(1.0), 0.25) * streak * (0.14 * big);
+                    // Subtle horizontal anamorphic lens streak only for large external lights
+                    // (landing / strobe lights; hull half-extents >= 0.45 blocks). Disabled while
+                    // the analytic starburst is on so the two diffraction patterns never fight.
+                    float big = smoothstep(0.45, 0.90, vWorldHalf);
+                    if (big > 0.0 && uStarburstEnabled == 0) {
+                        float streak = exp(-abs(vUv.y) * 26.0) * exp(-abs(vUv.x) * 2.8) * windowH;
+                        col += mix(vividColor, vec3(1.0), 0.25) * (streak * (0.14 * big));
+                    }
+
+                    // Cockpit indicators (<= 0.25 blocks): tight, crisp LED glow without washing
+                    // out gauges. Chroma compensation is capped so tiny indicators stay restrained.
+                    float small = 1.0 - smoothstep(0.16, 0.28, vWorldHalf);
+                    if (small > 0.0) {
+                        float smallBoost = min(chromaBoost, 1.30);
+                        float ledCore = exp(-haloR2 * 40.0) * 0.65;
+                        float ledHalo = exp(-haloR2 * 13.0) * 0.20 * windowH;
+                        vec3 ledCol = mix(vividColor, vec3(1.0), 0.40) * ledCore
+                                    + vividColor * smallBoost * ledHalo;
+                        col = mix(col, ledCol, small);
+                    }
                 }
 
-                // Cockpit indicators (<= 0.25 blocks): tight, crisp LED glow without washing out gauges.
-                float small = 1.0 - smoothstep(0.16, 0.28, vWorldHalf);
-                if (small > 0.0) {
-                    float ledCore = exp(-r2 * 40.0) * 0.65;
-                    float ledHalo = exp(-r2 * 13.0) * 0.20 * window;
-                    vec3 ledCol = mix(vColor, vec3(1.0), 0.40) * ledCore + vColor * ledHalo;
-                    col = mix(col, ledCol, small);
+                // ---- Round 4: analytic aperture starburst ----
+                // |cos(spikes/2 * theta)| has exactly `spikes` sharp peaks over 2*PI: 4 -> 4,
+                // 6 -> 6, 10 -> 10 (mathematically exact for the even spike counts we feed in).
+                if (uStarburstEnabled != 0 && vStarburstWeight > 0.0) {
+                    float theta = atan(vUv.y, vUv.x) + 0.2618;
+                    float spikes = float(uSpikeCount);
+                    float ang = cos(spikes * 0.5 * theta);
+                    float sharpness = mix(18.0, 42.0, clamp((spikes - 4.0) / 14.0, 0.0, 1.0));
+                    float spikeBeam = pow(abs(ang), sharpness)
+                            * exp(-r * (3.6 / max(uStarburstLength, 0.35))) * windowS;
+                    // Very restrained prism dispersion: warm/cool micro-modulation along r,
+                    // the dominant hue remains the light source's own colour.
+                    vec3 spikeTint = mix(vividColor, vec3(1.0), 0.22 * exp(-r * 4.0));
+                    col += spikeTint * (spikeBeam * uStarburstIntensity * chromaBoost * vStarburstWeight);
                 }
 
                 col *= visible * vIntensity;
@@ -209,6 +282,10 @@ public final class IrisPointLightRenderer {
     private int uniformResolution = -1;
     private int uniformReverseZ = -1;
     private int uniformBias = -1;
+    private int uniformStarburstEnabled = -1;
+    private int uniformSpikeCount = -1;
+    private int uniformStarburstIntensity = -1;
+    private int uniformStarburstLength = -1;
 
     private float[] vertices = new float[0];
     private FloatBuffer uploadBuffer = BufferUtils.createFloatBuffer(0);
@@ -235,8 +312,14 @@ public final class IrisPointLightRenderer {
             uniformResolution = GlStateManager._glGetUniformLocation(program, "uResolution");
             uniformReverseZ = GlStateManager._glGetUniformLocation(program, "uReverseZ");
             uniformBias = GlStateManager._glGetUniformLocation(program, "uBias");
+            uniformStarburstEnabled = GlStateManager._glGetUniformLocation(program, "uStarburstEnabled");
+            uniformSpikeCount = GlStateManager._glGetUniformLocation(program, "uSpikeCount");
+            uniformStarburstIntensity = GlStateManager._glGetUniformLocation(program, "uStarburstIntensity");
+            uniformStarburstLength = GlStateManager._glGetUniformLocation(program, "uStarburstLength");
             if (program <= 0 || uniformSceneDepth < 0 || uniformInvProj < 0
-                    || uniformResolution < 0 || uniformReverseZ < 0 || uniformBias < 0) {
+                    || uniformResolution < 0 || uniformReverseZ < 0 || uniformBias < 0
+                    || uniformStarburstEnabled < 0 || uniformSpikeCount < 0
+                    || uniformStarburstIntensity < 0 || uniformStarburstLength < 0) {
                 throw new IllegalStateException("IrisPointLightRenderer uniform/program 缺失");
             }
             vao = GlStateManager._glGenVertexArrays();
@@ -255,7 +338,10 @@ public final class IrisPointLightRenderer {
             GlStateManager._vertexAttribPointer(5, 1, GL11.GL_FLOAT, false, stride, 9L * Float.BYTES);
             GlStateManager._vertexAttribPointer(6, 2, GL11.GL_FLOAT, false, stride, 10L * Float.BYTES);
             GlStateManager._vertexAttribPointer(7, 1, GL11.GL_FLOAT, false, stride, 12L * Float.BYTES);
-            for (int i = 0; i <= 7; i++) {
+            GlStateManager._vertexAttribPointer(8, 1, GL11.GL_FLOAT, false, stride, 13L * Float.BYTES);
+            GlStateManager._vertexAttribPointer(9, 1, GL11.GL_FLOAT, false, stride, 14L * Float.BYTES);
+            GlStateManager._vertexAttribPointer(10, 1, GL11.GL_FLOAT, false, stride, 15L * Float.BYTES);
+            for (int i = 0; i <= 10; i++) {
                 GlStateManager._enableVertexAttribArray(i);
             }
             GlStateManager._glBindVertexArray(0);
@@ -279,7 +365,10 @@ public final class IrisPointLightRenderer {
         if (lights.isEmpty() || pipeline == null || renderTargets == null) {
             return;
         }
-        if (!IrisAddonConfig.flymeEnabled() || !(IrisAddonConfig.flymeFlareIntensity() > 0.0F)) {
+        boolean flymeLights = IrisAddonConfig.flymeEnabled()
+                && IrisAddonConfig.flymeFlareIntensity() > 0.0F;
+        boolean starburstLights = IrisAddonConfig.starburstEnabled();
+        if (!flymeLights && !starburstLights) {
             IrisPointLightCollector.clear();
             return;
         }
@@ -336,9 +425,9 @@ public final class IrisPointLightRenderer {
             IrisPointLightCollector.clear();
             return;
         }
-        Matrix4f viewRotation = camera.getViewRotationMatrix(new Matrix4f());
+        Matrix4f viewMatrix = IrisPipelineAccess.viewMatrix(camera);
 
-        int drawn = buildVertices(lights, projection, viewRotation, width, height);
+        int drawn = buildVertices(lights, projection, viewMatrix, width, height);
         if (drawn <= 0) {
             IrisPointLightCollector.clear();
             return;
@@ -393,6 +482,10 @@ public final class IrisPointLightRenderer {
             GL20.glUniform2f(uniformResolution, (float) width, (float) height);
             GL20.glUniform1i(uniformReverseZ, reverseZ ? 1 : 0);
             GL20.glUniform1f(uniformBias, DEPTH_BIAS);
+            GL20.glUniform1i(uniformStarburstEnabled, IrisAddonConfig.starburstEnabled() ? 1 : 0);
+            GL20.glUniform1i(uniformSpikeCount, IrisAddonConfig.starburstSpikeCount());
+            GL20.glUniform1f(uniformStarburstIntensity, IrisAddonConfig.starburstIntensity());
+            GL20.glUniform1f(uniformStarburstLength, IrisAddonConfig.starburstLength());
 
             GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, vertexCount);
 
@@ -406,9 +499,11 @@ public final class IrisPointLightRenderer {
                 loggedFirstDraw = true;
                 LOGGER.info("[mcoo_light_iris_addon] 飞机点光源 Pass 已激活：lights={} drawn={} vertices={} "
                                 + "depthSource=depthtex0(id={}) target={}x{} reverseZ={} bias={} "
-                                + "flareIntensity={} flareScale={}",
+                                + "flareIntensity={} flareScale={} starburst={} spikes={} intensity={} length={}",
                         lights.size(), drawn, vertexCount, depthId, width, height, reverseZ, DEPTH_BIAS,
-                        IrisAddonConfig.flymeFlareIntensity(), IrisAddonConfig.flymeFlareScale());
+                        IrisAddonConfig.flymeFlareIntensity(), IrisAddonConfig.flymeFlareScale(),
+                        IrisAddonConfig.starburstEnabled(), IrisAddonConfig.starburstSpikeCount(),
+                        IrisAddonConfig.starburstIntensity(), IrisAddonConfig.starburstLength());
             }
         } catch (Throwable throwable) {
             LOGGER.error("[mcoo_light_iris_addon] 飞机点光源 Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
@@ -435,26 +530,40 @@ public final class IrisPointLightRenderer {
      * @return 真正写入的灯数
      */
     private int buildVertices(List<IrisPointLightCollector.PointLight> lights, Matrix4fc projection,
-                              Matrix4f viewRotation, int width, int height) {
+                              Matrix4f viewMatrix, int width, int height) {
         int floatCount = lights.size() * VERTICES_PER_LIGHT * FLOATS_PER_VERTEX;
         if (vertices.length < floatCount) {
             vertices = new float[floatCount];
         }
-        Matrix3f rotation = viewRotation.get3x3(new Matrix3f());
         float maxRadius = MAX_RADIUS_FRACTION * height;
         float halfWidthPx = width * 0.5F;
         float halfHeightPx = height * 0.5F;
+        boolean starburstEnabled = IrisAddonConfig.starburstEnabled();
+        boolean flymeLights = IrisAddonConfig.flymeEnabled()
+                && IrisAddonConfig.flymeFlareIntensity() > 0.0F;
+        float starLength = IrisAddonConfig.starburstLength();
         int index = 0;
         int drawn = 0;
-        Vector3f view = new Vector3f();
+        Vector4f view4 = new Vector4f();
         Vector4f clip = new Vector4f();
         for (IrisPointLightCollector.PointLight light : lights) {
-            rotation.transform(new Vector3f(light.x(), light.y(), light.z()), view);
-            float viewDepth = -view.z;
+            boolean starOnly = light.starburstOnly();
+            boolean allowStar = starburstEnabled && light.starburstWeight() > 0.0F;
+            if (starOnly) {
+                // BlockDisplay starbursts only exist while the starburst feature is on.
+                if (!allowStar) {
+                    continue;
+                }
+            } else if (!flymeLights) {
+                continue;
+            }
+            view4.set(light.x(), light.y(), light.z(), 1.0F);
+            viewMatrix.transform(view4);
+            float viewDepth = -view4.z;
             if (!(viewDepth > 0.05F)) {
                 continue; // behind the camera
             }
-            clip.set(view.x, view.y, view.z, 1.0F);
+            clip.set(view4.x, view4.y, view4.z, 1.0F);
             projection.transform(clip);
             if (!(clip.w > 1.0E-5F)) {
                 continue;
@@ -465,17 +574,54 @@ public final class IrisPointLightRenderer {
             if (!Float.isFinite(pixelsPerUnit) || pixelsPerUnit <= 0.0F) {
                 continue;
             }
-            float radiusX = clamp(light.halfWidth() * pixelsPerUnit * HALO_RADIUS_SCALE,
+            float worldHalf = Math.max(light.halfWidth(), light.halfHeight());
+            float screenDiameter = 2.0F * worldHalf * pixelsPerUnit;
+            if (starOnly && !(screenDiameter <= STARBURST_MAX_SCREEN_DIAMETER_PX
+                    && worldHalf <= STARBURST_MAX_WORLD_RADIUS)) {
+                // A huge glowing wall / cube right in front of the camera must never sparkle.
+                continue;
+            }
+            float baseRadiusX = clamp(light.halfWidth() * pixelsPerUnit * HALO_RADIUS_SCALE,
                     MIN_RADIUS_PX, maxRadius);
-            float radiusY = clamp(light.halfHeight() * pixelsPerUnit * HALO_RADIUS_SCALE,
+            float baseRadiusY = clamp(light.halfHeight() * pixelsPerUnit * HALO_RADIUS_SCALE,
                     MIN_RADIUS_PX, maxRadius);
-            float bulb = clamp(Math.min(radiusX, radiusY) * 0.32F, MIN_BULB_PX, MAX_BULB_PX);
+            float bulb;
+            if (starOnly) {
+                bulb = clamp(worldHalf * pixelsPerUnit, MIN_BULB_PX, MAX_BULB_PX);
+            } else {
+                bulb = clamp(Math.min(baseRadiusX, baseRadiusY) * 0.32F, MIN_BULB_PX, MAX_BULB_PX);
+            }
+            float radiusX = baseRadiusX;
+            float radiusY = baseRadiusY;
+            if (allowStar) {
+                // Keep a visible diffraction star even when the physical source is only a few px.
+                float minStarRadius = starOnly
+                        ? STARBURST_MIN_RADIUS_PX : STARBURST_MIN_FLYME_RADIUS_PX;
+                radiusX = Math.max(radiusX, minStarRadius);
+                radiusY = Math.max(radiusY, minStarRadius);
+            }
+            // Enlarge the quad so the spike tips are never clipped at its edge. The halo keeps
+            // its physical size in the shader: haloR = r * (quadRadius / baseRadius) >= 1 outside
+            // the original halo radius, so windowH reaches 0 well before the quad edge.
+            float expansion = allowStar ? Math.max(1.0F, 1.45F * starLength) : 1.0F;
+            float quadRadiusX = Math.min(radiusX * expansion, maxRadius * expansion);
+            float quadRadiusY = Math.min(radiusY * expansion, maxRadius * expansion);
+            float haloScale = Math.max(
+                    quadRadiusX / Math.max(baseRadiusX, 1.0E-4F),
+                    quadRadiusY / Math.max(baseRadiusY, 1.0E-4F));
+            float rawStarWeight = allowStar ? light.starburstWeight() : 0.0F;
+            if (allowStar && !starOnly) {
+                // Directional flare attenuation can make a perfectly visible nav light very
+                // dim (e.g. intensity 0.045 at a grazing angle). Keep its diffraction star
+                // legible without boosting the physical halo: the star has its own config.
+                rawStarWeight *= clamp(0.60F / Math.max(light.intensity(), 0.02F), 1.0F, 10.0F);
+            }
             float centerU = ndcX * 0.5F + 0.5F;
             float centerV = ndcY * 0.5F + 0.5F;
-            float worldHalf = Math.max(light.halfWidth(), light.halfHeight());
             // 6 vertices in NDC directly (screen-space quad, no perspective division needed).
-            index = putQuad(index, ndcX, ndcY, radiusX / halfWidthPx, radiusY / halfHeightPx,
-                    light, bulb, viewDepth, centerU, centerV, worldHalf);
+            index = putQuad(index, ndcX, ndcY, quadRadiusX / halfWidthPx, quadRadiusY / halfHeightPx,
+                    light, bulb, viewDepth, centerU, centerV, worldHalf,
+                    rawStarWeight, starOnly ? 1.0F : 0.0F, haloScale);
             drawn++;
         }
         return drawn;
@@ -483,7 +629,8 @@ public final class IrisPointLightRenderer {
 
     private int putQuad(int index, float ndcX, float ndcY, float ndcRadiusX, float ndcRadiusY,
                         IrisPointLightCollector.PointLight light, float bulb, float viewDepth,
-                        float centerU, float centerV, float worldHalf) {
+                        float centerU, float centerV, float worldHalf,
+                        float starburstWeight, float starburstOnly, float quadScale) {
         float[][] corners = {
                 {-1.0F, -1.0F}, {1.0F, -1.0F}, {1.0F, 1.0F},
                 {-1.0F, -1.0F}, {1.0F, 1.0F}, {-1.0F, 1.0F}
@@ -503,6 +650,9 @@ public final class IrisPointLightRenderer {
             vertices[i + 10] = centerU;
             vertices[i + 11] = centerV;
             vertices[i + 12] = worldHalf;
+            vertices[i + 13] = starburstWeight;
+            vertices[i + 14] = starburstOnly;
+            vertices[i + 15] = quadScale;
             index += FLOATS_PER_VERTEX;
         }
         return index;
@@ -592,6 +742,10 @@ public final class IrisPointLightRenderer {
         uniformResolution = -1;
         uniformReverseZ = -1;
         uniformBias = -1;
+        uniformStarburstEnabled = -1;
+        uniformSpikeCount = -1;
+        uniformStarburstIntensity = -1;
+        uniformStarburstLength = -1;
         initialized = false;
         failed = false;
         loggedFirstDraw = false;

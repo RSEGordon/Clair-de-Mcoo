@@ -59,8 +59,8 @@ import java.util.function.Supplier;
  * 由 {@link #tick()} 轮询，切换不重建任何 GL 资源，渲染器下一帧自行平滑重建。</p>
  */
 public final class IrisAddonPanelScreen extends Screen {
-    private static final float PANEL_W = 400f;
-    private static final float PANEL_H = 300f;
+    private static final float PANEL_W = 420f;
+    private static final float PANEL_H = 312f;
     private static final float PADDING = Space.SM.value();
     private static final float CONTENT_W = PANEL_W - 2 * PADDING;
     private static final float ROOT_H = PANEL_H - 2 * PADDING;
@@ -82,8 +82,9 @@ public final class IrisAddonPanelScreen extends Screen {
 
     private static final int PAGE_BEAM = 0;
     private static final int PAGE_BLOOM = 1;
-    private static final int PAGE_FLYME = 2;
-    private static final int PAGE_ABOUT = 3;
+    private static final int PAGE_STARBURST = 2;
+    private static final int PAGE_FLYME = 3;
+    private static final int PAGE_ABOUT = 4;
 
     private static final String[] OCCLUSION_LABELS = {"GPU DDA", "CPU 2D"};
     private static final float[] RESOLUTION_VALUES = {0.25f, 0.50f, 0.75f, 1.00f};
@@ -95,6 +96,7 @@ public final class IrisAddonPanelScreen extends Screen {
     private OreTabs tabs;
     private OreBox beamPage;
     private OreBox bloomPage;
+    private OreBox starburstPage;
     private OreBox flymePage;
     private OreBox aboutPage;
     private OreBox currentPage;
@@ -103,9 +105,12 @@ public final class IrisAddonPanelScreen extends Screen {
     private OreSegmentedControl beamOcclusionControl;
     private OreSegmentedControl beamGridControl;
     private OreSegmentedControl bloomResolutionControl;
+    private OreSegmentedControl starburstBladesControl;
+    private OreLabel starburstNoteLabel;
     private int beamOcclusionIndex;
     private int beamGridIndex;
     private int bloomResolutionIndex;
+    private int starburstBladesIndex;
 
     private int page = PAGE_BEAM;
     private int pendingPage = -1;
@@ -192,6 +197,29 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig.setBloomResolutionScale(RESOLUTION_VALUES[selected]);
             }
         }
+        if (this.starburstBladesControl != null) {
+            int selected = this.starburstBladesControl.selected();
+            if (selected != this.starburstBladesIndex) {
+                this.starburstBladesIndex = selected;
+                IrisAddonConfig.setStarburstApertureBlades(IrisAddonConfig.APERTURE_BLADES[selected]);
+            }
+            updateStarburstNote();
+        }
+    }
+
+    private void updateStarburstNote() {
+        if (this.starburstNoteLabel == null) {
+            return;
+        }
+        this.starburstNoteLabel.setText(new LiteralText(
+                bladeNote(IrisAddonConfig.starburstApertureBlades())));
+    }
+
+    /** 例：{@code 当前：6 片光圈 → 6 道星芒（偶数重合）}。 */
+    private static String bladeNote(int blades) {
+        int spikes = (blades & 1) == 0 ? blades : blades * 2;
+        return "当前：" + blades + " 片光圈 → " + spikes + " 道星芒（"
+                + ((blades & 1) == 0 ? "偶数重合" : "奇数翻倍") + "）";
     }
 
     private void updateStatus() {
@@ -208,13 +236,14 @@ public final class IrisAddonPanelScreen extends Screen {
         return IrisCompat.shadersActive() ? "Iris 光影运行中" : "光影未开启";
     }
 
-    /** 构建场景根：标题行（汉堡 + 标题 + 状态）+ 四页签 + 当前页。 */
+    /** 构建场景根：标题行（汉堡 + 标题 + 状态）+ 五页签 + 当前页。 */
     private OreWidget buildRoot(ComponentContext context) {
         this.root = column(context, CONTENT_W, ROOT_H);
         this.root.addChild(titleRow(context));
         this.root.addChild(tabRow(context));
         this.beamPage = beamPage(context);
         this.bloomPage = bloomPage(context);
+        this.starburstPage = starburstPage(context);
         this.flymePage = flymePage(context);
         this.aboutPage = aboutPage(context);
         this.currentPage = pageFor(this.page);
@@ -236,12 +265,13 @@ public final class IrisAddonPanelScreen extends Screen {
         return row;
     }
 
-    /** 页签行：光束 / 光晕 / 飞机 / 关于，四等分显式宽度。 */
+    /** 页签行：光束 / 光晕 / 星芒 / 飞机 / 关于，五等分显式宽度。 */
     private OreBox tabRow(ComponentContext context) {
         OreBox row = row(context, CONTENT_W, TAB_H);
         List<OreTabs.Tab> items = List.of(
                 OreTabs.Tab.of(new LiteralText("光束"), IrisAddonPanelIcons.BEAM),
                 OreTabs.Tab.of(new LiteralText("光晕"), IrisAddonPanelIcons.BLOOM),
+                OreTabs.Tab.of(new LiteralText("星芒"), IrisAddonPanelIcons.STARBURST),
                 OreTabs.Tab.of(new LiteralText("飞机"), IrisAddonPanelIcons.PLANE),
                 OreTabs.Tab.of(new LiteralText("关于"), IrisAddonPanelIcons.INFO));
         this.tabs = new OreTabs(context, OreTabs.TabPlacement.TOP, items);
@@ -258,7 +288,6 @@ public final class IrisAddonPanelScreen extends Screen {
             this.pendingPage = index;
         }
     }
-
     /** 替换 root 的页面子节点并标记布局；不重建 HiOre host。 */
     private void applyPage(int next) {
         if (this.root == null) {
@@ -283,6 +312,7 @@ public final class IrisAddonPanelScreen extends Screen {
     private OreBox pageFor(int index) {
         return switch (index) {
             case PAGE_BLOOM -> this.bloomPage;
+            case PAGE_STARBURST -> this.starburstPage;
             case PAGE_FLYME -> this.flymePage;
             case PAGE_ABOUT -> this.aboutPage;
             default -> this.beamPage;
@@ -299,6 +329,9 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::beamEnabled, IrisAddonConfig::setBeamEnabled));
         body.addChild(occlusionRow(context));
         body.addChild(gridRow(context));
+        body.addChild(toggleRow(context, "实体遮挡射线",
+                IrisAddonConfig::beamEntityOcclusionEnabled,
+                IrisAddonConfig::setBeamEntityOcclusionEnabled));
         body.addChild(sliderRow(context, "光束强度：", 0.10f, 3.00f,
                 IrisAddonConfig::beamIntensity, IrisAddonConfig::setBeamIntensity,
                 IrisAddonPanelScreen::percent));
@@ -398,6 +431,50 @@ public final class IrisAddonPanelScreen extends Screen {
     }
 
     // ------------------------------------------------------------------
+    // 星芒
+    // ------------------------------------------------------------------
+
+    private OreBox starburstPage(ComponentContext context) {
+        OreBox body = column(context, CONTENT_W, BODY_H);
+        body.addChild(toggleRow(context, "镜头星芒开关",
+                IrisAddonConfig::starburstEnabled, IrisAddonConfig::setStarburstEnabled));
+        body.addChild(starburstBladesRow(context));
+        OreBox note = row(context, CONTENT_W, NOTE_H);
+        this.starburstNoteLabel = label(context, bladeNote(IrisAddonConfig.starburstApertureBlades()),
+                TypeRole.LABEL, NOTE_W);
+        note.addChild(this.starburstNoteLabel);
+        body.addChild(note);
+        body.addChild(sliderRow(context, "星芒强度：", 0.10f, 2.50f,
+                IrisAddonConfig::starburstIntensity, IrisAddonConfig::setStarburstIntensity,
+                IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "星芒长度：", 0.40f, 2.00f,
+                IrisAddonConfig::starburstLength, IrisAddonConfig::setStarburstLength,
+                IrisAddonPanelScreen::percent));
+        return pageWithFooter(context, body);
+    }
+
+    private OreBox starburstBladesRow(ComponentContext context) {
+        OreBox row = row(context, CONTENT_W, ROW_H);
+        row.addChild(label(context, "光圈叶片数", TypeRole.BODY, SEG_LABEL_W));
+        this.starburstBladesIndex = bladesIndex(IrisAddonConfig.starburstApertureBlades());
+        List<IText> labels = new ArrayList<>();
+        for (int option : IrisAddonConfig.APERTURE_BLADES) {
+            labels.add(new LiteralText(Integer.toString(option)));
+        }
+        OreSegmentedControl control = new OreSegmentedControl(context, Orientation.HORIZONTAL, labels);
+        control.style().width(SEG_CONTROL_W).height(ROW_H);
+        control.select(this.starburstBladesIndex);
+        this.starburstBladesControl = control;
+        this.refreshers.add(() -> {
+            this.starburstBladesIndex = bladesIndex(IrisAddonConfig.starburstApertureBlades());
+            control.select(this.starburstBladesIndex);
+            updateStarburstNote();
+        });
+        row.addChild(control);
+        return row;
+    }
+
+    // ------------------------------------------------------------------
     // 飞机
     // ------------------------------------------------------------------
 
@@ -471,7 +548,7 @@ public final class IrisAddonPanelScreen extends Screen {
 
     private static String addonVersion() {
         String version = modVersion(McooLightIrisAddon.MOD_ID);
-        return version == null ? "1.3.0+mc26.2" : version;
+        return version == null ? "1.4.0+mc26.2" : version;
     }
 
     // ------------------------------------------------------------------
@@ -618,6 +695,15 @@ public final class IrisAddonPanelScreen extends Screen {
     private static int gridIndex(int value) {
         for (int i = 0; i < IrisAddonConfig.GRID_OPTIONS.length; i++) {
             if (IrisAddonConfig.GRID_OPTIONS[i] == value) {
+                return i;
+            }
+        }
+        return 2;
+    }
+
+    private static int bladesIndex(int value) {
+        for (int i = 0; i < IrisAddonConfig.APERTURE_BLADES.length; i++) {
+            if (IrisAddonConfig.APERTURE_BLADES[i] == value) {
                 return i;
             }
         }

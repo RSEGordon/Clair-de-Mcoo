@@ -110,7 +110,7 @@ public final class VolumetricBeamRenderer {
             uniform sampler2D uOccCol1Tex;
             uniform sampler2D uOccCol2Tex;
             uniform sampler2D uSceneColor;
-            uniform mat3 uInvViewRot;
+            uniform mat4 uInvView;
             uniform vec2 uResolution;
             uniform int uReverseZ;
             uniform mat4 uInvProj;
@@ -130,6 +130,7 @@ public final class VolumetricBeamRenderer {
             uniform float uCosHalf;
             uniform float uTanHalf;
             uniform float uConeLen;
+            uniform float uAxialStart;
             uniform float uBrightness;
             uniform vec3 uBaseColor;
             uniform vec3 uWorldOriginCamRel;
@@ -138,28 +139,30 @@ public final class VolumetricBeamRenderer {
 
             /**
              * Closed-form ray / single-nappe cone intersection.
-             * Cone: apex + axis*a for a in [0, uConeLen], radius = tanHalf * a.
-             * Returns false when the ray misses the cone entirely.
+             * Cone: apex + axis*a for a in [axialMin, uConeLen], radius = tanHalf * a.
+             * Starting at axialMin = max(0, uAxialStart) clips off the virtual cone tail
+             * behind finite-radius lamp mouths (e.g. aircraft nose lights) so light never
+             * leaks backward into the cockpit.
              */
-            bool intersectCone(vec3 rd, out float tEnter, out float tExit) {
-                float coneLen = max(uConeLen, 0.001);
-                vec3 co = -uApex;
+            bool intersectCone(vec3 ro, vec3 rd, float axialMin, out float tEnter, out float tExit) {
+                float coneLen = max(uConeLen, axialMin + 0.001);
+                vec3 co = ro - uApex;
                 float dv = dot(rd, uAxis);
                 float cov = dot(co, uAxis);
                 float dco = dot(rd, co);
                 float coco = dot(co, co);
                 float cos2 = uCosHalf * uCosHalf;
 
-                // Axial slab a in [0, coneLen]. The camera can be anywhere, so the
+                // Axial slab a in [axialMin, coneLen]. The camera can be anywhere, so the
                 // far bound starts at +INF (not coneLen).
                 float s0 = 0.0;
                 float s1 = INF;
                 if (abs(dv) < 1.0e-6) {
-                    if (cov < 0.0 || cov > coneLen) {
+                    if (cov < axialMin || cov > coneLen) {
                         return false;
                     }
                 } else {
-                    float ta = -cov / dv;
+                    float ta = (axialMin - cov) / dv;
                     float tb = (coneLen - cov) / dv;
                     s0 = max(s0, min(ta, tb));
                     s1 = min(s1, max(ta, tb));
@@ -236,12 +239,14 @@ public final class VolumetricBeamRenderer {
 
                 // ---- deferred surface reconstruction (camera-relative world) ----
                 // Evaluated before any discard so the 2x2 quad derivatives stay well
-                // defined for every fragment of the tile.
-                vec3 pSurf = uInvViewRot * sceneViewPos;
+                // defined for every fragment of the tile. Uses full inverse gbufferModelView
+                // so 3-axis roll/pitch and cockpit head offsets stay pixel-locked.
+                vec3 camOrigin = (uInvView * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+                vec3 pSurf = (uInvView * vec4(sceneViewPos, 1.0)).xyz;
                 vec3 nRaw = cross(dFdx(pSurf), dFdy(pSurf));
                 float nLen = length(nRaw);
                 vec3 nSurf = nLen > 1.0e-8 ? nRaw / nLen : vec3(0.0, 1.0, 0.0);
-                if (dot(nSurf, -pSurf) < 0.0) {
+                if (dot(nSurf, camOrigin - pSurf) < 0.0) {
                     nSurf = -nSurf;
                 }
                 // Reject silhouettes and depth cliffs: derivatives across two surfaces
@@ -251,10 +256,11 @@ public final class VolumetricBeamRenderer {
                         && depthJump < 1.0 + tScene * 0.03
                         && !any(isnan(nSurf));
 
-                vec3 rayDir = normalize(vCamRelPos);
+                float axialMin = max(0.0, uAxialStart);
+                vec3 rayDir = normalize(vCamRelPos - camOrigin);
                 float tEnter;
                 float tExit;
-                if (!intersectCone(rayDir, tEnter, tExit)) {
+                if (!intersectCone(camOrigin, rayDir, axialMin, tEnter, tExit)) {
                     discard;
                 }
                 tEnter = max(tEnter, 0.0);
@@ -270,10 +276,10 @@ public final class VolumetricBeamRenderer {
 
                 for (int k = 0; k < 10; k++) {
                     float t = mix(tEnter, tExit, (float(k) + ign) / 10.0);
-                    vec3 p = t * rayDir;
+                    vec3 p = camOrigin + t * rayDir;
                     vec3 rel = p - uApex;
                     float axial = dot(rel, uAxis);
-                    if (axial <= 1.0e-4) {
+                    if (axial < axialMin + 1.0e-4) {
                         continue;
                     }
                     vec3 perp = rel - uAxis * axial;
@@ -323,8 +329,8 @@ public final class VolumetricBeamRenderer {
                     float core = 0.76 + 0.24 * (1.0 - rNorm * rNorm);
                     float radial = rim * core;
 
-                    // Axial attenuation normalised by the real cone length.
-                    float u = clamp(axial / max(uConeLen, 1.0), 0.0, 1.0);
+                    // Axial attenuation normalised by the real cone length ahead of the lamp mouth.
+                    float u = clamp((axial - axialMin) / max(uConeLen - axialMin, 1.0), 0.0, 1.0);
                     float axialFalloff = smoothstep(0.0, 0.025, u) * pow(1.0 - u, 1.55);
 
                     float depthSoft = smoothstep(0.0, uSoftDepth, tScene - t);
@@ -355,7 +361,7 @@ public final class VolumetricBeamRenderer {
                 if (uSurfaceLightEnabled != 0 && surfaceOk) {
                     vec3 relSurf = pSurf - uApex;
                     float axialSurf = dot(relSurf, uAxis);
-                    if (axialSurf > 0.25 && axialSurf < uConeLen) {
+                    if (axialSurf > axialMin + 0.08 && axialSurf < uConeLen) {
                         vec3 perpSurf = relSurf - uAxis * axialSurf;
                         float maxRSurf = max(uTanHalf * axialSurf, 1.0e-4);
                         float uxSurf = dot(perpSurf, uSide) / maxRSurf;
@@ -434,7 +440,7 @@ public final class VolumetricBeamRenderer {
     private int uniformOccCol1Tex = -1;
     private int uniformOccCol2Tex = -1;
     private int uniformSceneColor = -1;
-    private int uniformInvViewRot = -1;
+    private int uniformInvView = -1;
     private int uniformSurfaceLightEnabled = -1;
     private int uniformSurfaceLightIntensity = -1;
     private int uniformWorldOriginCamRel = -1;
@@ -453,6 +459,7 @@ public final class VolumetricBeamRenderer {
     private int uniformCosHalf = -1;
     private int uniformTanHalf = -1;
     private int uniformConeLen = -1;
+    private int uniformAxialStart = -1;
     private int uniformBrightness = -1;
     private int uniformBaseColor = -1;
 
@@ -488,7 +495,7 @@ public final class VolumetricBeamRenderer {
             uniformOccCol1Tex = GlStateManager._glGetUniformLocation(program, "uOccCol1Tex");
             uniformOccCol2Tex = GlStateManager._glGetUniformLocation(program, "uOccCol2Tex");
             uniformSceneColor = GlStateManager._glGetUniformLocation(program, "uSceneColor");
-            uniformInvViewRot = GlStateManager._glGetUniformLocation(program, "uInvViewRot");
+            uniformInvView = GlStateManager._glGetUniformLocation(program, "uInvView");
             uniformSurfaceLightEnabled = GlStateManager._glGetUniformLocation(program, "uSurfaceLightEnabled");
             uniformSurfaceLightIntensity = GlStateManager._glGetUniformLocation(program, "uSurfaceLightIntensity");
             uniformWorldOriginCamRel = GlStateManager._glGetUniformLocation(program, "uWorldOriginCamRel");
@@ -507,6 +514,7 @@ public final class VolumetricBeamRenderer {
             uniformCosHalf = GlStateManager._glGetUniformLocation(program, "uCosHalf");
             uniformTanHalf = GlStateManager._glGetUniformLocation(program, "uTanHalf");
             uniformConeLen = GlStateManager._glGetUniformLocation(program, "uConeLen");
+            uniformAxialStart = GlStateManager._glGetUniformLocation(program, "uAxialStart");
             uniformBrightness = GlStateManager._glGetUniformLocation(program, "uBrightness");
             uniformBaseColor = GlStateManager._glGetUniformLocation(program, "uBaseColor");
 
@@ -521,8 +529,8 @@ public final class VolumetricBeamRenderer {
                     || uniformIntensity < 0 || uniformMaxOpacity < 0 || uniformEdgeSharpness < 0
                     || uniformHasOcclusion < 0 || uniformAxis < 0 || uniformSide < 0
                     || uniformSide2 < 0 || uniformCosHalf < 0 || uniformTanHalf < 0
-                    || uniformConeLen < 0 || uniformBrightness < 0 || uniformBaseColor < 0
-                    || uniformSceneColor < 0 || uniformInvViewRot < 0
+                    || uniformConeLen < 0 || uniformAxialStart < 0 || uniformBrightness < 0 || uniformBaseColor < 0
+                    || uniformSceneColor < 0 || uniformInvView < 0
                     || uniformSurfaceLightEnabled < 0 || uniformSurfaceLightIntensity < 0
                     || uniformWorldOriginCamRel < 0) {
                 throw new IllegalStateException("VolumetricBeamRenderer shader uniform missing");
@@ -711,8 +719,15 @@ public final class VolumetricBeamRenderer {
             VolumetricBeamCollector.clear();
             return;
         }
-        Matrix4f viewRotation = camera.getViewRotationMatrix(new Matrix4f());
-        Matrix4f viewProjection = new Matrix4f(projection).mul(viewRotation);
+        Matrix4f viewMatrix = IrisPipelineAccess.viewMatrix(camera);
+        Matrix4f invView;
+        try {
+            invView = new Matrix4f(viewMatrix).invert();
+        } catch (Throwable throwable) {
+            viewMatrix = camera.getViewRotationMatrix(new Matrix4f());
+            invView = new Matrix4f(viewMatrix).invert();
+        }
+        Matrix4f viewProjection = new Matrix4f(projection).mul(viewMatrix);
         float farPlane = farPlane(inverseProjection, reverseZ);
 
         Vec3 eye = camera.position();
@@ -774,10 +789,9 @@ public final class VolumetricBeamRenderer {
             matrixBuffer.clear();
             inverseProjection.get(matrixBuffer);
             GL20.glUniformMatrix4fv(uniformInvProj, false, matrixBuffer);
-            // mat3(transpose(viewRotation)) == inverse view rotation: view space -> world.
-            matrix3Buffer.clear();
-            viewRotation.get3x3(new Matrix3f()).transpose().get(matrix3Buffer);
-            GL20.glUniformMatrix3fv(uniformInvViewRot, false, matrix3Buffer);
+            matrixBuffer.clear();
+            invView.get(matrixBuffer);
+            GL20.glUniformMatrix4fv(uniformInvView, false, matrixBuffer);
             GL20.glUniform1i(uniformSceneDepth, 0);
             GL20.glUniform1i(uniformOccCutTex, 1);
             GL20.glUniform1i(uniformOccCol1Tex, 2);
@@ -894,6 +908,7 @@ public final class VolumetricBeamRenderer {
         GL20.glUniform1f(uniformCosHalf, cosHalf);
         GL20.glUniform1f(uniformTanHalf, tanHalf);
         GL20.glUniform1f(uniformConeLen, coneLen);
+        GL20.glUniform1f(uniformAxialStart, Math.max(0.0F, -beam.startOffset()));
         GL20.glUniform1f(uniformBrightness, brightness);
         GL20.glUniform3f(uniformBaseColor, beam.baseR(), beam.baseG(), beam.baseB());
         GL20.glUniform3f(uniformWorldOriginCamRel,
@@ -1104,7 +1119,7 @@ public final class VolumetricBeamRenderer {
         uniformOccCol1Tex = -1;
         uniformOccCol2Tex = -1;
         uniformSceneColor = -1;
-        uniformInvViewRot = -1;
+        uniformInvView = -1;
         uniformSurfaceLightEnabled = -1;
         uniformSurfaceLightIntensity = -1;
         uniformWorldOriginCamRel = -1;
@@ -1123,6 +1138,7 @@ public final class VolumetricBeamRenderer {
         uniformCosHalf = -1;
         uniformTanHalf = -1;
         uniformConeLen = -1;
+        uniformAxialStart = -1;
         uniformBrightness = -1;
         uniformBaseColor = -1;
         loggedFirstDraw = false;

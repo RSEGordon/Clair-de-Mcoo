@@ -16,6 +16,8 @@ import org.spongepowered.asm.mixin.Unique;
 public abstract class DisplayEntityRenderStateMixin implements IrisBloomCollector.BloomCarrier {
     @Unique
     private float mcooIris$bloomIntensity;
+    @Unique
+    private int mcooIris$emissiveColor;
 
     @Override
     public float mcooIris$bloomIntensity() {
@@ -25,5 +27,15 @@ public abstract class DisplayEntityRenderStateMixin implements IrisBloomCollecto
     @Override
     public void mcooIris$setBloomIntensity(float intensity) {
         this.mcooIris$bloomIntensity = intensity;
+    }
+
+    @Override
+    public int mcooIris$emissiveColor() {
+        return this.mcooIris$emissiveColor;
+    }
+
+    @Override
+    public void mcooIris$setEmissiveColor(int argb) {
+        this.mcooIris$emissiveColor = argb;
     }
 }

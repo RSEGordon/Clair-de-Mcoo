@@ -100,12 +100,15 @@ public final class FlyMeLightBridge {
         if (!(finalIntensity > 1.0E-4F)) {
             return;
         }
+        float worldHalf = Math.max(halfWidth, halfHeight);
         IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
                 center.x, center.y, center.z,
                 axisWorld.x, axisWorld.y, axisWorld.z,
                 halfWidth, halfHeight,
                 clamp(r, 0.0F, 1.0F), clamp(g, 0.0F, 1.0F), clamp(b, 0.0F, 1.0F),
-                finalIntensity));
+                finalIntensity,
+                // Cockpit micro indicators (<= 0.25 blocks) never produce a big starburst.
+                worldHalf > 0.25F ? 1.0F : 0.0F, false));
         if (!loggedFlare) {
             loggedFlare = true;
             LOGGER.info("[mcoo_light_iris_addon] flyme flare 接管首次：pos=({}, {}, {}) half={}x{} "

@@ -1,8 +1,11 @@
 package dev.mcoo.irisaddon;
 
 import java.nio.ByteBuffer;
+import java.util.List;
 
 import com.mojang.blaze3d.opengl.GlStateManager;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.phys.AABB;
 import org.joml.Vector3f;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
@@ -85,6 +88,9 @@ public final class GpuBeamOcclusionPass {
             uniform float uTanHalf;
             uniform float uConeLen;
             uniform float uAxialOrigin;
+            uniform int uEntityCount;
+            uniform vec4 uEntityMin[32];
+            uniform vec4 uEntityMax[32];
 
             const float NO_CROSSING = 1.0e6;
             const ivec3 VOXEL_MASK = ivec3(255, 127, 255);
@@ -232,12 +238,33 @@ public final class GpuBeamOcclusionPass {
                     }
                 }
 
+                // Round 4: analytic Slab Ray-AABB test against nearby entities. The boxes are
+                // uploaded relative to the lamp mouth, so t is the same ray parameter as the
+                // voxel DDA above (t = 0 at the lamp mouth, dir is normalised).
+                if (uEntityCount > 0) {
+                    vec3 entityInvDir = 1.0 / mix(dir, vec3(1.0e-6),
+                            lessThan(abs(dir), vec3(1.0e-6)));
+                    for (int e = 0; e < uEntityCount; e++) {
+                        vec3 t0 = uEntityMin[e].xyz * entityInvDir;
+                        vec3 t1 = uEntityMax[e].xyz * entityInvDir;
+                        vec3 tMin = min(t0, t1);
+                        vec3 tMax = max(t0, t1);
+                        float tNear = max(max(tMin.x, tMin.y), tMin.z);
+                        float tFar = min(min(tMax.x, tMax.y), tMax.z);
+                        if (tFar > max(tNear, 0.05) && tNear > 0.05) {
+                            float entityAxial = uAxialOrigin + tNear * axisCos;
+                            if (entityAxial < cut) {
+                                cut = entityAxial;
+                            }
+                        }
+                    }
+                }
+
                 outCut = vec4(cut, cross0, cross1, 1.0);
                 outCol1 = vec4(color1, 1.0);
                 outCol2 = vec4(color2, 1.0);
             }
             """;
-
     private int program = -1;
     private int vao = -1;
     private int framebuffer = -1;
@@ -258,6 +285,9 @@ public final class GpuBeamOcclusionPass {
     private int uniformTanHalf = -1;
     private int uniformConeLen = -1;
     private int uniformAxialOrigin = -1;
+    private int uniformEntityCount = -1;
+    private final int[] uniformEntityMin = new int[BeamEntityOccluder.MAX_ENTITIES];
+    private final int[] uniformEntityMax = new int[BeamEntityOccluder.MAX_ENTITIES];
 
     /**
      * 确保程序 / FBO / 3 张 RGBA32F 附件就绪；{@code gridSize} 变化时重建附件。
@@ -285,10 +315,18 @@ public final class GpuBeamOcclusionPass {
                 uniformTanHalf = GlStateManager._glGetUniformLocation(program, "uTanHalf");
                 uniformConeLen = GlStateManager._glGetUniformLocation(program, "uConeLen");
                 uniformAxialOrigin = GlStateManager._glGetUniformLocation(program, "uAxialOrigin");
+                uniformEntityCount = GlStateManager._glGetUniformLocation(program, "uEntityCount");
+                for (int i = 0; i < BeamEntityOccluder.MAX_ENTITIES; i++) {
+                    uniformEntityMin[i] = GlStateManager._glGetUniformLocation(
+                            program, "uEntityMin[" + i + "]");
+                    uniformEntityMax[i] = GlStateManager._glGetUniformLocation(
+                            program, "uEntityMax[" + i + "]");
+                }
                 if (program <= 0 || uniformVoxelTex < 0 || uniformTexelBase < 0 || uniformBoxMin < 0
                         || uniformBoxMax < 0 || uniformWorldOrigin < 0 || uniformAxis < 0
                         || uniformSide < 0 || uniformSide2 < 0 || uniformTanHalf < 0
-                        || uniformConeLen < 0 || uniformAxialOrigin < 0) {
+                        || uniformConeLen < 0 || uniformAxialOrigin < 0 || uniformEntityCount < 0
+                        || uniformEntityMin[0] < 0 || uniformEntityMax[0] < 0) {
                     throw new IllegalStateException("GPU DDA 程序 / uniform 缺失 program=" + program);
                 }
                 vao = GlStateManager._glGenVertexArrays();
@@ -397,6 +435,9 @@ public final class GpuBeamOcclusionPass {
             GL11.glGetIntegerv(GL11.GL_VIEWPORT, viewport);
             int previousProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
             int previousVao = GlStateManager._getInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+            Minecraft minecraft = Minecraft.getInstance();
+            List<AABB> entityBoxes = minecraft == null ? List.of()
+                    : BeamEntityOccluder.collect(minecraft.level, beam);
             try {
                 GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
                 GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
@@ -421,6 +462,18 @@ public final class GpuBeamOcclusionPass {
                 GL20.glUniform1f(uniformTanHalf, tanHalf);
                 GL20.glUniform1f(uniformConeLen, coneLen);
                 GL20.glUniform1f(uniformAxialOrigin, axialOrigin);
+                GL20.glUniform1i(uniformEntityCount, entityBoxes.size());
+                for (int i = 0; i < entityBoxes.size(); i++) {
+                    AABB box = entityBoxes.get(i);
+                    GL20.glUniform4f(uniformEntityMin[i],
+                            (float) (box.minX - beam.originX()),
+                            (float) (box.minY - beam.originY()),
+                            (float) (box.minZ - beam.originZ()), 0.0F);
+                    GL20.glUniform4f(uniformEntityMax[i],
+                            (float) (box.maxX - beam.originX()),
+                            (float) (box.maxY - beam.originY()),
+                            (float) (box.maxZ - beam.originZ()), 0.0F);
+                }
 
                 GlStateManager._activeTexture(GL13.GL_TEXTURE0 + grid.textureUnit());
                 GL11.glBindTexture(GL12.GL_TEXTURE_3D, grid.textureId());
@@ -533,6 +586,9 @@ public final class GpuBeamOcclusionPass {
         uniformTanHalf = -1;
         uniformConeLen = -1;
         uniformAxialOrigin = -1;
+        uniformEntityCount = -1;
+        java.util.Arrays.fill(uniformEntityMin, -1);
+        java.util.Arrays.fill(uniformEntityMax, -1);
         loggedBake = false;
         failed = false;
         lastBakeNanos = 0L;

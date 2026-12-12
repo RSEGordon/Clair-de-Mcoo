@@ -156,10 +156,20 @@ public final class GpuVoxelGrid {
             IrisPipelineAccess.drainGlErrors();
             // Start fully zeroed (air): an uninitialised 3D texture would read garbage
             // and fake early occlusion before the first sections are uploaded.
-            ByteBuffer zeroFill = BufferUtils.createByteBuffer(SIZE_X * SIZE_Y * SIZE_Z);
+            // Allocate with a null pointer and zero it in 32 KB Z slices: some NVIDIA
+            // drivers fault in glTexImage3D when handed one 8 MB direct ByteBuffer.
             GL12.glTexImage3D(GL12.GL_TEXTURE_3D, 0, GL30.GL_R8,
-                    SIZE_X, SIZE_Y, SIZE_Z, 0, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, zeroFill);
+                    SIZE_X, SIZE_Y, SIZE_Z, 0, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE,
+                    (ByteBuffer) null);
             int error = GL11.glGetError();
+            if (error == 0) {
+                ByteBuffer zeroSlice = BufferUtils.createByteBuffer(SIZE_X * SIZE_Y);
+                for (int z = 0; z < SIZE_Z; z++) {
+                    GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D, 0, 0, 0, z,
+                            SIZE_X, SIZE_Y, 1, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, zeroSlice);
+                }
+                error = GL11.glGetError();
+            }
             GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             if (error != 0) {

@@ -55,6 +55,7 @@ public final class IrisStageHooks {
     private static boolean reportPending = true;
     private static boolean resourcesReady;
     private static boolean shadowSkipLogged;
+    private static volatile boolean inWorldRender;
 
     private IrisStageHooks() {
     }
@@ -63,7 +64,13 @@ public final class IrisStageHooks {
         return ENABLED;
     }
 
+    /** 当前是否处于主世界渲染阶段（避免拦截机库 3D PiP 预览等 GUI 内渲染）。 */
+    public static boolean isInWorldRender() {
+        return inWorldRender;
+    }
+
     public static void onBeginLevelRendering(IrisRenderingPipeline pipeline) {
+        inWorldRender = true;
         // Clear last frame's candidates (no ghost beams / ghost bloom) and hot-reload config.
         VolumetricBeamCollector.beginFrame();
         IrisBloomCollector.beginFrame();
@@ -212,6 +219,7 @@ public final class IrisStageHooks {
     }
 
     public static void onFinalizeLevelRendering(IrisRenderingPipeline pipeline) {
+        inWorldRender = false;
         if (!ENABLED || pipeline == null || skipShadowPass()) {
             return;
         }
@@ -230,11 +238,13 @@ public final class IrisStageHooks {
     }
 
     public static void onPipelineDestroy(IrisRenderingPipeline pipeline) {
+        inWorldRender = false;
         LOGGER.info("Iris 管线 destroy：释放光束 Pass / Bloom Pass / 探针程序 / 自有离屏目标 / mainRenderTarget FBO");
         releaseAll();
     }
 
     public static void onWorldUnload() {
+        inWorldRender = false;
         LOGGER.info("世界卸载：释放光束 Pass / Bloom Pass / 探针 GPU 资源并清空候选队列");
         releaseAll();
     }

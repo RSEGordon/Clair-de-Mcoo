@@ -15,6 +15,7 @@
     ]
   },
   "mixins": [
+    "mcoo_light_iris_addon.client.mixins.json",
     "mcoo_light_iris_addon.iris.mixins.json",
     "mcoo_light_iris_addon.mcoo_lights.mixins.json",
     "mcoo_light_iris_addon.flymetothemcoo.mixins.json"

@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.mcoo.irisaddon.mixin.client",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "OptionsMixin",
+    "KeyboardHandlerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

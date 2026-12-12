@@ -1,0 +1,670 @@
+package dev.mcoo.irisaddon.ui;
+
+import dev.hiore.adapter262.HiOreHost;
+import dev.hiore.api.FitPolicy;
+import dev.hiore.components.ComponentContext;
+import dev.hiore.components.ControlSize;
+import dev.hiore.components.LabelOverflow;
+import dev.hiore.components.LiteralText;
+import dev.hiore.components.OreBox;
+import dev.hiore.components.OreButton;
+import dev.hiore.components.OreIconButton;
+import dev.hiore.components.OreIcons;
+import dev.hiore.components.OreLabel;
+import dev.hiore.components.OreSegmentedControl;
+import dev.hiore.components.OreSlider;
+import dev.hiore.components.OreTabs;
+import dev.hiore.components.OreToggle;
+import dev.hiore.components.OreWidget;
+import dev.hiore.components.Orientation;
+import dev.hiore.components.SliderMode;
+import dev.hiore.components.TextAlign;
+import dev.hiore.components.platform.IText;
+import dev.hiore.components.scene.SceneModel;
+import dev.hiore.theme.ButtonVariant;
+import dev.hiore.theme.OreTheme;
+import dev.hiore.theme.SizeToken;
+import dev.hiore.theme.Space;
+import dev.hiore.theme.TypeRole;
+import dev.mcoo.irisaddon.IrisAddonConfig;
+import dev.mcoo.irisaddon.IrisCompat;
+import dev.mcoo.irisaddon.McooLightIrisAddon;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+import java.lang.reflect.Constructor;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/**
+ * Mcoo Light Iris 的 HiOre 实时配置面板。
+ *
+ * <p><b>类加载隔离</b>：本类直接引用 {@code dev.hiore.*}（HiOre 是 Java 25 / class 69，
+ * 本模组编译到 release 21），因此只能由 {@link IrisAddonPanelUi} 反射实例化。未安装 HiOre 时
+ * 本类永远不会被加载。</p>
+ *
+ * <p><b>布局</b>：400×300 逻辑像素，根容器使用 {@link FitPolicy#CONTAIN}，在 854×480
+ * （GUI scale 2）与 1920×1080 下都等比缩放并居中。控件全部用低层 widget API + 明确宽度，
+ * 避免 SceneBuilder 的 row/button 在嵌套布局里塌成 0 宽。</p>
+ *
+ * <p><b>实时生效</b>：开关/分段按钮/滑条直接写 {@link IrisAddonConfig} 的运行时值，
+ * 下一帧渲染立即读取；关闭面板（完成/Esc）或点「恢复默认」时落盘。分段选择没有回调，
+ * 由 {@link #tick()} 轮询，切换不重建任何 GL 资源，渲染器下一帧自行平滑重建。</p>
+ */
+public final class IrisAddonPanelScreen extends Screen {
+    private static final float PANEL_W = 400f;
+    private static final float PANEL_H = 300f;
+    private static final float PADDING = Space.SM.value();
+    private static final float CONTENT_W = PANEL_W - 2 * PADDING;
+    private static final float ROOT_H = PANEL_H - 2 * PADDING;
+    private static final float TITLE_H = 22f;
+    private static final float TAB_H = SizeToken.TAB_HEIGHT.value();
+    private static final float PAGE_H = ROOT_H - TITLE_H - TAB_H - 8f;
+    private static final float BODY_H = PAGE_H - 28f;
+    private static final float ROW_H = 20f;
+    private static final float NOTE_H = 12f;
+    private static final float MENU_ICON = 18f;
+    private static final float TITLE_W = 180f;
+    private static final float LABEL_W = 128f;
+    private static final float CONTROL_W = CONTENT_W - LABEL_W - 4f;
+    private static final float NOTE_W = CONTENT_W;
+    private static final float TOGGLE_W = SizeToken.TAB_HEIGHT_LG.value();
+    private static final float TOGGLE_LABEL_W = CONTENT_W - TOGGLE_W - 4f;
+    private static final float SEG_LABEL_W = 120f;
+    private static final float SEG_CONTROL_W = CONTENT_W - SEG_LABEL_W - 4f;
+
+    private static final int PAGE_BEAM = 0;
+    private static final int PAGE_BLOOM = 1;
+    private static final int PAGE_FLYME = 2;
+    private static final int PAGE_ABOUT = 3;
+
+    private static final String[] OCCLUSION_LABELS = {"GPU DDA", "CPU 2D"};
+    private static final float[] RESOLUTION_VALUES = {0.25f, 0.50f, 0.75f, 1.00f};
+
+    private final List<Runnable> refreshers = new ArrayList<>();
+
+    private HiOreHost host;
+    private OreBox root;
+    private OreTabs tabs;
+    private OreBox beamPage;
+    private OreBox bloomPage;
+    private OreBox flymePage;
+    private OreBox aboutPage;
+    private OreBox currentPage;
+    private OreLabel statusLabel;
+
+    private OreSegmentedControl beamOcclusionControl;
+    private OreSegmentedControl beamGridControl;
+    private OreSegmentedControl bloomResolutionControl;
+    private int beamOcclusionIndex;
+    private int beamGridIndex;
+    private int bloomResolutionIndex;
+
+    private int page = PAGE_BEAM;
+    private int pendingPage = -1;
+    private boolean saved;
+
+    public IrisAddonPanelScreen() {
+        super(Component.literal("Mcoo Light Iris"));
+    }
+
+    @Override
+    protected void init() {
+        IrisAddonPanelIcons.ensureRegistered();
+        this.refreshers.clear();
+        this.host = HiOreHost.mount(this, sceneModel(List.of(this::buildRoot)));
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        // 不暂停世界：拖动滑条时后方的实时画面/飞机灯光继续运动，才能直接看到变化。
+        return false;
+    }
+
+    /** 左上角汉堡按钮：打开 HiOre 的跨模组切换抽屉（当前项 = 本面板）。 */
+    private void openModSwitcher() {
+        if (this.host != null) {
+            this.host.openModSwitcher(IrisAddonModSwitcher.SCREEN_ID);
+        }
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (this.pendingPage >= 0) {
+            int next = this.pendingPage;
+            this.pendingPage = -1;
+            if (next != this.page) {
+                applyPage(next);
+            }
+        }
+        updateStatus();
+        pollSegments();
+    }
+
+    @Override
+    public void onClose() {
+        saveConfig();
+        super.onClose();
+    }
+
+    @Override
+    public void removed() {
+        saveConfig();
+        super.removed();
+    }
+
+    private void saveConfig() {
+        if (this.saved) {
+            return;
+        }
+        this.saved = true;
+        IrisAddonConfig.save();
+    }
+
+    /** 四个分段控件没有 onChanged 回调，每 tick 轮询选中项。 */
+    private void pollSegments() {
+        if (this.beamOcclusionControl != null) {
+            int selected = this.beamOcclusionControl.selected();
+            if (selected != this.beamOcclusionIndex) {
+                this.beamOcclusionIndex = selected;
+                IrisAddonConfig.setBeamOcclusionMode(selected == 0 ? "gpu" : "cpu");
+            }
+        }
+        if (this.beamGridControl != null) {
+            int selected = this.beamGridControl.selected();
+            if (selected != this.beamGridIndex) {
+                this.beamGridIndex = selected;
+                IrisAddonConfig.setBeamGridSize(IrisAddonConfig.GRID_OPTIONS[selected]);
+            }
+        }
+        if (this.bloomResolutionControl != null) {
+            int selected = this.bloomResolutionControl.selected();
+            if (selected != this.bloomResolutionIndex) {
+                this.bloomResolutionIndex = selected;
+                IrisAddonConfig.setBloomResolutionScale(RESOLUTION_VALUES[selected]);
+            }
+        }
+    }
+
+    private void updateStatus() {
+        if (this.statusLabel == null) {
+            return;
+        }
+        this.statusLabel.setText(new LiteralText(statusText()));
+    }
+
+    private String statusText() {
+        if (!IrisCompat.available()) {
+            return "Iris 未安装";
+        }
+        return IrisCompat.shadersActive() ? "Iris 光影运行中" : "光影未开启";
+    }
+
+    /** 构建场景根：标题行（汉堡 + 标题 + 状态）+ 四页签 + 当前页。 */
+    private OreWidget buildRoot(ComponentContext context) {
+        this.root = column(context, CONTENT_W, ROOT_H);
+        this.root.addChild(titleRow(context));
+        this.root.addChild(tabRow(context));
+        this.beamPage = beamPage(context);
+        this.bloomPage = bloomPage(context);
+        this.flymePage = flymePage(context);
+        this.aboutPage = aboutPage(context);
+        this.currentPage = pageFor(this.page);
+        this.root.addChild(this.currentPage);
+        return this.root;
+    }
+
+    /** 标题行：左上角汉堡 + Mcoo Light Iris + Iris 状态小标。 */
+    private OreBox titleRow(ComponentContext context) {
+        OreBox row = row(context, CONTENT_W, TITLE_H);
+        OreIconButton menu = new OreIconButton(context, OreIcons.MENU, (int) MENU_ICON, this::openModSwitcher);
+        menu.setHitPadding(3f);
+        menu.style().width(20f).height(TITLE_H);
+        row.addChild(menu);
+        row.addChild(label(context, "Mcoo Light Iris", TypeRole.HEADING, TITLE_W));
+        float statusWidth = CONTENT_W - 20f - TITLE_W - 8f;
+        this.statusLabel = alignedLabel(context, statusText(), TypeRole.LABEL, statusWidth, TextAlign.END);
+        row.addChild(this.statusLabel);
+        return row;
+    }
+
+    /** 页签行：光束 / 光晕 / 飞机 / 关于，四等分显式宽度。 */
+    private OreBox tabRow(ComponentContext context) {
+        OreBox row = row(context, CONTENT_W, TAB_H);
+        List<OreTabs.Tab> items = List.of(
+                OreTabs.Tab.of(new LiteralText("光束"), IrisAddonPanelIcons.BEAM),
+                OreTabs.Tab.of(new LiteralText("光晕"), IrisAddonPanelIcons.BLOOM),
+                OreTabs.Tab.of(new LiteralText("飞机"), IrisAddonPanelIcons.PLANE),
+                OreTabs.Tab.of(new LiteralText("关于"), IrisAddonPanelIcons.INFO));
+        this.tabs = new OreTabs(context, OreTabs.TabPlacement.TOP, items);
+        this.tabs.setSizing(OreTabs.TabSizing.EQUAL);
+        this.tabs.style().width(CONTENT_W).height(TAB_H);
+        this.tabs.select(this.page);
+        this.tabs.setOnSelect(this::requestPage);
+        row.addChild(this.tabs);
+        return row;
+    }
+
+    private void requestPage(int index) {
+        if (index >= PAGE_BEAM && index <= PAGE_ABOUT) {
+            this.pendingPage = index;
+        }
+    }
+
+    /** 替换 root 的页面子节点并标记布局；不重建 HiOre host。 */
+    private void applyPage(int next) {
+        if (this.root == null) {
+            return;
+        }
+        OreBox nextPage = pageFor(next);
+        if (nextPage == null) {
+            return;
+        }
+        if (this.currentPage != null && this.currentPage != nextPage) {
+            this.root.removeChild(this.currentPage);
+        }
+        this.root.addChild(nextPage);
+        this.currentPage = nextPage;
+        this.page = next;
+        if (this.tabs != null) {
+            this.tabs.select(next);
+        }
+        this.root.markDirty();
+    }
+
+    private OreBox pageFor(int index) {
+        return switch (index) {
+            case PAGE_BLOOM -> this.bloomPage;
+            case PAGE_FLYME -> this.flymePage;
+            case PAGE_ABOUT -> this.aboutPage;
+            default -> this.beamPage;
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // 光束
+    // ------------------------------------------------------------------
+
+    private OreBox beamPage(ComponentContext context) {
+        OreBox body = column(context, CONTENT_W, BODY_H);
+        body.addChild(toggleRow(context, "Iris 光束开关",
+                IrisAddonConfig::beamEnabled, IrisAddonConfig::setBeamEnabled));
+        body.addChild(occlusionRow(context));
+        body.addChild(gridRow(context));
+        body.addChild(sliderRow(context, "光束强度：", 0.10f, 3.00f,
+                IrisAddonConfig::beamIntensity, IrisAddonConfig::setBeamIntensity,
+                IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "光锥边缘锐度：", 0.30f, 0.92f,
+                IrisAddonConfig::beamEdgeSharpness, IrisAddonConfig::setBeamEdgeSharpness,
+                IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "最大透光上限：", 0.20f, 0.90f,
+                IrisAddonConfig::beamMaxOpacity, IrisAddonConfig::setBeamMaxOpacity,
+                IrisAddonPanelScreen::percent));
+        body.addChild(toggleRow(context, "光斑伪照亮",
+                IrisAddonConfig::beamSurfaceLightEnabled, IrisAddonConfig::setBeamSurfaceLightEnabled));
+        body.addChild(sliderRow(context, "光斑照亮强度：", 0.00f, 3.00f,
+                IrisAddonConfig::beamSurfaceLightIntensity, IrisAddonConfig::setBeamSurfaceLightIntensity,
+                IrisAddonPanelScreen::percent));
+        return pageWithFooter(context, body);
+    }
+
+    private OreBox occlusionRow(ComponentContext context) {
+        OreBox row = row(context, CONTENT_W, ROW_H);
+        row.addChild(label(context, "遮挡模式", TypeRole.BODY, SEG_LABEL_W));
+        this.beamOcclusionIndex = IrisAddonConfig.beamOcclusionGpu() ? 0 : 1;
+        OreSegmentedControl control = segmented(context, List.of("GPU DDA", "CPU 2D"),
+                this.beamOcclusionIndex, SEG_CONTROL_W);
+        this.beamOcclusionControl = control;
+        this.refreshers.add(() -> {
+            this.beamOcclusionIndex = IrisAddonConfig.beamOcclusionGpu() ? 0 : 1;
+            control.select(this.beamOcclusionIndex);
+        });
+        row.addChild(control);
+        return row;
+    }
+
+    private OreBox gridRow(ComponentContext context) {
+        OreBox row = row(context, CONTENT_W, ROW_H);
+        row.addChild(label(context, "射线栅格精度", TypeRole.BODY, SEG_LABEL_W));
+        this.beamGridIndex = gridIndex(IrisAddonConfig.beamGridSize());
+        List<IText> labels = new ArrayList<>();
+        for (int option : IrisAddonConfig.GRID_OPTIONS) {
+            labels.add(new LiteralText(Integer.toString(option)));
+        }
+        OreSegmentedControl control = new OreSegmentedControl(context, Orientation.HORIZONTAL, labels);
+        control.style().width(SEG_CONTROL_W).height(ROW_H);
+        control.select(this.beamGridIndex);
+        this.beamGridControl = control;
+        this.refreshers.add(() -> {
+            this.beamGridIndex = gridIndex(IrisAddonConfig.beamGridSize());
+            control.select(this.beamGridIndex);
+        });
+        row.addChild(control);
+        return row;
+    }
+
+    // ------------------------------------------------------------------
+    // 光晕
+    // ------------------------------------------------------------------
+
+    private OreBox bloomPage(ComponentContext context) {
+        OreBox body = column(context, CONTENT_W, BODY_H);
+        body.addChild(toggleRow(context, "Block Display 光晕开关",
+                IrisAddonConfig::bloomEnabled, IrisAddonConfig::setBloomEnabled));
+        body.addChild(sliderRow(context, "最低触发亮度：", 0f, 15f,
+                IrisAddonConfig::bloomMinBrightness, IrisAddonConfig::setBloomMinBrightness,
+                IrisAddonPanelScreen::integer));
+        body.addChild(sliderRow(context, "光晕强度：", 0.10f, 3.00f,
+                IrisAddonConfig::bloomStrength, IrisAddonConfig::setBloomStrength,
+                IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "模糊半径：", 0.25f, 2.50f,
+                IrisAddonConfig::bloomRadius, IrisAddonConfig::setBloomRadius,
+                IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "亮度曲线 Gamma：", 0.50f, 3.00f,
+                IrisAddonConfig::bloomGamma, IrisAddonConfig::setBloomGamma,
+                IrisAddonPanelScreen::decimal));
+        body.addChild(resolutionRow(context));
+        body.addChild(noteRow(context, "分辨率比例越低越省 GPU；切换后自动重建 Bloom 目标"));
+        return pageWithFooter(context, body);
+    }
+
+    private OreBox resolutionRow(ComponentContext context) {
+        OreBox row = row(context, CONTENT_W, ROW_H);
+        row.addChild(label(context, "分辨率比例", TypeRole.BODY, SEG_LABEL_W));
+        this.bloomResolutionIndex = resolutionIndex(IrisAddonConfig.bloomResolutionScale());
+        List<IText> labels = new ArrayList<>();
+        labels.add(new LiteralText("0.25"));
+        labels.add(new LiteralText("0.50"));
+        labels.add(new LiteralText("0.75"));
+        labels.add(new LiteralText("1.00"));
+        OreSegmentedControl control = new OreSegmentedControl(context, Orientation.HORIZONTAL, labels);
+        control.style().width(SEG_CONTROL_W).height(ROW_H);
+        control.select(this.bloomResolutionIndex);
+        this.bloomResolutionControl = control;
+        this.refreshers.add(() -> {
+            this.bloomResolutionIndex = resolutionIndex(IrisAddonConfig.bloomResolutionScale());
+            control.select(this.bloomResolutionIndex);
+        });
+        row.addChild(control);
+        return row;
+    }
+
+    // ------------------------------------------------------------------
+    // 飞机
+    // ------------------------------------------------------------------
+
+    private OreBox flymePage(ComponentContext context) {
+        OreBox body = column(context, CONTENT_W, BODY_H);
+        body.addChild(toggleRow(context, "飞机灯光光影适配",
+                IrisAddonConfig::flymeEnabled, IrisAddonConfig::setFlymeEnabled));
+        body.addChild(sliderRow(context, "着陆灯光束强度：", 0.10f, 3.00f,
+                IrisAddonConfig::flymeBeamIntensity, IrisAddonConfig::setFlymeBeamIntensity,
+                IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "点光源光晕强度：", 0.10f, 3.00f,
+                IrisAddonConfig::flymeFlareIntensity, IrisAddonConfig::setFlymeFlareIntensity,
+                IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "点光源光晕大小：", 0.40f, 2.00f,
+                IrisAddonConfig::flymeFlareScale, IrisAddonConfig::setFlymeFlareScale,
+                IrisAddonPanelScreen::percent));
+        boolean detected = modVersion("flymetothemcoo") != null;
+        body.addChild(noteRow(context, detected
+                ? "已检测到 Fly Me to the Mcoo，下列参数实时生效"
+                : "未检测到 Fly Me to the Mcoo，安装后自动生效"));
+        return pageWithFooter(context, body);
+    }
+
+    // ------------------------------------------------------------------
+    // 关于
+    // ------------------------------------------------------------------
+
+    private OreBox aboutPage(ComponentContext context) {
+        OreBox body = column(context, CONTENT_W, BODY_H);
+        body.style().alignItems(dev.hiore.layout.LayoutStyle.Align.CENTER);
+        body.addChild(centerLabel(context, "MCOO LIGHT IRIS ADDON", TypeRole.TITLE));
+        body.addChild(centerLabel(context, "v" + addonVersion(), TypeRole.BODY));
+        body.addChild(centerLabel(context, irisStatusLine(), TypeRole.LABEL));
+        body.addChild(centerLabel(context, "Mcoo Lights " + modLabel("mcoo_lights"), TypeRole.LABEL));
+        body.addChild(centerLabel(context, "Fly Me to the Mcoo " + modLabel("flymetothemcoo"), TypeRole.LABEL));
+        body.addChild(centerLabel(context, "HiOre " + hioreStatusLine(), TypeRole.LABEL));
+        body.addChild(centerLabel(context, "GPL-3.0-only · 纯客户端 · 不修改服务端", TypeRole.LABEL));
+        body.addChild(button(context, "恢复默认配置", ButtonVariant.SECONDARY, 180f, this::resetDefaults));
+        return pageWithFooter(context, body);
+    }
+
+    private static String irisStatusLine() {
+        if (!IrisCompat.available()) {
+            return "Iris 未安装 · 渲染增强休眠";
+        }
+        return "Iris " + modLabel("iris") + (IrisCompat.shadersActive() ? " · 光影运行中" : " · 光影未开启");
+    }
+
+    private static String hioreStatusLine() {
+        String version = HiOreBridge.versionText();
+        if (version == null || version.isBlank()) {
+            return "未安装 · 面板不可用";
+        }
+        return version + (HiOreBridge.available() ? " · 面板已启用" : " · 版本过低");
+    }
+
+    private static String modLabel(String modId) {
+        String version = modVersion(modId);
+        return version == null ? "未安装" : version;
+    }
+
+    private static String modVersion(String modId) {
+        try {
+            return FabricLoader.getInstance().getModContainer(modId)
+                    .map(container -> container.getMetadata().getVersion().getFriendlyString())
+                    .orElse(null);
+        } catch (Throwable throwable) {
+            return null;
+        }
+    }
+
+    private static String addonVersion() {
+        String version = modVersion(McooLightIrisAddon.MOD_ID);
+        return version == null ? "1.3.0+mc26.2" : version;
+    }
+
+    // ------------------------------------------------------------------
+    // 恢复默认
+    // ------------------------------------------------------------------
+
+    private void resetDefaults() {
+        IrisAddonConfig.resetDefaults();
+        IrisAddonConfig.save();
+        for (Runnable refresh : this.refreshers) {
+            refresh.run();
+        }
+        updateStatus();
+    }
+
+    // ------------------------------------------------------------------
+    // 通用控件
+    // ------------------------------------------------------------------
+
+    private OreBox pageWithFooter(ComponentContext context, OreBox body) {
+        OreBox page = column(context, CONTENT_W, PAGE_H);
+        body.style().flexGrow(1);
+        page.addChild(body);
+        page.addChild(footer(context));
+        return page;
+    }
+
+    private OreBox footer(ComponentContext context) {
+        OreBox row = row(context, CONTENT_W, 24f);
+        row.addChild(button(context, "恢复默认", ButtonVariant.SECONDARY, 116f, this::resetDefaults));
+        float doneWidth = CONTENT_W - 116f - 4f;
+        row.addChild(button(context, "完成", ButtonVariant.PRIMARY, doneWidth, this::onClose));
+        return row;
+    }
+
+    private OreBox toggleRow(ComponentContext context, String text,
+                             BooleanSupplier getter, Consumer<Boolean> setter) {
+        OreBox row = row(context, CONTENT_W, ROW_H);
+        row.addChild(label(context, text, TypeRole.BODY, TOGGLE_LABEL_W));
+        OreToggle toggle = new OreToggle(context);
+        toggle.setOn(getter.getAsBoolean());
+        toggle.setOnChanged(setter);
+        toggle.style().width(TOGGLE_W);
+        this.refreshers.add(() -> toggle.setOn(getter.getAsBoolean()));
+        row.addChild(toggle);
+        return row;
+    }
+
+    private OreBox sliderRow(ComponentContext context, String title, float min, float max,
+                             Supplier<Float> getter, Consumer<Float> setter,
+                             Function<Float, String> formatter) {
+        OreBox row = row(context, CONTENT_W, ROW_H);
+        float initial = getter.get();
+        OreLabel valueLabel = label(context, title + formatter.apply(initial), TypeRole.BODY, LABEL_W);
+        OreSlider slider = new OreSlider(context, SliderMode.CONTINUOUS);
+        slider.setValue(normalize(initial, min, max));
+        slider.setOnChanged(value -> {
+            float actual = min + Math.max(0f, Math.min(1f, value)) * (max - min);
+            setter.accept(actual);
+            valueLabel.setText(new LiteralText(title + formatter.apply(actual)));
+        });
+        slider.style().width(CONTROL_W).height(ROW_H);
+        this.refreshers.add(() -> {
+            float current = getter.get();
+            slider.setValue(normalize(current, min, max));
+            valueLabel.setText(new LiteralText(title + formatter.apply(current)));
+        });
+        row.addChild(valueLabel);
+        row.addChild(slider);
+        return row;
+    }
+
+    private static OreSegmentedControl segmented(ComponentContext context, List<String> labels,
+                                                 int selected, float width) {
+        List<IText> texts = new ArrayList<>();
+        for (String label : labels) {
+            texts.add(new LiteralText(label));
+        }
+        OreSegmentedControl control = new OreSegmentedControl(context, Orientation.HORIZONTAL, texts);
+        control.style().width(width).height(ROW_H);
+        control.select(selected);
+        return control;
+    }
+
+    private static OreBox noteRow(ComponentContext context, String text) {
+        OreBox row = new OreBox(context);
+        row.style().width(CONTENT_W).height(NOTE_H)
+                .direction(dev.hiore.layout.LayoutStyle.Direction.ROW)
+                .alignItems(dev.hiore.layout.LayoutStyle.Align.CENTER);
+        row.addChild(label(context, text, TypeRole.LABEL, NOTE_W));
+        return row;
+    }
+
+    private static OreBox row(ComponentContext context, float width, float height) {
+        OreBox row = new OreBox(context);
+        row.style().width(width).height(height)
+                .direction(dev.hiore.layout.LayoutStyle.Direction.ROW)
+                .alignItems(dev.hiore.layout.LayoutStyle.Align.CENTER)
+                .gap(4f);
+        return row;
+    }
+
+    private static OreBox column(ComponentContext context, float width, float height) {
+        OreBox column = new OreBox(context);
+        column.style().width(width).height(height)
+                .direction(dev.hiore.layout.LayoutStyle.Direction.COLUMN)
+                .gap(4f);
+        return column;
+    }
+
+    private static OreLabel label(ComponentContext context, String text, TypeRole role, float width) {
+        OreLabel label = new OreLabel(context, new LiteralText(text), role,
+                LabelOverflow.ELLIPSIS, (int) width);
+        label.style().width(width);
+        return label;
+    }
+
+    private static OreLabel alignedLabel(ComponentContext context, String text, TypeRole role,
+                                         float width, TextAlign align) {
+        OreLabel label = new OreLabel(context, new LiteralText(text), role,
+                LabelOverflow.ELLIPSIS, (int) width, 1, align);
+        label.style().width(width);
+        return label;
+    }
+
+    private static OreLabel centerLabel(ComponentContext context, String text, TypeRole role) {
+        return alignedLabel(context, text, role, CONTENT_W, TextAlign.CENTER);
+    }
+
+    private static OreButton button(ComponentContext context, String text, ButtonVariant variant,
+                                    float width, Runnable action) {
+        OreButton button = new OreButton(context, variant, ControlSize.MD, new LiteralText(text), action);
+        button.style().width(width);
+        return button;
+    }
+
+    private static float normalize(float value, float min, float max) {
+        if (max <= min) {
+            return 0f;
+        }
+        return Math.max(0f, Math.min(1f, (value - min) / (max - min)));
+    }
+
+    private static int gridIndex(int value) {
+        for (int i = 0; i < IrisAddonConfig.GRID_OPTIONS.length; i++) {
+            if (IrisAddonConfig.GRID_OPTIONS[i] == value) {
+                return i;
+            }
+        }
+        return 2;
+    }
+
+    private static int resolutionIndex(float value) {
+        int best = 0;
+        float bestDiff = Float.MAX_VALUE;
+        for (int i = 0; i < RESOLUTION_VALUES.length; i++) {
+            float diff = Math.abs(RESOLUTION_VALUES[i] - value);
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    private static String percent(float value) {
+        return Math.round(value * 100f) + "%";
+    }
+
+    private static String integer(float value) {
+        return Integer.toString(Math.round(value));
+    }
+
+    private static String decimal(float value) {
+        return String.format(Locale.ROOT, "%.2f", value);
+    }
+
+    /**
+     * HiOre 公开构造器只接受 {@link SizeToken}，没有 400×300 这种精确尺寸；这里用包私有
+     * 11 参数构造器给出面板尺寸与 {@link FitPolicy#CONTAIN}。失败时回退公开 token（320×200）。
+     */
+    private static SceneModel sceneModel(List<dev.hiore.components.IWidgetFactory<? extends OreWidget>> widgets) {
+        try {
+            Constructor<SceneModel> constructor = SceneModel.class.getDeclaredConstructor(
+                    float.class, float.class, OreTheme.class, Space.class, Space.class, List.class,
+                    FitPolicy.class, float.class, float.class, float.class, int.class);
+            constructor.setAccessible(true);
+            return constructor.newInstance(PANEL_W, PANEL_H, IrisAddonTheme.DARK_GLOW,
+                    Space.SM, Space.XS, widgets, FitPolicy.CONTAIN, 0.5f, 1f, 4f, 0);
+        } catch (Throwable throwable) {
+            McooLightIrisAddon.LOGGER.warn("Iris 配置面板自定义尺寸不可用，回退 320×200", throwable);
+            return new SceneModel(SizeToken.MODAL_W_MD, SizeToken.TOOLTIP_MAX_WIDTH,
+                    IrisAddonTheme.DARK_GLOW, Space.SM, Space.XS, widgets);
+        }
+    }
+}

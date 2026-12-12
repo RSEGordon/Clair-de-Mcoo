@@ -170,6 +170,11 @@ public final class IrisAddonConfig {
         }
     }
 
+    /** 面板「恢复默认」：把所有运行时值恢复出厂值；调用方需再调用 {@link #save()} 落盘。 */
+    public static synchronized void resetDefaults() {
+        writeDefaults();
+    }
+
     // ------------------------------------------------------------------
     // Getters
     // ------------------------------------------------------------------

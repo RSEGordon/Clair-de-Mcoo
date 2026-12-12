@@ -129,12 +129,12 @@ public final class EmissionMaskRenderer {
                 if (fullOk) {
                     float fullZ = -fullPos.z;
                     if (fullZ > 0.0 && fullZ + 0.04 < opZ) {
-                        // depthtex0 is closer than depthtex1: either glass/water (code >= 2)
-                        // or a translucent player/entity in air (code < 2).
+                        // depthtex0 is closer than depthtex1: either glass/water (code 2..18)
+                        // or a translucent player/entity in air / sub-block solid (code < 2 || >= 20).
                         vec3 camOrigin = (uInvView * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
                         vec3 pFull = (uInvView * vec4(fullPos, 1.0)).xyz;
                         int vCode = sampleWorldVoxel(pFull + normalize(pFull - camOrigin) * 0.04);
-                        if (vCode < 2) {
+                        if (vCode < 2 || vCode >= 20) {
                             return fullZ;
                         }
                     }

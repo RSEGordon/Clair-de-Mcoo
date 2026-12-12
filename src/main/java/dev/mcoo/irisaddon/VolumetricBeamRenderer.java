@@ -268,9 +268,9 @@ public final class VolumetricBeamRenderer {
                         vec3 pFull = (uInvView * vec4(fullViewPos, 1.0)).xyz;
                         vec3 dirToFull = normalize(pFull - camOrigin);
                         int vCode = sampleWorldVoxel(pFull + dirToFull * 0.04);
-                        // code >= 2 means clear glass, stained glass, or water -> keep depthtex1.
-                        // code < 2 means air (a player / translucent entity!) or solid -> use depthtex0!
-                        if (vCode < 2) {
+                        // code in [2..18] means clear glass, stained glass, or water -> keep depthtex1.
+                        // code < 2 or >= 20 means air (a player / translucent entity!) or solid -> use depthtex0!
+                        if (vCode < 2 || vCode >= 20) {
                             sceneViewPos = fullViewPos;
                             tScene = tFull;
                             isSky = false;

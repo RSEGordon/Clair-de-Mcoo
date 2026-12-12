@@ -1,6 +1,7 @@
 package dev.mcoo.irisaddon;
 
 import java.nio.ByteBuffer;
+import java.nio.FloatBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -20,6 +21,8 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
@@ -87,12 +90,27 @@ public final class GpuVoxelGrid {
     private static final int MAX_VISITS_PER_FRAME = 8;
 
     private static final int TEXTURE_UNIT = 5;
+    /** 子方块精确 VoxelShape 调色板：code 20..255（236 个独立非满格形状槽，每槽最多 4 个精确子 AABB）。 */
+    public static final int FIRST_SHAPE_CODE = 20;
+    public static final int MAX_SHAPE_CODE = 255;
+    public static final int MAX_BOXES_PER_SHAPE = 4;
+    public static final int SHAPE_PALETTE_WIDTH = 256;
+    public static final int SHAPE_PALETTE_HEIGHT = MAX_BOXES_PER_SHAPE * 2;
+    public static final int SHAPE_PALETTE_UNIT = 7;
 
     private int texture = -1;
+    private int shapePaletteTexture = -1;
     private boolean failed;
 
     private final ByteBuffer uploadBuffer = BufferUtils.createByteBuffer(SECTION * SECTION * SECTION);
     private final byte[] staging = new byte[SECTION * SECTION * SECTION];
+    private final FloatBuffer shapePaletteUpload =
+            BufferUtils.createFloatBuffer(SHAPE_PALETTE_WIDTH * SHAPE_PALETTE_HEIGHT * 4);
+    private final float[] shapePaletteData =
+            new float[SHAPE_PALETTE_WIDTH * SHAPE_PALETTE_HEIGHT * 4];
+    private final Map<String, Integer> shapeKeyToCode = new HashMap<>();
+    private int nextShapeCode = FIRST_SHAPE_CODE;
+    private boolean shapePaletteDirty;
     private final Map<Block, Byte> glassCache = new HashMap<>();
 
     private final Map<Long, Section> sections = new HashMap<>();
@@ -176,10 +194,32 @@ public final class GpuVoxelGrid {
                 throw new IllegalStateException("glTexImage3D GL_R8 失败，glError=0x" + Integer.toHexString(error));
             }
             texture = created;
-            LOGGER.info("GPU 3D 体素纹理已分配：{}×{}×{} GL_R8（{} MB，环形滑窗 {}×{}×{} 区块段）",
+            int paletteTex = GlStateManager._genTexture();
+            if (paletteTex <= 0) {
+                throw new IllegalStateException("shapePalette glGenTextures 返回 0");
+            }
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0 + SHAPE_PALETTE_UNIT);
+            GlStateManager._bindTexture(0);
+            GlStateManager._bindTexture(paletteTex);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+            Arrays.fill(shapePaletteData, 0.0F);
+            shapePaletteUpload.clear();
+            shapePaletteUpload.put(shapePaletteData);
+            shapePaletteUpload.flip();
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RGBA32F,
+                    SHAPE_PALETTE_WIDTH, SHAPE_PALETTE_HEIGHT, 0,
+                    GL11.GL_RGBA, GL11.GL_FLOAT, shapePaletteUpload);
+            GlStateManager._bindTexture(0);
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+            shapePaletteTexture = paletteTex;
+            LOGGER.info("GPU 3D 体素纹理已分配：{}×{}×{} GL_R8（{} MB，环形滑窗 {}×{}×{} 区块段）+ {}×{} VoxelShape 调色板",
                     SIZE_X, SIZE_Y, SIZE_Z,
                     (SIZE_X * SIZE_Y * SIZE_Z) / (1024 * 1024),
-                    SECTIONS_X, SECTIONS_Y, SECTIONS_Z);
+                    SECTIONS_X, SECTIONS_Y, SECTIONS_Z,
+                    SHAPE_PALETTE_WIDTH, SHAPE_PALETTE_HEIGHT);
             return true;
         } catch (Throwable throwable) {
             LOGGER.error("GPU 3D 体素纹理创建失败，遮挡退回 CPU 路径", throwable);
@@ -205,6 +245,10 @@ public final class GpuVoxelGrid {
             resetWindow();
             this.level = level;
             glassCache.clear();
+            shapeKeyToCode.clear();
+            nextShapeCode = FIRST_SHAPE_CODE;
+            Arrays.fill(shapePaletteData, 0.0F);
+            shapePaletteDirty = true;
             sections.clear();
             queue.clear();
             windowValid = false;
@@ -218,6 +262,9 @@ public final class GpuVoxelGrid {
                 rebuildWindow(level, chunkX, chunkZ, sectionY);
             }
             processQueue(level);
+            if (shapePaletteDirty && shapePaletteTexture > 0) {
+                uploadShapePalette();
+            }
         } catch (Throwable throwable) {
             if (!announcedFailure) {
                 announcedFailure = true;
@@ -441,10 +488,86 @@ public final class GpuVoxelGrid {
             return 2;
         }
         mutablePos.set(blockX, blockY, blockZ);
-        if (!state.getCollisionShape(level, mutablePos).isEmpty()) {
+        VoxelShape shape = state.getCollisionShape(level, mutablePos);
+        if (shape.isEmpty()) {
+            return 0;
+        }
+        if (Block.isShapeFullBlock(shape)) {
             return 1;
         }
-        return 0;
+        return (byte) internSubShape(shape);
+    }
+
+    /** 把非满格 VoxelShape（半砖、楼梯、铁栏杆、栅栏、石墙、活板门等）去重编进 20..255 调色板槽。 */
+    private int internSubShape(VoxelShape shape) {
+        List<AABB> boxes = shape.toAabbs();
+        if (boxes.isEmpty()) {
+            return 0;
+        }
+        // 超过 4 个子盒（极少数 5 向连结块）时保留体积最大的 4 个子盒（或退回总包围盒）。
+        List<AABB> selected = boxes;
+        if (boxes.size() > MAX_BOXES_PER_SHAPE) {
+            selected = new ArrayList<>(boxes);
+            selected.sort((a, b) -> Double.compare(boxVolume(b), boxVolume(a)));
+            selected = selected.subList(0, MAX_BOXES_PER_SHAPE);
+        }
+        StringBuilder key = new StringBuilder(selected.size() * 24);
+        for (AABB box : selected) {
+            key.append(Math.round(box.minX * 64.0)).append(',')
+                    .append(Math.round(box.minY * 64.0)).append(',')
+                    .append(Math.round(box.minZ * 64.0)).append(',')
+                    .append(Math.round(box.maxX * 64.0)).append(',')
+                    .append(Math.round(box.maxY * 64.0)).append(',')
+                    .append(Math.round(box.maxZ * 64.0)).append(';');
+        }
+        String keyStr = key.toString();
+        Integer existing = shapeKeyToCode.get(keyStr);
+        if (existing != null) {
+            return existing;
+        }
+        if (nextShapeCode > MAX_SHAPE_CODE) {
+            // 极罕见：超过 236 种不同非满格形状时退回整格实心，不崩溃。
+            return 1;
+        }
+        int code = nextShapeCode++;
+        shapeKeyToCode.put(keyStr, code);
+        int count = selected.size();
+        for (int b = 0; b < count; b++) {
+            AABB box = selected.get(b);
+            int rowMin = (b * 2) * SHAPE_PALETTE_WIDTH + code;
+            int rowMax = (b * 2 + 1) * SHAPE_PALETTE_WIDTH + code;
+            shapePaletteData[rowMin * 4] = (float) box.minX;
+            shapePaletteData[rowMin * 4 + 1] = (float) box.minY;
+            shapePaletteData[rowMin * 4 + 2] = (float) box.minZ;
+            shapePaletteData[rowMin * 4 + 3] = (float) count;
+            shapePaletteData[rowMax * 4] = (float) box.maxX;
+            shapePaletteData[rowMax * 4 + 1] = (float) box.maxY;
+            shapePaletteData[rowMax * 4 + 2] = (float) box.maxZ;
+            shapePaletteData[rowMax * 4 + 3] = 0.0F;
+        }
+        shapePaletteDirty = true;
+        return code;
+    }
+
+    private static double boxVolume(AABB box) {
+        return Math.max(0.0, box.maxX - box.minX)
+                * Math.max(0.0, box.maxY - box.minY)
+                * Math.max(0.0, box.maxZ - box.minZ);
+    }
+
+    private void uploadShapePalette() {
+        shapePaletteDirty = false;
+        shapePaletteUpload.clear();
+        shapePaletteUpload.put(shapePaletteData);
+        shapePaletteUpload.flip();
+        GlStateManager._activeTexture(GL13.GL_TEXTURE0 + SHAPE_PALETTE_UNIT);
+        GlStateManager._bindTexture(0);
+        GlStateManager._bindTexture(shapePaletteTexture);
+        GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0,
+                SHAPE_PALETTE_WIDTH, SHAPE_PALETTE_HEIGHT,
+                GL11.GL_RGBA, GL11.GL_FLOAT, shapePaletteUpload);
+        GlStateManager._bindTexture(0);
+        GlStateManager._activeTexture(GL13.GL_TEXTURE0);
     }
 
     /** 0 = 非玻璃；2 = 无色玻璃 / 玻璃板；3..18 = 染色玻璃 / 玻璃板。 */
@@ -493,6 +616,18 @@ public final class GpuVoxelGrid {
 
     public int textureUnit() {
         return TEXTURE_UNIT;
+    }
+
+    public int shapePaletteTextureId() {
+        return shapePaletteTexture;
+    }
+
+    public int shapePaletteUnit() {
+        return SHAPE_PALETTE_UNIT;
+    }
+
+    public int shapeCount() {
+        return nextShapeCode - FIRST_SHAPE_CODE;
     }
 
     public int minBlockX() {
@@ -579,10 +714,21 @@ public final class GpuVoxelGrid {
             }
             texture = -1;
         }
+        if (shapePaletteTexture > 0) {
+            try {
+                GlStateManager._deleteTexture(shapePaletteTexture);
+            } catch (Throwable ignored) {
+                // GL context may already be gone.
+            }
+            shapePaletteTexture = -1;
+        }
         sections.clear();
         queue.clear();
         sortScratch.clear();
         glassCache.clear();
+        shapeKeyToCode.clear();
+        nextShapeCode = FIRST_SHAPE_CODE;
+        shapePaletteDirty = false;
         level = null;
         windowValid = false;
         failed = false;

@@ -78,6 +78,7 @@ public final class GpuBeamOcclusionPass {
             layout(location = 2) out vec4 outCol2;
 
             uniform sampler3D uVoxelTex;
+            uniform sampler2D uShapePalette;
             uniform ivec3 uTexelBase;
             uniform vec3 uBoxMin;
             uniform vec3 uBoxMax;
@@ -121,6 +122,38 @@ public final class GpuBeamOcclusionPass {
                 ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
                 float raw = texelFetch(uVoxelTex, texel, 0).r;
                 return int(floor(raw * 255.0 + 0.5));
+            }
+
+            /**
+             * Exact sub-block VoxelShape slab Ray-AABB test (code 20..255).
+             * Each palette slot holds up to 4 local [0,1]^3 collision boxes from
+             * BlockState#getCollisionShape().toAabbs(). Returns exact ray distance tHit
+             * inside [tMinCell, tMaxCell], or -1.0 if the ray passes through the air gap!
+             */
+            float intersectSubBlock(int code, ivec3 cell, vec3 ro, vec3 invDir, float tMinCell, float tMaxCell) {
+                vec4 firstMin = texelFetch(uShapePalette, ivec2(code, 0), 0);
+                int count = clamp(int(firstMin.w + 0.5), 1, 4);
+                vec3 cellMin = vec3(cell);
+                float bestT = 1.0e9;
+                bool hit = false;
+                for (int b = 0; b < 4; b++) {
+                    if (b >= count) {
+                        break;
+                    }
+                    vec3 bMin = cellMin + ((b == 0) ? firstMin.xyz : texelFetch(uShapePalette, ivec2(code, b * 2), 0).xyz);
+                    vec3 bMax = cellMin + texelFetch(uShapePalette, ivec2(code, b * 2 + 1), 0).xyz;
+                    vec3 t0 = (bMin - ro) * invDir;
+                    vec3 t1 = (bMax - ro) * invDir;
+                    vec3 tLo = min(t0, t1);
+                    vec3 tHi = max(t0, t1);
+                    float nearT = max(max(tLo.x, tLo.y), max(tLo.z, tMinCell));
+                    float farT = min(min(tHi.x, tHi.y), min(tHi.z, tMaxCell));
+                    if (farT > nearT + 1.0e-5 && nearT < bestT) {
+                        bestT = nearT;
+                        hit = true;
+                    }
+                }
+                return hit ? bestT : -1.0;
             }
 
             vec3 multiplyTint(vec3 a, vec3 b) {
@@ -204,10 +237,18 @@ public final class GpuBeamOcclusionPass {
                     if (any(lessThan(cell, boxMin)) || any(greaterThanEqual(cell, boxMax))) {
                         break;
                     }
+                    float tNextCell = min(tMax.x, min(tMax.y, tMax.z));
                     int code = sampleVoxel(cell);
                     if (code == 1) {
                         cut = uAxialOrigin + t * axisCos;
                         break;
+                    }
+                    if (code >= 20) {
+                        float subHit = intersectSubBlock(code, cell, uWorldOrigin, invDir, t, min(tNextCell, tExit));
+                        if (subHit >= 0.0) {
+                            cut = uAxialOrigin + subHit * axisCos;
+                            break;
+                        }
                     }
                     if (code >= 3 && code <= 18) {
                         float axial = uAxialOrigin + t * axisCos;
@@ -275,6 +316,7 @@ public final class GpuBeamOcclusionPass {
     private long lastBakeNanos;
 
     private int uniformVoxelTex = -1;
+    private int uniformShapePalette = -1;
     private int uniformTexelBase = -1;
     private int uniformBoxMin = -1;
     private int uniformBoxMax = -1;
@@ -305,6 +347,7 @@ public final class GpuBeamOcclusionPass {
                         "mcoo_gpu_dda.fsh", FRAGMENT_SHADER);
                 program = GlShaders.link("mcoo_gpu_dda", vertexShader, fragmentShader);
                 uniformVoxelTex = GlStateManager._glGetUniformLocation(program, "uVoxelTex");
+                uniformShapePalette = GlStateManager._glGetUniformLocation(program, "uShapePalette");
                 uniformTexelBase = GlStateManager._glGetUniformLocation(program, "uTexelBase");
                 uniformBoxMin = GlStateManager._glGetUniformLocation(program, "uBoxMin");
                 uniformBoxMax = GlStateManager._glGetUniformLocation(program, "uBoxMax");
@@ -322,7 +365,7 @@ public final class GpuBeamOcclusionPass {
                     uniformEntityMax[i] = GlStateManager._glGetUniformLocation(
                             program, "uEntityMax[" + i + "]");
                 }
-                if (program <= 0 || uniformVoxelTex < 0 || uniformTexelBase < 0 || uniformBoxMin < 0
+                if (program <= 0 || uniformVoxelTex < 0 || uniformShapePalette < 0 || uniformTexelBase < 0 || uniformBoxMin < 0
                         || uniformBoxMax < 0 || uniformWorldOrigin < 0 || uniformAxis < 0
                         || uniformSide < 0 || uniformSide2 < 0 || uniformTanHalf < 0
                         || uniformConeLen < 0 || uniformAxialOrigin < 0 || uniformEntityCount < 0
@@ -451,6 +494,7 @@ public final class GpuBeamOcclusionPass {
 
                 GlStateManager._glUseProgram(program);
                 GL20.glUniform1i(uniformVoxelTex, grid.textureUnit());
+                GL20.glUniform1i(uniformShapePalette, grid.shapePaletteUnit());
                 GL20.glUniform3i(uniformTexelBase,
                         grid.texelBaseX(), grid.texelBaseY(), grid.texelBaseZ());
                 GL20.glUniform3f(uniformBoxMin, 0.0F, 0.0F, 0.0F);
@@ -477,9 +521,15 @@ public final class GpuBeamOcclusionPass {
 
                 GlStateManager._activeTexture(GL13.GL_TEXTURE0 + grid.textureUnit());
                 GL11.glBindTexture(GL12.GL_TEXTURE_3D, grid.textureId());
+                GlStateManager._activeTexture(GL13.GL_TEXTURE0 + grid.shapePaletteUnit());
+                GlStateManager._bindTexture(0);
+                GlStateManager._bindTexture(grid.shapePaletteTextureId());
                 GlStateManager._glBindVertexArray(vao);
                 GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
             } finally {
+                GlStateManager._activeTexture(GL13.GL_TEXTURE0 + grid.shapePaletteUnit());
+                GlStateManager._bindTexture(0);
+                GlStateManager._activeTexture(GL13.GL_TEXTURE0 + grid.textureUnit());
                 GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
                 GlStateManager._activeTexture(GL13.GL_TEXTURE0);
                 GlStateManager._glBindVertexArray(previousVao > 0 ? previousVao : 0);

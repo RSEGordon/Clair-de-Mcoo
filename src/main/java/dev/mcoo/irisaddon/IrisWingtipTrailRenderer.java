@@ -584,7 +584,7 @@ public final class IrisWingtipTrailRenderer {
         }
         if (vao > 0) {
             try {
-                GlStateManager._glDeleteVertexArrays(vao);
+                GL30.glDeleteVertexArrays(vao);
             } catch (Throwable ignored) {
                 // GL context may already be gone.
             }

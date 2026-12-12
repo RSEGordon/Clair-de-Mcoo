@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.mojang.blaze3d.opengl.GlStateManager;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -69,25 +70,36 @@ public final class GpuVoxelGrid {
     private static final Logger LOGGER = LoggerFactory.getLogger(McooLightIrisAddon.MOD_ID);
 
     public static final int SIZE_X = 256;
-    public static final int SIZE_Y = 128;
+    public static final int SIZE_Y = 256;
     public static final int SIZE_Z = 256;
 
     /** 一个 {@link LevelChunkSection} 的边长。 */
     public static final int SECTION = 16;
-    /** X/Z 半径（区块数）：16 个区块 = 256 格。 */
+    /** X/Z 半径（区块数）：16 个区块 = 256 格（±128 格）。 */
     private static final int CHUNK_RADIUS = 8;
-    /** Y 半径（区块段数）：8 个段 = 128 格。 */
-    private static final int SECTION_Y_RADIUS = 4;
+    /** Y 半径（区块段数）：16 个段 = 256 格（±128 格，覆盖绝大多数主世界高度差）。 */
+    private static final int SECTION_Y_RADIUS = 8;
     private static final int SECTIONS_X = CHUNK_RADIUS * 2;
     private static final int SECTIONS_Y = SECTION_Y_RADIUS * 2;
     private static final int SECTIONS_Z = SECTIONS_X;
 
-    /** 每帧最多上传多少个 {@code 16×16×16} 段。 */
-    private static final int MAX_UPLOADS_PER_FRAME = 6;
-    /** 每帧上传/编码的软时间预算（纳秒）：0.6 ms。 */
-    private static final long BUDGET_NANOS = 600_000L;
-    /** 每帧最多处理多少个段（含哈希复查），防止一次性扫完整个窗口卡帧。 */
-    private static final int MAX_VISITS_PER_FRAME = 8;
+    /** 供 GPU 烘焙判定的内边距（格）：确保灯口前方的染色玻璃与近处墙壁一定在体素滑窗内。 */
+    public static final double BAKE_MARGIN = 8.0;
+
+    private static volatile GpuVoxelGrid activeInstance;
+
+    /** 供收集阶段 O(1) 判断一盏探照灯是否已完全就绪于 GPU 3D 体素滑窗内（否则交由 CPU 2D 无缝兜底）。 */
+    public static boolean activeCoversForBake(double worldX, double worldY, double worldZ) {
+        GpuVoxelGrid grid = activeInstance;
+        return grid != null && grid.coversForBake(worldX, worldY, worldZ);
+    }
+
+    /** 每帧最多上传多少个 {@code 16×16×16} 段（纯空气段极快，含时间预算封顶不卡帧）。 */
+    private static final int MAX_UPLOADS_PER_FRAME = 16;
+    /** 每帧上传/编码的软时间预算（纳秒）：0.8 ms。 */
+    private static final long BUDGET_NANOS = 800_000L;
+    /** 每帧最多处理多少个段（含纯空气快检与哈希复查）。 */
+    private static final int MAX_VISITS_PER_FRAME = 64;
 
     private static final int TEXTURE_UNIT = 5;
     /** 子方块精确 VoxelShape 调色板：code 20..255（236 个独立非满格形状槽，每槽最多 4 个精确子 AABB）。 */
@@ -113,7 +125,7 @@ public final class GpuVoxelGrid {
     private boolean shapePaletteDirty;
     private final Map<Block, Byte> glassCache = new HashMap<>();
 
-    private final Map<Long, Section> sections = new HashMap<>();
+    private final Map<Long, Section> sections = new ConcurrentHashMap<>();
     private final ArrayDeque<Section> queue = new ArrayDeque<>();
     private final List<Section> sortScratch = new ArrayList<>(SECTIONS_X * SECTIONS_Y * SECTIONS_Z);
 
@@ -294,6 +306,7 @@ public final class GpuVoxelGrid {
         maxBlockX = minBlockX + SECTIONS_X * SECTION - 1;
         maxBlockY = minBlockY + windowSections * SECTION - 1;
         maxBlockZ = minBlockZ + SECTIONS_Z * SECTION - 1;
+        activeInstance = this;
         texelBaseX = minBlockX & (SIZE_X - 1);
         texelBaseY = minBlockY & (SIZE_Y - 1);
         texelBaseZ = minBlockZ & (SIZE_Z - 1);
@@ -610,6 +623,38 @@ public final class GpuVoxelGrid {
         return texture > 0 && windowValid;
     }
 
+    /** 检查给定世界坐标是否落在当前有效 GPU 3D 体素滑窗内。 */
+    public boolean contains(double worldX, double worldY, double worldZ) {
+        return windowValid
+                && worldX >= minBlockX && worldX <= maxBlockX + 1.0
+                && worldY >= minBlockY && worldY <= maxBlockY + 1.0
+                && worldZ >= minBlockZ && worldZ <= maxBlockZ + 1.0;
+    }
+
+    /**
+     * 判断给定灯口是否适合走 GPU 3D 体素 DDA 烘焙：
+     * <ul>
+     *   <li>水平方向留出 {@value #BAKE_MARGIN} 格内边距，确保灯口前方的染色玻璃与近墙完整落在体素窗内；</li>
+     *   <li>垂直方向落在 256 格高度窗口内；</li>
+     *   <li>灯口所在的 16×16×16 区块段已经上传到 GPU 3D 纹理（防止刚切区块/刚进世界瞬间发白漏遮挡）。</li>
+     * </ul>
+     */
+    public boolean coversForBake(double worldX, double worldY, double worldZ) {
+        if (!isReady()) {
+            return false;
+        }
+        if (worldX < minBlockX + BAKE_MARGIN || worldX > maxBlockX + 1.0 - BAKE_MARGIN
+                || worldZ < minBlockZ + BAKE_MARGIN || worldZ > maxBlockZ + 1.0 - BAKE_MARGIN
+                || worldY < minBlockY || worldY > maxBlockY + 1.0) {
+            return false;
+        }
+        int cx = floorToInt(worldX) >> 4;
+        int cy = floorToInt(worldY) >> 4;
+        int cz = floorToInt(worldZ) >> 4;
+        Section section = sections.get(sectionKey(cx, cy, cz));
+        return section != null && section.uploaded;
+    }
+
     public int textureId() {
         return texture;
     }
@@ -687,6 +732,9 @@ public final class GpuVoxelGrid {
 
     private void resetWindow() {
         windowValid = false;
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         centerChunkX = 0;
         centerChunkZ = 0;
         centerSectionY = 0;
@@ -731,6 +779,9 @@ public final class GpuVoxelGrid {
         shapePaletteDirty = false;
         level = null;
         windowValid = false;
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         failed = false;
         announcedWindow = false;
         announcedFailure = false;
@@ -765,7 +816,7 @@ public final class GpuVoxelGrid {
         private final long key;
         private long hash;
         private long distanceSq;
-        private boolean uploaded;
+        private volatile boolean uploaded;
 
         private Section(int chunkX, int sectionY, int chunkZ, long key) {
             this.chunkX = chunkX;

@@ -34,7 +34,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class ProxyEntityCullingMixin<T extends Entity> {
     private static final double LIGHT_CULL_INFLATE = 64.0D;
     private static final double WING_CULL_INFLATE = 16.0D;
-    private static final double KEEP_RENDER_DISTANCE_SQ = 128.0D * 128.0D;
+    private static final double KEEP_RENDER_DISTANCE_SQ = 208.0D * 208.0D;
 
     @Inject(method = "getBoundingBoxForCulling", at = @At("RETURN"), cancellable = true, require = 0)
     private void mcooIris$expandFlymeCullingBox(T entity, CallbackInfoReturnable<AABB> cir) {

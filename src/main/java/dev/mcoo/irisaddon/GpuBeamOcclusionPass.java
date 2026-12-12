@@ -94,7 +94,7 @@ public final class GpuBeamOcclusionPass {
             uniform vec4 uEntityMax[32];
 
             const float NO_CROSSING = 1.0e6;
-            const ivec3 VOXEL_MASK = ivec3(255, 127, 255);
+            const ivec3 VOXEL_MASK = ivec3(255, 255, 255);
 
             // DyeColor textureDiffuseColor, max channel normalised to 1.0 exactly like
             // ConeOcclusion2D#normalizeTint (integer r*255/max, truncated).
@@ -449,6 +449,11 @@ public final class GpuBeamOcclusionPass {
      */
     public boolean bake(VolumetricBeam beam, GpuVoxelGrid grid) {
         if (beam == null || grid == null || !grid.isReady()) {
+            return false;
+        }
+        // 灯口在 GPU 3D 体素滑窗外（例如水平 >120 格、高空俯视地面机场，或所在区块段尚未上传完）时返回 false，
+        // 让调用方无缝回落到覆盖更远的 CPU ConeOcclusion2D，避免突然丢失染色与遮挡！
+        if (!grid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
             return false;
         }
         if (!ensureInitialized(IrisAddonConfig.beamGridSize())) {

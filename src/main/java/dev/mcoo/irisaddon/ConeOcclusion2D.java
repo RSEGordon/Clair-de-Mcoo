@@ -74,8 +74,8 @@ public final class ConeOcclusion2D {
     private static final int MAX_RAY_STEPS = 16;
     /** 从玻璃方块里往外挪的余量（格）。 */
     private static final double GLASS_PROGRESS = 1.0E-4;
-    /** 只算玩家周围这么多格内的灯（覆盖 200 格最大射程 + 余量）。 */
-    public static final double LAMP_RADIUS = 208.0;
+    /** 只算玩家周围这么多格内的灯（覆盖远距与高空 3D 斜距）。 */
+    public static final double LAMP_RADIUS = 512.0;
     /** 每 tick 最多重算多少盏灯。 */
     private static final int MAX_BEAMS_PER_TICK = 4;
     /** 每 tick 射线计算的软时间预算（纳秒）；超过后本 tick 不再开新灯。 */

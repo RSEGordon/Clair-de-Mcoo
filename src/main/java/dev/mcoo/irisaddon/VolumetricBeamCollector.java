@@ -76,9 +76,12 @@ public final class VolumetricBeamCollector {
         double originZ = entityZ + localOrigin.z();
         Vector3f axis = new Vector3f(direction).normalize();
         float startOffset = VolumetricBeam.SEARCHLIGHT_START_OFFSET;
-        // Round 2A: the default GPU backend bakes the occlusion map from the 3D voxel
-        // window every frame, so the CPU disk raycaster is only fed in cpu mode.
-        ConeOcclusion2D.Grid grid = IrisAddonConfig.beamOcclusionGpu()
+        // GPU 滑窗内（已上传且留有 8 格内边距覆盖灯前染色玻璃）走 GPU 精确 VoxelShape DDA；
+        // 超出 GPU 滑窗（例如 120~208 格远或高空俯视地面机场）或区块尚未上传完成时，
+        // 自动交由 CPU ConeOcclusion2D 兜底，保证远近高低颜色与方块遮挡完全一致！
+        boolean useGpuForLamp = IrisAddonConfig.beamOcclusionGpu()
+                && GpuVoxelGrid.activeCoversForBake(originX, originY, originZ);
+        ConeOcclusion2D.Grid grid = useGpuForLamp
                 ? null
                 : ConeOcclusion2D.observe(pos, originX, originY, originZ,
                         axis, range, angleDeg, startOffset);

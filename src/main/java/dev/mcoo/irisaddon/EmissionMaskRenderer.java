@@ -85,7 +85,7 @@ public final class EmissionMaskRenderer {
             uniform float uDepthTolerance;
             uniform float uHdrGain;
 
-            const ivec3 VOXEL_MASK = ivec3(255, 127, 255);
+            const ivec3 VOXEL_MASK = ivec3(255, 255, 255);
 
             int sampleWorldVoxel(vec3 camRelPos) {
                 if (uHasVoxelGrid == 0) {

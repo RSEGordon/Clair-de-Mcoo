@@ -142,7 +142,7 @@ public final class VolumetricBeamRenderer {
             uniform vec3 uWorldOriginCamRel;
 
             const float INF = 1.0e6;
-            const ivec3 VOXEL_MASK = ivec3(255, 127, 255);
+            const ivec3 VOXEL_MASK = ivec3(255, 255, 255);
 
             int sampleWorldVoxel(vec3 camRelPos) {
                 if (uHasVoxelGrid == 0) {
@@ -917,7 +917,7 @@ public final class VolumetricBeamRenderer {
             boolean gpuMode = IrisAddonConfig.beamOcclusionGpu() && voxelGrid.isReady();
             for (VolumetricBeam beam : candidates) {
                 boolean gpuBaked = false;
-                if (gpuMode) {
+                if (gpuMode && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
                     gpuBaked = gpuOcclusion.bake(beam, voxelGrid);
                     // The bake pass rebinds FBO / program / VAO and disables cull, blend
                     // and depth: restore everything the cone draw relies on (also after a

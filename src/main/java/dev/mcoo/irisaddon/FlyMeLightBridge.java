@@ -3,6 +3,7 @@ package dev.mcoo.irisaddon;
 import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBFace;
 import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBFaceContainer;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
@@ -45,12 +46,22 @@ public final class FlyMeLightBridge {
     private static boolean loggedBeam;
     private static boolean loggedLamp;
     private static String currentObjectName;
+    private static int currentVehicleRootId = -1;
 
     private FlyMeLightBridge() {
     }
 
     public static void setCurrentObjectName(String name) {
         currentObjectName = name;
+    }
+
+    public static void setCurrentVehicleEntity(Entity entity) {
+        if (entity == null) {
+            currentVehicleRootId = -1;
+            return;
+        }
+        Entity root = entity.getRootVehicle();
+        currentVehicleRootId = (root != null ? root : entity).getId();
     }
 
     /**
@@ -232,7 +243,7 @@ public final class FlyMeLightBridge {
         VolumetricBeamCollector.add(new VolumetricBeam(originX, originY, originZ,
                 axisWorld, length, angleDeg, startOffset,
                 clamp(r, 0.0F, 1.0F), clamp(g, 0.0F, 1.0F), clamp(b, 0.0F, 1.0F),
-                beamBrightness, null));
+                beamBrightness, null, currentVehicleRootId));
         if (!loggedBeam) {
             loggedBeam = true;
             LOGGER.info("[mcoo_light_iris_addon] flyme beam 接管首次：len={} radiusStart={} radiusEnd={} "

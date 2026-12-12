@@ -7,6 +7,7 @@
   "client": [
     "GlowRenderTypesIrisMixin",
     "ProxyEntityCullingMixin",
+    "ProxyModelRendererIrisMixin",
     "VehicleLightIrisMixin"
   ],
   "injectors": {

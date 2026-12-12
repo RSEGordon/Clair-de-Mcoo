@@ -24,9 +24,17 @@ import org.joml.Vector3f;
 public record VolumetricBeam(double originX, double originY, double originZ,
                              Vector3f axis, float range, float angleDeg, float startOffset,
                              float baseR, float baseG, float baseB, float brightness,
-                             ConeOcclusion2D.Grid occlusion) {
+                             ConeOcclusion2D.Grid occlusion, int ignoreRootEntityId) {
     /** 官方探照灯的锥顶后缩量（{@code SearchlightCone.BEAM_START}，原版为 private）。 */
     public static final float SEARCHLIGHT_START_OFFSET = -0.5f;
+
+    public VolumetricBeam(double originX, double originY, double originZ,
+                          Vector3f axis, float range, float angleDeg, float startOffset,
+                          float baseR, float baseG, float baseB, float brightness,
+                          ConeOcclusion2D.Grid occlusion) {
+        this(originX, originY, originZ, axis, range, angleDeg, startOffset,
+                baseR, baseG, baseB, brightness, occlusion, -1);
+    }
 
     public VolumetricBeam {
         axis = new Vector3f(axis).normalize();

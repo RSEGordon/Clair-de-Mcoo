@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.entity.AreaEffectCloud;
 import net.minecraft.world.entity.Display;
@@ -88,20 +89,27 @@ public final class BeamEntityOccluder {
             return List.of();
         }
         return collect(level, beam.originX(), beam.originY(), beam.originZ(), beam.axis(),
-                beam.range(), beam.angleDeg(), beam.startOffset());
+                beam.range(), beam.angleDeg(), beam.startOffset(), beam.ignoreRootEntityId());
     }
 
     public static List<AABB> collect(ClientLevel level, double originX, double originY, double originZ,
                                      Vector3f axis, float range, float angleDeg, float startOffset) {
+        return collect(level, originX, originY, originZ, axis, range, angleDeg, startOffset, -1);
+    }
+
+    public static List<AABB> collect(ClientLevel level, double originX, double originY, double originZ,
+                                     Vector3f axis, float range, float angleDeg, float startOffset,
+                                     int ignoreRootEntityId) {
         if (level == null || axis == null || !IrisAddonConfig.beamEntityOcclusionEnabled()) {
             return List.of();
         }
-        AABB bounds = coneBounds(originX, originY, originZ, axis, range, angleDeg, startOffset);
+        float partialTick = currentPartialTick();
+        AABB bounds = coneBounds(originX, originY, originZ, axis, range, angleDeg, startOffset).inflate(2.0D);
         Vec3 origin = new Vec3(originX, originY, originZ);
         List<Entity> entities;
         try {
             entities = level.getEntities((Entity) null, bounds,
-                    entity -> isBeamOccluder(entity, origin));
+                    entity -> isBeamOccluder(entity, origin, ignoreRootEntityId, partialTick));
         } catch (Throwable throwable) {
             return List.of();
         }
@@ -110,7 +118,7 @@ public final class BeamEntityOccluder {
         }
         List<AABB> boxes = new ArrayList<>(Math.min(entities.size(), MAX_ENTITIES));
         for (Entity entity : entities) {
-            AABB box = entity.getBoundingBox();
+            AABB box = interpolatedBox(entity, partialTick);
             if (box == null) {
                 continue;
             }
@@ -125,9 +133,16 @@ public final class BeamEntityOccluder {
         return boxes;
     }
 
-    private static boolean isBeamOccluder(Entity entity, Vec3 origin) {
+    private static boolean isBeamOccluder(Entity entity, Vec3 origin, int ignoreRootEntityId, float partialTick) {
         if (entity == null || entity.isRemoved()) {
             return false;
+        }
+        if (ignoreRootEntityId >= 0) {
+            Entity root = entity.getRootVehicle();
+            if ((root != null ? root : entity).getId() == ignoreRootEntityId) {
+                // 排除发光源载具自身以及机舱内的全部乘员，防止高速飞行/网络同步时自遮挡闪烁。
+                return false;
+            }
         }
         if (entity instanceof Display
                 || entity instanceof Interaction
@@ -137,12 +152,43 @@ public final class BeamEntityOccluder {
                 || entity instanceof ItemEntity) {
             return false;
         }
-        AABB box = entity.getBoundingBox();
+        AABB box = interpolatedBox(entity, partialTick);
         if (box == null || box.getXsize() <= 1.0E-4D || box.getYsize() <= 1.0E-4D
                 || box.getZsize() <= 1.0E-4D) {
             return false;
         }
-        // 防自遮挡：灯口附近（< 0.65 格）的实体不挡光，但站进光束内部更远处的玩家/生物照常投影。
+        // 防自遮挡：包围灯口或距灯口 < 0.65 格的实体不挡光，避免贴脸或高速穿模时整束光瞬间熄灭。
+        if (box.contains(origin)) {
+            return false;
+        }
         return box.getCenter().distanceToSqr(origin) >= MIN_ORIGIN_DISTANCE_SQ;
+    }
+
+    /** 把实体的 tick 碰撞箱平移到当前渲染帧的平滑插值位置，消除 20Hz 实体影子抖动与穿模。 */
+    private static AABB interpolatedBox(Entity entity, float partialTick) {
+        AABB box = entity.getBoundingBox();
+        if (box == null) {
+            return null;
+        }
+        Vec3 interp = entity.getPosition(partialTick);
+        double dx = interp.x - entity.getX();
+        double dy = interp.y - entity.getY();
+        double dz = interp.z - entity.getZ();
+        if (dx * dx + dy * dy + dz * dz < 1.0E-8D) {
+            return box;
+        }
+        return box.move(dx, dy, dz);
+    }
+
+    private static float currentPartialTick() {
+        try {
+            Minecraft minecraft = Minecraft.getInstance();
+            if (minecraft != null && minecraft.getDeltaTracker() != null) {
+                return minecraft.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+            }
+        } catch (Throwable ignored) {
+            // Fall back to tick-end position.
+        }
+        return 1.0F;
     }
 }

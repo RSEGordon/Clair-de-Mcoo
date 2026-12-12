@@ -63,8 +63,8 @@ public final class IrisPointLightRenderer {
     private static final float MAX_RADIUS_FRACTION = 0.26F;
     /** 光晕四边形相对原版 flare 的半径系数：保持精致航空灯比例，避免近景变成巨大白棉球。 */
     private static final float HALO_RADIUS_SCALE = 0.42F;
-    private static final float MIN_BULB_PX = 1.5F;
-    private static final float MAX_BULB_PX = 4.5F;
+    private static final float MIN_BULB_PX = 1.0F;
+    private static final float MAX_BULB_PX = 2.6F;
     /** Round 4: 只有屏幕投影直径不超过这么多像素的小灯才允许星芒。 */
     private static final float STARBURST_MAX_SCREEN_DIAMETER_PX = 42.0F;
     /** Round 4: 只有世界包围半径不超过这么多格的小灯/灯罩才允许星芒。 */
@@ -177,15 +177,29 @@ public final class IrisPointLightRenderer {
                 if (vStarburstOnly > 0.5) {
                     bias += vWorldHalf * 1.05 + 0.12;
                 }
+                float centerZ = sceneViewDepth(vCenterUv);
                 float visible = 0.0;
                 for (int i = 0; i < 9; i++) {
-                    float sceneZ = sceneViewDepth(vCenterUv + DISK[i] * bulbOffset);
+                    float sceneZ = (i == 0) ? centerZ : sceneViewDepth(vCenterUv + DISK[i] * bulbOffset);
                     if (sceneZ + bias >= vLightDepth) {
                         visible += 1.0;
                     }
                 }
                 visible /= 9.0;
+                // If a foreground player/wall clearly covers the exact bulb centre (> 0.30 blocks
+                // in front of the light), suppress edge-tap peeking so the light source never
+                // shines through the occluder's body.
+                float centerClear = smoothstep(vLightDepth - 0.85, vLightDepth - 0.25, centerZ + bias);
+                visible *= centerClear;
                 if (visible <= 0.001) {
+                    discard;
+                }
+                // Per-pixel foreground occlusion: keeps aircraft wingtips/pods right beside the
+                // bulb un-clipped (within 0.32 blocks -> fgMask = 1.0), while cleanly hiding the
+                // halo & spikes behind foreground players/entities/walls standing in front.
+                float pixelZ = sceneViewDepth(gl_FragCoord.xy / uResolution);
+                float fgMask = smoothstep(vLightDepth - 1.05, vLightDepth - 0.32, pixelZ);
+                if (fgMask <= 0.001) {
                     discard;
                 }
 
@@ -259,7 +273,7 @@ public final class IrisPointLightRenderer {
                     col += spikeTint * (spikeBeam * uStarburstIntensity * chromaBoost * vStarburstWeight);
                 }
 
-                col *= visible * vIntensity;
+                col *= visible * fgMask * vIntensity;
 
                 // Soft shoulder then screen blend; no black fringe, no blow-out.
                 col = 1.0 - exp(-col);

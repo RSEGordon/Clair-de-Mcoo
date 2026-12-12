@@ -358,7 +358,7 @@ public final class VolumetricBeamRenderer {
                 // Reuses the exact same G x G occlusion / stained-glass map that was
                 // just baked for this beam (GPU 3D voxel DDA by default).
                 vec3 litDelta = vec3(0.0);
-                if (uSurfaceLightEnabled != 0 && surfaceOk) {
+                if (uSurfaceLightEnabled != 0 && !isSky) {
                     vec3 relSurf = pSurf - uApex;
                     float axialSurf = dot(relSurf, uAxis);
                     if (axialSurf > axialMin + 0.08 && axialSurf < uConeLen) {
@@ -373,7 +373,7 @@ public final class VolumetricBeamRenderer {
                             vec3 col1 = texture(uOccCol1Tex, occUv).rgb;
                             vec3 col2 = texture(uOccCol2Tex, occUv).rgb;
 
-                            // Voxel-sized tolerance: the lit wall itself sits at
+                            // Voxel-sized tolerance: the lit wall/entity front sits at
                             // axialSurf ~= occ.r, so bias the shadow test outward;
                             // points well behind an occluder fall into real shadow.
                             float shadowBias = 0.85;
@@ -386,20 +386,29 @@ public final class VolumetricBeamRenderer {
                             float k1 = smoothstep(occ.b - 0.18, occ.b + 0.18, axialSurf);
                             vec3 spotTint = mix(mix(vec3(1.0), col1, k0), col2, k1) * uBaseColor;
 
-                            float ndotl = max(0.0,
-                                    dot(nSurf, normalize(uWorldOriginCamRel - pSurf)));
+                            vec3 toLight = normalize(uWorldOriginCamRel - pSurf);
+                            // On silhouette edges (e.g. small entities / player limbs) where
+                            // 2x2 depth derivatives span a cliff, fall back to a gentle front-lit
+                            // factor instead of dropping the whole pixel to black.
+                            float ndotl = surfaceOk
+                                    ? max(0.0, dot(nSurf, toLight))
+                                    : (0.45 * shadowVis);
                             float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
                             float rimSpot = 1.0 - smoothstep(edgeStart, 1.0, rNormSurf);
-                            float uSurf = clamp(axialSurf / max(uConeLen, 1.0), 0.0, 1.0);
+                            float uSurf = clamp((axialSurf - axialMin) / max(uConeLen - axialMin, 1.0), 0.0, 1.0);
                             float distAtten = (1.0 - uSurf) / (1.0 + 0.0016 * axialSurf * axialSurf);
                             float spotEnergy = ndotl * rimSpot * distAtten * shadowVis * uBrightness;
                             vec3 spotLight = spotTint * spotEnergy * uSurfaceLightIntensity;
 
-                            // Keep the real block texture: multiply by the scene colour,
-                            // add a tiny lift so deep slate still shows its grain.
+                            // Chromatic albedo illumination: recover the surface's true hue even in
+                            // dark nighttime scenes so players, mobs, grass, and blocks light up in
+                            // their OWN real colours instead of washing out to flat white.
                             vec3 sceneCol = texture(uSceneColor, screenUv).rgb;
-                            litDelta = sceneCol * spotLight * 1.55 + spotLight * 0.20;
-                            litDelta = litDelta / (1.0 + 0.60 * litDelta);
+                            float sceneLuma = max(dot(sceneCol, vec3(0.2126, 0.7152, 0.0722)), 1.0e-4);
+                            vec3 surfaceTint = clamp(sceneCol / max(sceneLuma, 0.045), vec3(0.0), vec3(2.2));
+                            vec3 litColor = surfaceTint * max(sceneLuma, 0.075) * spotLight * 2.85;
+                            litDelta = litColor + spotLight * 0.03;
+                            litDelta = litDelta / (1.0 + 0.55 * litDelta);
                         }
                     }
                 }

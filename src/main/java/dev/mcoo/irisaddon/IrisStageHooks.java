@@ -33,7 +33,8 @@ public final class IrisStageHooks {
     private static final IrisRenderTargets RENDER_TARGETS = new IrisRenderTargets();
     private static final IrisProbePass PROBE = new IrisProbePass();
     private static final VolumetricBeamRenderer BEAM = new VolumetricBeamRenderer();
-    /** Round 2B：飞机灯罩自发光面 + 屏幕空间点光源光晕。 */
+    /** Round 2B：飞机灯罩自发光面 + 屏幕空间点光源光晕 + v1.6.0 翼尖涡流丝带。 */
+    private static final IrisWingtipTrailRenderer WINGTIP_TRAIL = new IrisWingtipTrailRenderer();
     private static final IrisLampFaceRenderer LAMP = new IrisLampFaceRenderer();
     private static final IrisPointLightRenderer POINT_LIGHT = new IrisPointLightRenderer();
     private static final IrisBloomRenderer BLOOM = new IrisBloomRenderer();
@@ -46,6 +47,7 @@ public final class IrisStageHooks {
         IrisBloomCollector.setStageReady(true);
         IrisLampFaceCollector.setStageReady(true);
         IrisPointLightCollector.setStageReady(true);
+        IrisWingtipTrailCollector.setStageReady(true);
     }
 
     private static int lastVersion = Integer.MIN_VALUE;
@@ -87,6 +89,7 @@ public final class IrisStageHooks {
         IrisBloomCollector.setStageReady(true);
         IrisLampFaceCollector.setStageReady(true);
         IrisPointLightCollector.setStageReady(true);
+        IrisWingtipTrailCollector.setStageReady(true);
         if (!ENABLED) {
             return;
         }
@@ -179,6 +182,13 @@ public final class IrisStageHooks {
             VolumetricBeamCollector.clear();
         }
         try {
+            // v1.6.0: cinematic GPU volumetric wingtip vortex ribbons.
+            WINGTIP_TRAIL.render(pipeline, RENDER_TARGETS);
+        } catch (Throwable throwable) {
+            logFailure("IrisWingtipTrailRenderer", throwable);
+            IrisWingtipTrailCollector.clear();
+        }
+        try {
             // Round 2B: luminous lamp lenses first (they are the actual emissive surfaces),
             // then the screen-space point-light halos, then HDR bloom (which also eats the lenses).
             LAMP.render(pipeline, RENDER_TARGETS);
@@ -263,6 +273,7 @@ public final class IrisStageHooks {
 
     private static void releaseAll() {
         BEAM.destroy();
+        WINGTIP_TRAIL.destroy();
         LAMP.destroy();
         POINT_LIGHT.destroy();
         BLOOM.destroy();

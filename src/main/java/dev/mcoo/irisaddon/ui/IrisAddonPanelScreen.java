@@ -502,10 +502,17 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(sliderRow(context, "点光源光晕大小：", 0.40f, 2.00f,
                 IrisAddonConfig::flymeFlareScale, IrisAddonConfig::setFlymeFlareScale,
                 IrisAddonPanelScreen::percent));
-        boolean detected = modVersion("flymetothemcoo") != null;
-        body.addChild(noteRow(context, detected
-                ? "已检测到 Fly Me to the Mcoo，下列参数实时生效"
-                : "未检测到 Fly Me to the Mcoo，安装后自动生效"));
+        body.addChild(toggleRow(context, "翼尖涡流拖尾",
+                IrisAddonConfig::flymeTrailEnabled, IrisAddonConfig::setFlymeTrailEnabled));
+        body.addChild(sliderRow(context, "涡流浓度：", 0.20f, 2.50f,
+                IrisAddonConfig::flymeTrailIntensity, IrisAddonConfig::setFlymeTrailIntensity,
+                IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "涡流粗细：", 0.40f, 2.50f,
+                IrisAddonConfig::flymeTrailWidth, IrisAddonConfig::setFlymeTrailWidth,
+                IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "拖尾时长：", 0.40f, 3.00f,
+                IrisAddonConfig::flymeTrailLength, IrisAddonConfig::setFlymeTrailLength,
+                IrisAddonPanelScreen::percent));
         return pageWithFooter(context, body);
     }
 

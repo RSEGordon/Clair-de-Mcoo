@@ -61,6 +61,10 @@ public final class IrisAddonConfig {
     private static final String KEY_FLYME_BEAM_INTENSITY = "flyme.beamIntensity";
     private static final String KEY_FLYME_FLARE_INTENSITY = "flyme.flareIntensity";
     private static final String KEY_FLYME_FLARE_SCALE = "flyme.flareScale";
+    private static final String KEY_FLYME_TRAIL_ENABLED = "flyme.trailEnabled";
+    private static final String KEY_FLYME_TRAIL_INTENSITY = "flyme.trailIntensity";
+    private static final String KEY_FLYME_TRAIL_WIDTH = "flyme.trailWidth";
+    private static final String KEY_FLYME_TRAIL_LENGTH = "flyme.trailLength";
 
     // ---- Round 1: volumetric searchlight beam ----
     private static volatile boolean beamEnabled = true;
@@ -102,6 +106,11 @@ public final class IrisAddonConfig {
     private static volatile float flymeBeamIntensity = 1.0f;
     private static volatile float flymeFlareIntensity = 1.0f;
     private static volatile float flymeFlareScale = 1.0f;
+    // ---- v1.6.0: GPU volumetric wingtip vortex trails ----
+    private static volatile boolean flymeTrailEnabled = true;
+    private static volatile float flymeTrailIntensity = 1.0f;
+    private static volatile float flymeTrailWidth = 1.0f;
+    private static volatile float flymeTrailLength = 1.25f;
 
     private static long lastModified = Long.MIN_VALUE;
     private static long lastCheckNanos;
@@ -292,6 +301,22 @@ public final class IrisAddonConfig {
         return flymeFlareScale;
     }
 
+    public static boolean flymeTrailEnabled() {
+        return flymeTrailEnabled;
+    }
+
+    public static float flymeTrailIntensity() {
+        return flymeTrailIntensity;
+    }
+
+    public static float flymeTrailWidth() {
+        return flymeTrailWidth;
+    }
+
+    public static float flymeTrailLength() {
+        return flymeTrailLength;
+    }
+
     public static boolean starburstEnabled() {
         return starburstEnabled;
     }
@@ -411,6 +436,22 @@ public final class IrisAddonConfig {
         flymeFlareScale = clamp(value, 0.25f, 4.0f, 1.0f);
     }
 
+    public static void setFlymeTrailEnabled(boolean value) {
+        flymeTrailEnabled = value;
+    }
+
+    public static void setFlymeTrailIntensity(float value) {
+        flymeTrailIntensity = clamp(value, 0.20f, 2.50f, 1.0f);
+    }
+
+    public static void setFlymeTrailWidth(float value) {
+        flymeTrailWidth = clamp(value, 0.40f, 2.50f, 1.0f);
+    }
+
+    public static void setFlymeTrailLength(float value) {
+        flymeTrailLength = clamp(value, 0.40f, 3.00f, 1.25f);
+    }
+
     public static void setStarburstEnabled(boolean value) {
         starburstEnabled = value;
     }
@@ -491,6 +532,10 @@ public final class IrisAddonConfig {
         flymeBeamIntensity = clamp(parseFloat(values.get(KEY_FLYME_BEAM_INTENSITY), 1.0f), 0.0f, 8.0f, 1.0f);
         flymeFlareIntensity = clamp(parseFloat(values.get(KEY_FLYME_FLARE_INTENSITY), 1.0f), 0.0f, 8.0f, 1.0f);
         flymeFlareScale = clamp(parseFloat(values.get(KEY_FLYME_FLARE_SCALE), 1.0f), 0.25f, 4.0f, 1.0f);
+        flymeTrailEnabled = parseBoolean(values.get(KEY_FLYME_TRAIL_ENABLED), true);
+        flymeTrailIntensity = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_INTENSITY), 1.0f), 0.20f, 2.50f, 1.0f);
+        flymeTrailWidth = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_WIDTH), 1.0f), 0.40f, 2.50f, 1.0f);
+        flymeTrailLength = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_LENGTH), 1.25f), 0.40f, 3.00f, 1.25f);
     }
 
     private static void writeDefaults() {
@@ -520,6 +565,10 @@ public final class IrisAddonConfig {
         flymeBeamIntensity = 1.0f;
         flymeFlareIntensity = 1.0f;
         flymeFlareScale = 1.0f;
+        flymeTrailEnabled = true;
+        flymeTrailIntensity = 1.0f;
+        flymeTrailWidth = 1.0f;
+        flymeTrailLength = 1.25f;
     }
 
     private static void writeFile(Path path) throws IOException {
@@ -568,6 +617,10 @@ public final class IrisAddonConfig {
         out.append(KEY_FLYME_BEAM_INTENSITY).append('=').append(flymeBeamIntensity).append('\n');
         out.append(KEY_FLYME_FLARE_INTENSITY).append('=').append(flymeFlareIntensity).append('\n');
         out.append(KEY_FLYME_FLARE_SCALE).append('=').append(flymeFlareScale).append('\n');
+        out.append(KEY_FLYME_TRAIL_ENABLED).append('=').append(flymeTrailEnabled).append('\n');
+        out.append(KEY_FLYME_TRAIL_INTENSITY).append('=').append(flymeTrailIntensity).append('\n');
+        out.append(KEY_FLYME_TRAIL_WIDTH).append('=').append(flymeTrailWidth).append('\n');
+        out.append(KEY_FLYME_TRAIL_LENGTH).append('=').append(flymeTrailLength).append('\n');
         Files.writeString(path, out.toString(), StandardCharsets.UTF_8);
     }
 

@@ -1,7 +1,14 @@
 package dev.mcoo.irisaddon;
 
+import java.lang.reflect.Method;
+import java.util.List;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
+import dev.flymetothemcoo.adapter262.client.render.ProxyModelRenderer;
 import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBFace;
 import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBFaceContainer;
+import dev.flymetothemcoo.adapter262.client.state.ClientProxyStateRegistry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
@@ -45,8 +52,20 @@ public final class FlyMeLightBridge {
     private static boolean loggedFlare;
     private static boolean loggedBeam;
     private static boolean loggedLamp;
+    private static boolean loggedTrailError;
     private static String currentObjectName;
     private static int currentVehicleRootId = -1;
+
+    // 反射缓存（兼容不含 TrailEmitterConfig 的旧版 flymetothemcoo，也避开 jar-in-jar core 编译期依赖）
+    private static boolean trailReflectChecked;
+    private static Method mConfigTrails;
+    private static Method mConfigAirplane;
+    private static Method mTrailX;
+    private static Method mTrailY;
+    private static Method mTrailZ;
+    private static Method mTrailMinSpeed;
+    private static Method mTrailLifetime;
+    private static Method mTrailSpread;
 
     private FlyMeLightBridge() {
     }
@@ -319,6 +338,104 @@ public final class FlyMeLightBridge {
                         container.getName(), quads, String.format("%.2f", r),
                         String.format("%.2f", g), String.format("%.2f", b),
                         String.format("%.2f", brightness));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // ④ 翼尖涡流拖尾（满帧率 3D 平滑轨迹 + 机动过载增强）
+    // ------------------------------------------------------------------
+
+    public static void recordWingtipTrails(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack) {
+        if (state == null || state.entity == null || state.proxyState == null || poseStack == null) {
+            return;
+        }
+        ClientProxyStateRegistry.ClientProxyState proxy = state.proxyState;
+        Object config = proxy.config;
+        if (!proxy.hasTelemetry || config == null) {
+            return;
+        }
+        try {
+            if (!trailReflectChecked) {
+                trailReflectChecked = true;
+                try {
+                    mConfigTrails = config.getClass().getMethod("trails");
+                    mConfigAirplane = config.getClass().getMethod("airplane");
+                } catch (Throwable ignored) {
+                    mConfigTrails = null;
+                }
+            }
+            if (mConfigTrails == null) {
+                return;
+            }
+            Object rawList = mConfigTrails.invoke(config);
+            if (!(rawList instanceof List<?> trails) || trails.isEmpty()) {
+                return;
+            }
+            Vec3 eye = cameraPosition();
+            if (eye == null) {
+                return;
+            }
+            boolean airplane = mConfigAirplane == null || Boolean.TRUE.equals(mConfigAirplane.invoke(config));
+            boolean allowEmit = airplane || proxy.onGround;
+            double speed = Math.sqrt((double) proxy.vx * proxy.vx
+                    + (double) proxy.vy * proxy.vy + (double) proxy.vz * proxy.vz) * 20.0D;
+            int entityId = state.entity.getId();
+            double nowSec = IrisWingtipTrailCollector.nowSeconds();
+            float gBoost = IrisWingtipTrailCollector.updateManeuverBoost(entityId, proxy.vx, proxy.vy, proxy.vz, nowSec);
+
+            // 与 ProxyModelRenderer / VehicleTrailController 完全一致的三轴姿态矩阵，
+            // 叠加本帧平滑插值 PoseStack，确保翼尖丝带毫米级锁死在机翼末端。
+            Matrix4f mat = new Matrix4f(poseStack.last().pose())
+                    .rotate(Axis.YP.rotationDegrees(-state.yaw))
+                    .rotate(Axis.XP.rotationDegrees(state.pitch))
+                    .rotate(Axis.ZP.rotationDegrees(state.roll));
+            Vector3f tipCam = new Vector3f();
+            float lengthScale = IrisAddonConfig.flymeTrailLength();
+
+            for (int i = 0; i < trails.size(); i++) {
+                Object emitter = trails.get(i);
+                if (emitter == null) {
+                    continue;
+                }
+                if (mTrailX == null) {
+                    Class<?> cls = emitter.getClass();
+                    mTrailX = cls.getMethod("x");
+                    mTrailY = cls.getMethod("y");
+                    mTrailZ = cls.getMethod("z");
+                    mTrailMinSpeed = cls.getMethod("minSpeed");
+                    mTrailLifetime = cls.getMethod("lifetime");
+                    mTrailSpread = cls.getMethod("spread");
+                }
+                float minSpeed = ((Number) mTrailMinSpeed.invoke(emitter)).floatValue();
+                if (!allowEmit || speed < minSpeed) {
+                    IrisWingtipTrailCollector.breakTrail(entityId, i);
+                    continue;
+                }
+                float lx = ((Number) mTrailX.invoke(emitter)).floatValue();
+                float ly = ((Number) mTrailY.invoke(emitter)).floatValue();
+                float lz = ((Number) mTrailZ.invoke(emitter)).floatValue();
+                int lifetimeTicks = ((Number) mTrailLifetime.invoke(emitter)).intValue();
+                float spread = ((Number) mTrailSpread.invoke(emitter)).floatValue();
+
+                mat.transformPosition(lx, ly, lz, tipCam);
+                if (!finite(tipCam)) {
+                    continue;
+                }
+                // 超过 minSpeed 后渐进起雾，叠加机动 G 值加成（拉杆/急转时明显变浓加粗）
+                float speedRamp = clamp((float) ((speed - minSpeed) / Math.max(8.0D, minSpeed * 0.65D)), 0.15F, 1.0F);
+                float intensity = (0.55F + 0.45F * speedRamp) * (1.0F + 0.75F * gBoost);
+                float baseRadius = clamp(0.085F + spread * 0.35F, 0.065F, 0.22F) * (1.0F + 0.35F * gBoost);
+                float lifetimeSec = Math.max(0.45F, (lifetimeTicks / 20.0F) * 1.45F * lengthScale);
+
+                IrisWingtipTrailCollector.recordPoint(entityId, i,
+                        eye.x + tipCam.x, eye.y + tipCam.y, eye.z + tipCam.z,
+                        intensity, baseRadius, lifetimeSec, nowSec);
+            }
+        } catch (Throwable throwable) {
+            if (!loggedTrailError) {
+                loggedTrailError = true;
+                LOGGER.warn("[mcoo_light_iris_addon] 采集飞机翼尖涡流轨迹失败（后续不再刷屏）", throwable);
             }
         }
     }

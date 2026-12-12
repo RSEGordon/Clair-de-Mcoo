@@ -450,6 +450,17 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(sliderRow(context, "星芒长度：", 0.40f, 2.00f,
                 IrisAddonConfig::starburstLength, IrisAddonConfig::setStarburstLength,
                 IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "最低星芒亮度：", 0.0f, 15.0f,
+                IrisAddonConfig::starburstMinBrightness,
+                v -> IrisAddonConfig.setStarburstMinBrightness(Math.round(v)),
+                v -> Integer.toString(Math.round(v))));
+        body.addChild(sliderRow(context, "最大方块半径：", 0.15f, 1.20f,
+                IrisAddonConfig::starburstMaxWorldRadius, IrisAddonConfig::setStarburstMaxWorldRadius,
+                v -> String.format(java.util.Locale.ROOT, "%.2f 格", v)));
+        body.addChild(sliderRow(context, "最大屏幕尺寸：", 8.0f, 80.0f,
+                IrisAddonConfig::starburstMaxScreenPx,
+                v -> IrisAddonConfig.setStarburstMaxScreenPx(Math.round(v)),
+                v -> Math.round(v) + " px"));
         return pageWithFooter(context, body);
     }
 

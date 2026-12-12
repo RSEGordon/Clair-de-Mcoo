@@ -290,10 +290,12 @@ public final class IrisBloomCollector {
         }
         Brightness brightness = Brightness.unpack(packed);
         int effective = Math.max(brightness.block(), brightness.sky());
-        if (effective < 8) {
+        float minB = IrisAddonConfig.starburstMinBrightness();
+        if (effective < minB) {
             return 0.0F;
         }
-        float norm = clamp((effective - 7.0F) / 8.0F, 0.0F, 1.0F);
+        float denom = Math.max(1.0F, 15.0F - minB + 1.0F);
+        float norm = clamp((effective - minB + 1.0F) / denom, 0.0F, 1.0F);
         return 0.40F + 0.60F * norm;
     }
 

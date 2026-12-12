@@ -590,9 +590,9 @@ public final class IrisPointLightRenderer {
             }
             float worldHalf = Math.max(light.halfWidth(), light.halfHeight());
             float screenDiameter = 2.0F * worldHalf * pixelsPerUnit;
-            if (starOnly && !(screenDiameter <= STARBURST_MAX_SCREEN_DIAMETER_PX
-                    && worldHalf <= STARBURST_MAX_WORLD_RADIUS)) {
-                // A huge glowing wall / cube right in front of the camera must never sparkle.
+            if (starOnly && !(screenDiameter <= IrisAddonConfig.starburstMaxScreenPx()
+                    && worldHalf <= IrisAddonConfig.starburstMaxWorldRadius())) {
+                // Large glowing walls/blocks or close-up panels above threshold never sparkle.
                 continue;
             }
             float baseRadiusX = clamp(light.halfWidth() * pixelsPerUnit * HALO_RADIUS_SCALE,

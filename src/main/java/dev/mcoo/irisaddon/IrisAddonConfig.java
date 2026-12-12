@@ -1,0 +1,420 @@
+package dev.mcoo.irisaddon;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+
+import net.fabricmc.loader.api.FabricLoader;
+
+/**
+ * Iris 附加模组配置（{@code config/mcoo_light_iris_addon.properties}）。
+ *
+ * <p>本类是<b>纯客户端、零 Iris 依赖</b>的：只读写一个 properties 文件，Iris 缺席时也能安全加载。
+ * 光束（Round 1）、Block Display Bloom（Phase 3 迁移）、以及 Round 2 的飞机探照灯共用同一份配置。</p>
+ *
+ * <p><b>Round 3 的 HiOre 面板会实时调用 setter + {@link #save()}</b>，因此：</p>
+ * <ul>
+ *   <li>所有字段 {@code volatile}：渲染线程每帧读，配置线程/面板线程写；</li>
+ *   <li>每个参数都有 public setter，写值前按各自范围 clamp；</li>
+ *   <li>{@link #save()} 把所有当前值一次性写回文件（原子替换），并刷新 mtime，
+ *       避免热重载把自己刚写的内容又读一遍；</li>
+ *   <li>{@link #reloadIfChanged()} 保留 1 秒节流的文件 mtime 热重载（手动改 properties 无需重启）。</li>
+ * </ul>
+ */
+public final class IrisAddonConfig {
+    private static final String FILE_NAME = "mcoo_light_iris_addon.properties";
+    private static final long RELOAD_CHECK_INTERVAL_NANOS = 1_000_000_000L;
+
+    public static final int[] GRID_OPTIONS = {8, 12, 16};
+    public static final int DEFAULT_GRID_SIZE = 16;
+
+    private static final String KEY_BEAM_ENABLED = "beam.enabled";
+    private static final String KEY_BEAM_GRID_SIZE = "beam.gridSize";
+    private static final String KEY_BEAM_INTENSITY = "beam.intensity";
+    private static final String KEY_BEAM_EDGE_SHARPNESS = "beam.edgeSharpness";
+    private static final String KEY_BEAM_MAX_OPACITY = "beam.maxOpacity";
+    private static final String KEY_BLOOM_ENABLED = "bloom.enabled";
+    private static final String KEY_BLOOM_MIN_BRIGHTNESS = "bloom.minBrightness";
+    private static final String KEY_BLOOM_STRENGTH = "bloom.strength";
+    private static final String KEY_BLOOM_RADIUS = "bloom.radius";
+    private static final String KEY_BLOOM_GAMMA = "bloom.gamma";
+    private static final String KEY_BLOOM_RESOLUTION_SCALE = "bloom.resolutionScale";
+    private static final String KEY_FLYME_ENABLED = "flyme.enabled";
+    private static final String KEY_FLYME_BEAM_INTENSITY = "flyme.beamIntensity";
+    private static final String KEY_FLYME_FLARE_INTENSITY = "flyme.flareIntensity";
+    private static final String KEY_FLYME_FLARE_SCALE = "flyme.flareScale";
+
+    // ---- Round 1: volumetric searchlight beam ----
+    private static volatile boolean beamEnabled = true;
+    private static volatile int beamGridSize = DEFAULT_GRID_SIZE;
+    private static volatile float beamIntensity = 1.0f;
+    private static volatile float beamEdgeSharpness = 0.72f;
+    private static volatile float beamMaxOpacity = 0.68f;
+
+    // ---- Migrated Phase 3: Block Display HDR bloom ----
+    private static volatile boolean bloomEnabled = true;
+    private static volatile float bloomMinBrightness = 8.0f;
+    private static volatile float bloomStrength = 1.0f;
+    private static volatile float bloomRadius = 1.0f;
+    private static volatile float bloomGamma = 1.5f;
+    private static volatile float bloomResolutionScale = 0.5f;
+
+    // ---- Reserved for Round 2/3: flymetothemcoo plane searchlight ----
+    private static volatile boolean flymeEnabled = true;
+    private static volatile float flymeBeamIntensity = 1.0f;
+    private static volatile float flymeFlareIntensity = 1.0f;
+    private static volatile float flymeFlareScale = 1.0f;
+
+    private static long lastModified = Long.MIN_VALUE;
+    private static long lastCheckNanos;
+    private static boolean loaded;
+    private static boolean failureLogged;
+
+    private IrisAddonConfig() {
+    }
+
+    /** 启动时加载（缺文件自动生成默认配置）。 */
+    public static synchronized void load() {
+        Path path = configFile();
+        try {
+            if (!Files.isRegularFile(path)) {
+                writeDefaults();
+                writeFile(path);
+                lastModified = Files.getLastModifiedTime(path).toMillis();
+                loaded = true;
+                McooLightIrisAddon.LOGGER.info("附加模组配置已生成：{}（beam.enabled={}, gridSize={}, bloom.enabled={}）",
+                        path, beamEnabled, beamGridSize, bloomEnabled);
+                return;
+            }
+            read(path);
+            loaded = true;
+            McooLightIrisAddon.LOGGER.info("附加模组配置已读取：beam.enabled={}, beam.gridSize={}, beam.intensity={}, "
+                            + "beam.edgeSharpness={}, beam.maxOpacity={}, bloom.enabled={}, bloom.minBrightness={}, "
+                            + "bloom.strength={}, bloom.radius={}, bloom.gamma={}, bloom.resolutionScale={}",
+                    beamEnabled, beamGridSize, beamIntensity, beamEdgeSharpness, beamMaxOpacity,
+                    bloomEnabled, bloomMinBrightness, bloomStrength, bloomRadius, bloomGamma,
+                    bloomResolutionScale);
+        } catch (Throwable throwable) {
+            logFailure("读取", throwable);
+        }
+    }
+
+    /**
+     * 热重载：最多每秒检查一次文件 mtime，变化才重新读取。
+     * 文件被删掉时重新生成默认配置。由 Iris 阶段钩子（每帧）调用。
+     */
+    public static synchronized void reloadIfChanged() {
+        long now = System.nanoTime();
+        if (now - lastCheckNanos < RELOAD_CHECK_INTERVAL_NANOS) {
+            return;
+        }
+        lastCheckNanos = now;
+        Path path = configFile();
+        try {
+            if (!Files.isRegularFile(path)) {
+                writeDefaults();
+                writeFile(path);
+                lastModified = Files.getLastModifiedTime(path).toMillis();
+                loaded = true;
+                McooLightIrisAddon.LOGGER.info("附加模组配置被删除，已重新生成默认配置：{}", path);
+                return;
+            }
+            long modified = Files.getLastModifiedTime(path).toMillis();
+            if (loaded && modified == lastModified) {
+                return;
+            }
+            read(path);
+            lastModified = modified;
+            loaded = true;
+            McooLightIrisAddon.LOGGER.info("附加模组配置已热重载：beam.enabled={}, beam.gridSize={}, bloom.enabled={}",
+                    beamEnabled, beamGridSize, bloomEnabled);
+        } catch (Throwable throwable) {
+            logFailure("热重载", throwable);
+        }
+    }
+
+    /** 把所有当前值写回 {@code config/mcoo_light_iris_addon.properties}（Round 3 面板用）。 */
+    public static synchronized void save() {
+        Path path = configFile();
+        try {
+            writeFile(path);
+            lastModified = Files.getLastModifiedTime(path).toMillis();
+            loaded = true;
+            McooLightIrisAddon.LOGGER.info("附加模组配置已保存：{}（beam.enabled={}, gridSize={}, intensity={}, "
+                            + "edgeSharpness={}, maxOpacity={}, bloom.enabled={}, strength={}）",
+                    path, beamEnabled, beamGridSize, beamIntensity, beamEdgeSharpness, beamMaxOpacity,
+                    bloomEnabled, bloomStrength);
+        } catch (Throwable throwable) {
+            logFailure("保存", throwable);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Getters
+    // ------------------------------------------------------------------
+
+    public static boolean beamEnabled() {
+        return beamEnabled;
+    }
+
+    public static int beamGridSize() {
+        return beamGridSize;
+    }
+
+    public static float beamIntensity() {
+        return beamIntensity;
+    }
+
+    public static float beamEdgeSharpness() {
+        return beamEdgeSharpness;
+    }
+
+    public static float beamMaxOpacity() {
+        return beamMaxOpacity;
+    }
+
+    public static boolean bloomEnabled() {
+        return bloomEnabled;
+    }
+
+    public static float bloomMinBrightness() {
+        return bloomMinBrightness;
+    }
+
+    public static float bloomStrength() {
+        return bloomStrength;
+    }
+
+    public static float bloomRadius() {
+        return bloomRadius;
+    }
+
+    public static float bloomGamma() {
+        return bloomGamma;
+    }
+
+    public static float bloomResolutionScale() {
+        return bloomResolutionScale;
+    }
+
+    public static boolean flymeEnabled() {
+        return flymeEnabled;
+    }
+
+    public static float flymeBeamIntensity() {
+        return flymeBeamIntensity;
+    }
+
+    public static float flymeFlareIntensity() {
+        return flymeFlareIntensity;
+    }
+
+    public static float flymeFlareScale() {
+        return flymeFlareScale;
+    }
+
+    // ------------------------------------------------------------------
+    // Setters (clamped; call save() to persist)
+    // ------------------------------------------------------------------
+
+    public static void setBeamEnabled(boolean value) {
+        beamEnabled = value;
+    }
+
+    /** 只接受 {@link #GRID_OPTIONS} 里的值；非法值按默认 16 处理。 */
+    public static void setBeamGridSize(int value) {
+        beamGridSize = sanitizeGridSize(value);
+    }
+
+    public static void setBeamIntensity(float value) {
+        beamIntensity = clamp(value, 0.1f, 3.0f, 1.0f);
+    }
+
+    public static void setBeamEdgeSharpness(float value) {
+        beamEdgeSharpness = clamp(value, 0.30f, 0.92f, 0.72f);
+    }
+
+    public static void setBeamMaxOpacity(float value) {
+        beamMaxOpacity = clamp(value, 0.20f, 0.90f, 0.68f);
+    }
+
+    public static void setBloomEnabled(boolean value) {
+        bloomEnabled = value;
+    }
+
+    public static void setBloomMinBrightness(float value) {
+        bloomMinBrightness = clamp(value, 0.0f, 15.0f, 8.0f);
+    }
+
+    public static void setBloomStrength(float value) {
+        bloomStrength = clamp(value, 0.0f, 8.0f, 1.0f);
+    }
+
+    public static void setBloomRadius(float value) {
+        bloomRadius = clamp(value, 0.0f, 8.0f, 1.0f);
+    }
+
+    public static void setBloomGamma(float value) {
+        bloomGamma = clamp(value, 0.1f, 8.0f, 1.5f);
+    }
+
+    public static void setBloomResolutionScale(float value) {
+        bloomResolutionScale = clamp(value, 0.125f, 1.0f, 0.5f);
+    }
+
+    public static void setFlymeEnabled(boolean value) {
+        flymeEnabled = value;
+    }
+
+    public static void setFlymeBeamIntensity(float value) {
+        flymeBeamIntensity = clamp(value, 0.0f, 8.0f, 1.0f);
+    }
+
+    public static void setFlymeFlareIntensity(float value) {
+        flymeFlareIntensity = clamp(value, 0.0f, 8.0f, 1.0f);
+    }
+
+    public static void setFlymeFlareScale(float value) {
+        flymeFlareScale = clamp(value, 0.25f, 4.0f, 1.0f);
+    }
+
+    // ------------------------------------------------------------------
+    // Persistence
+    // ------------------------------------------------------------------
+
+    private static void read(Path path) throws IOException {
+        Map<String, String> values = new LinkedHashMap<>();
+        for (String line : Files.readAllLines(path, StandardCharsets.UTF_8)) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")) {
+                continue;
+            }
+            int split = trimmed.indexOf('=');
+            if (split <= 0) {
+                continue;
+            }
+            values.put(trimmed.substring(0, split).trim().toLowerCase(Locale.ROOT),
+                    trimmed.substring(split + 1).trim());
+        }
+        beamEnabled = parseBoolean(values.get(KEY_BEAM_ENABLED), true);
+        beamGridSize = sanitizeGridSize((int) parseFloat(values.get(KEY_BEAM_GRID_SIZE), DEFAULT_GRID_SIZE));
+        beamIntensity = clamp(parseFloat(values.get(KEY_BEAM_INTENSITY), 1.0f), 0.1f, 3.0f, 1.0f);
+        beamEdgeSharpness = clamp(parseFloat(values.get(KEY_BEAM_EDGE_SHARPNESS), 0.72f), 0.30f, 0.92f, 0.72f);
+        beamMaxOpacity = clamp(parseFloat(values.get(KEY_BEAM_MAX_OPACITY), 0.68f), 0.20f, 0.90f, 0.68f);
+
+        bloomEnabled = parseBoolean(values.get(KEY_BLOOM_ENABLED), true);
+        bloomMinBrightness = clamp(parseFloat(values.get(KEY_BLOOM_MIN_BRIGHTNESS), 8.0f), 0.0f, 15.0f, 8.0f);
+        bloomStrength = clamp(parseFloat(values.get(KEY_BLOOM_STRENGTH), 1.0f), 0.0f, 8.0f, 1.0f);
+        bloomRadius = clamp(parseFloat(values.get(KEY_BLOOM_RADIUS), 1.0f), 0.0f, 8.0f, 1.0f);
+        bloomGamma = clamp(parseFloat(values.get(KEY_BLOOM_GAMMA), 1.5f), 0.1f, 8.0f, 1.5f);
+        bloomResolutionScale = clamp(parseFloat(values.get(KEY_BLOOM_RESOLUTION_SCALE), 0.5f), 0.125f, 1.0f, 0.5f);
+
+        flymeEnabled = parseBoolean(values.get(KEY_FLYME_ENABLED), true);
+        flymeBeamIntensity = clamp(parseFloat(values.get(KEY_FLYME_BEAM_INTENSITY), 1.0f), 0.0f, 8.0f, 1.0f);
+        flymeFlareIntensity = clamp(parseFloat(values.get(KEY_FLYME_FLARE_INTENSITY), 1.0f), 0.0f, 8.0f, 1.0f);
+        flymeFlareScale = clamp(parseFloat(values.get(KEY_FLYME_FLARE_SCALE), 1.0f), 0.25f, 4.0f, 1.0f);
+    }
+
+    private static void writeDefaults() {
+        beamEnabled = true;
+        beamGridSize = DEFAULT_GRID_SIZE;
+        beamIntensity = 1.0f;
+        beamEdgeSharpness = 0.72f;
+        beamMaxOpacity = 0.68f;
+        bloomEnabled = true;
+        bloomMinBrightness = 8.0f;
+        bloomStrength = 1.0f;
+        bloomRadius = 1.0f;
+        bloomGamma = 1.5f;
+        bloomResolutionScale = 0.5f;
+        flymeEnabled = true;
+        flymeBeamIntensity = 1.0f;
+        flymeFlareIntensity = 1.0f;
+        flymeFlareScale = 1.0f;
+    }
+
+    private static void writeFile(Path path) throws IOException {
+        Files.createDirectories(path.getParent());
+        StringBuilder out = new StringBuilder();
+        out.append("# Mcoo Light Iris Addon configuration (client-only; edits hot-reload within 1s)\n")
+                .append("# beam.enabled: master switch for the Iris volumetric searchlight beam path\n")
+                .append("# beam.gridSize: 2D disk ray grid per cone (8 / 12 / 16; 16 = smoothest)\n")
+                .append("# beam.intensity: beam radiance multiplier (0.1 .. 3.0)\n")
+                .append("# beam.edgeSharpness: rim start of the spotlight falloff (0.30 .. 0.92)\n")
+                .append("# beam.maxOpacity: Beer-Lambert transmission cap (0.20 .. 0.90)\n")
+                .append("# bloom.*: Block Display HDR bloom parameters\n")
+                .append("# flyme.*: reserved for Round 2/3 flymetothemcoo plane searchlights\n");
+        out.append(KEY_BEAM_ENABLED).append('=').append(beamEnabled).append('\n');
+        out.append(KEY_BEAM_GRID_SIZE).append('=').append(beamGridSize).append('\n');
+        out.append(KEY_BEAM_INTENSITY).append('=').append(beamIntensity).append('\n');
+        out.append(KEY_BEAM_EDGE_SHARPNESS).append('=').append(beamEdgeSharpness).append('\n');
+        out.append(KEY_BEAM_MAX_OPACITY).append('=').append(beamMaxOpacity).append('\n');
+        out.append(KEY_BLOOM_ENABLED).append('=').append(bloomEnabled).append('\n');
+        out.append(KEY_BLOOM_MIN_BRIGHTNESS).append('=').append(bloomMinBrightness).append('\n');
+        out.append(KEY_BLOOM_STRENGTH).append('=').append(bloomStrength).append('\n');
+        out.append(KEY_BLOOM_RADIUS).append('=').append(bloomRadius).append('\n');
+        out.append(KEY_BLOOM_GAMMA).append('=').append(bloomGamma).append('\n');
+        out.append(KEY_BLOOM_RESOLUTION_SCALE).append('=').append(bloomResolutionScale).append('\n');
+        out.append(KEY_FLYME_ENABLED).append('=').append(flymeEnabled).append('\n');
+        out.append(KEY_FLYME_BEAM_INTENSITY).append('=').append(flymeBeamIntensity).append('\n');
+        out.append(KEY_FLYME_FLARE_INTENSITY).append('=').append(flymeFlareIntensity).append('\n');
+        out.append(KEY_FLYME_FLARE_SCALE).append('=').append(flymeFlareScale).append('\n');
+        Files.writeString(path, out.toString(), StandardCharsets.UTF_8);
+    }
+
+    private static int sanitizeGridSize(int value) {
+        for (int option : GRID_OPTIONS) {
+            if (option == value) {
+                return value;
+            }
+        }
+        return DEFAULT_GRID_SIZE;
+    }
+
+    private static boolean parseBoolean(String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        if ("true".equalsIgnoreCase(raw) || "1".equals(raw) || "yes".equalsIgnoreCase(raw)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(raw) || "0".equals(raw) || "no".equalsIgnoreCase(raw)) {
+            return false;
+        }
+        return fallback;
+    }
+
+    private static float parseFloat(String raw, float fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Float.parseFloat(raw);
+        } catch (NumberFormatException exception) {
+            return fallback;
+        }
+    }
+
+    private static float clamp(float value, float min, float max, float fallback) {
+        if (!Float.isFinite(value)) {
+            return fallback;
+        }
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static Path configFile() {
+        return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+    }
+
+    private static void logFailure(String action, Throwable throwable) {
+        if (failureLogged) {
+            return;
+        }
+        failureLogged = true;
+        McooLightIrisAddon.LOGGER.warn("附加模组配置{}失败，继续使用当前值（后续相同错误不再记录）", action, throwable);
+    }
+}

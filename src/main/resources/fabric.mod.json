@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "mcoo_light_iris_addon",
+  "version": "${version}",
+  "name": "Mcoo Light Iris Addon",
+  "description": "Client-only Iris rendering add-on for mcoo-lights-client: 2D disk volumetric searchlight occlusion, crisp spotlight cones, and Block Display HDR bloom. Only active while an Iris shaderpack is in use; without shaders the official mod behaves exactly as before.",
+  "authors": [
+    "RSDPolarbear"
+  ],
+  "license": "GPL-3.0-only",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.mcoo.irisaddon.McooLightIrisAddon"
+    ]
+  },
+  "mixins": [
+    "mcoo_light_iris_addon.iris.mixins.json",
+    "mcoo_light_iris_addon.mcoo_lights.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.2",
+    "minecraft": "~26.2",
+    "java": ">=25"
+  },
+  "suggests": {
+    "iris": "*",
+    "mcoo_lights": "*",
+    "flymetothemcoo": "*",
+    "hiore": ">=26.52.57"
+  }
+}

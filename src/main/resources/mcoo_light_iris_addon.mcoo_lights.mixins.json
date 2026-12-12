@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.mcoo.irisaddon.mixin.mcoo_lights",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "dev.mcoo.irisaddon.mixin.mcoo_lights.McooLightsIrisMixinPlugin",
+  "client": [
+    "SearchlightConeIrisMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

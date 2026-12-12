@@ -1,0 +1,214 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.19.4'
+}
+
+// Version comes from the repository-root VERSION file (single source of truth).
+version = "${file('VERSION').text.trim()}+mc${project.minecraft_version}"
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+// ---------------------------------------------------------------------------
+// Optional local jars (compile-only auto-probe, overridable with -P<name>_jar=)
+//
+//   -Piris_jar=...             Iris (Iris shader pipeline / stage hooks)
+//   -Pmcoo_lights_jar=...      official, unmodified mcoo-lights-client jar
+//   -Pflymetothemcoo_jar=...   flymetothemcoo (Round 2 plane searchlights)
+//   -Phiore_jar=...            HiOre (Round 3 settings panel)
+//
+// None of these are hard dependencies: fabric.mod.json only lists them under
+// "suggests". Runtime behaviour without them is guarded by the two conditional
+// Mixin plugins (IrisOnlyMixinPlugin / McooLightsIrisMixinPlugin).
+// ---------------------------------------------------------------------------
+def localModsDirs = [
+        file('E:/RSEGordon/MC/.minecraft/versions/26.2-Fabric 0.19.3/mods'),
+        file("${System.getProperty('user.home')}/AppData/Roaming/.minecraft/mods"),
+]
+
+def findInMods = { String glob ->
+    for (dir in localModsDirs) {
+        if (!dir.isDirectory()) {
+            continue
+        }
+        def hits = fileTree(dir) { include glob }.files.findAll { it.isFile() }
+        if (!hits.isEmpty()) {
+            return hits.sort { it.name }.last()
+        }
+    }
+    return null
+}
+
+def resolveOptionalJar = { String prop, List<String> candidates, String glob ->
+    def override = findProperty(prop)
+    if (override != null && !override.toString().isBlank()) {
+        def f = file(override)
+        if (!f.isFile()) {
+            throw new GradleException("[mcoo-light-iris-addon] -P${prop}=${override} does not exist")
+        }
+        return f
+    }
+    for (String path : candidates) {
+        def f = file(path)
+        if (f.isFile()) {
+            return f
+        }
+    }
+    return findInMods(glob)
+}
+
+def modsRoot = 'E:/RSEGordon/MC/.minecraft/versions/26.2-Fabric 0.19.3/mods'
+
+// Official, UNMODIFIED mcoo-lights-client 26.12.22 (the addon must work against it verbatim).
+def mcooLightsJar = resolveOptionalJar('mcoo_lights_jar', [
+        "${modsRoot}/mcoo-lights-client-26.12.22+mc26.2.jar",
+], 'mcoo-lights-client-26.12.22+mc26.2.jar')
+
+def irisJar = resolveOptionalJar('iris_jar', [
+        "${modsRoot}/[基础] iris-fabric-1.11.2+mc26.2.jar",
+        "${modsRoot}/iris-fabric-1.11.2+mc26.2.jar",
+], 'iris-fabric-*.jar')
+
+def flymeJar = resolveOptionalJar('flymetothemcoo_jar', [
+        "${modsRoot}/flymetothemcoo-26.35.67+26.2.jar",
+], 'flymetothemcoo-*.jar')
+
+def hioreJar = resolveOptionalJar('hiore_jar', [
+        "${modsRoot}/hiore-26.53.62+26.2.jar",
+], 'hiore-*.jar')
+
+def sodiumJar = resolveOptionalJar('sodium_jar', [
+        "${modsRoot}/[钠] sodium-fabric-0.9.1+mc26.2.jar",
+        "${modsRoot}/sodium-fabric-0.9.1+mc26.2.jar",
+], '*sodium-fabric-*.jar')
+
+def fabricApiJar = resolveOptionalJar('fabric_api_jar', [
+        "${modsRoot}/[基础] fabric-api-0.160.0+26.2 - 副本.jar",
+        "${modsRoot}/fabric-api-0.160.0+26.2.jar",
+], '*fabric-api-*.jar')
+
+// Dev-run staging can be disabled with -Pdev_mods=false.
+def devMods = !'false'.equalsIgnoreCase(findProperty('dev_mods')?.toString())
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+
+    if (irisJar != null) {
+        compileOnly files(irisJar)
+        logger.lifecycle("[mcoo-light-iris-addon] Iris compileOnly: ${irisJar}")
+    } else {
+        logger.warn("[mcoo-light-iris-addon] Iris jar not found (-Piris_jar=<path> to override)")
+    }
+    if (mcooLightsJar != null) {
+        compileOnly files(mcooLightsJar)
+        logger.lifecycle("[mcoo-light-iris-addon] mcoo-lights-client compileOnly: ${mcooLightsJar}")
+    } else {
+        logger.warn("[mcoo-light-iris-addon] mcoo-lights-client jar not found (-Pmcoo_lights_jar=<path>)")
+    }
+    if (flymeJar != null) {
+        compileOnly files(flymeJar)
+        logger.lifecycle("[mcoo-light-iris-addon] flymetothemcoo compileOnly: ${flymeJar}")
+    } else {
+        logger.warn("[mcoo-light-iris-addon] flymetothemcoo jar not found (-Pflymetothemcoo_jar=<path>)")
+    }
+    if (hioreJar != null) {
+        compileOnly files(hioreJar)
+        logger.lifecycle("[mcoo-light-iris-addon] HiOre compileOnly: ${hioreJar}")
+    } else {
+        logger.warn("[mcoo-light-iris-addon] HiOre jar not found (-Phiore_jar=<path>)")
+    }
+}
+
+loom {
+    runs {
+        client {
+            // Isolated run directory: never touches the user's daily .minecraft.
+            runDir = 'run'
+            configName = 'Mcoo Light Iris Addon Dev Client'
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dev-run mod staging: copy the real jars into run/mods with ASCII names.
+//
+// The project itself is loaded from the Gradle/Loom classpath, so it is never
+// copied into run/mods (that would be a duplicate mod id). Everything else is
+// the exact byte-for-byte jar the player would drop into mods/.
+// ---------------------------------------------------------------------------
+def devStageFiles = [:]
+if (devMods) {
+    if (mcooLightsJar != null) {
+        devStageFiles['mcoo-lights-client-26.12.22+mc26.2.jar'] = mcooLightsJar
+    }
+    if (irisJar != null) {
+        devStageFiles['iris-fabric-1.11.2+mc26.2.jar'] = irisJar
+    }
+    if (sodiumJar != null) {
+        devStageFiles['sodium-fabric-0.9.1+mc26.2.jar'] = sodiumJar
+    }
+    if (fabricApiJar != null) {
+        devStageFiles['fabric-api-0.160.0+26.2.jar'] = fabricApiJar
+    }
+    if (hioreJar != null) {
+        devStageFiles['hiore-26.53.62+26.2.jar'] = hioreJar
+    }
+}
+
+tasks.register('stageDevMods') {
+    group = 'fabric'
+    description = 'Copy the official client jar + Iris + Sodium + Fabric API + HiOre into run/mods (-Pdev_mods=false to skip)'
+    doLast {
+        File modsDir = layout.projectDirectory.dir('run/mods').asFile
+        modsDir.mkdirs()
+        devStageFiles.each { String name, File jar ->
+            copy {
+                from jar
+                into modsDir
+                rename { name }
+            }
+            logger.lifecycle("[mcoo-light-iris-addon] run/mods <- ${name} (${jar})")
+        }
+    }
+}
+
+tasks.matching { it.name == 'runClient' }.configureEach { task ->
+    task.dependsOn 'stageDevMods'
+    if (task instanceof JavaExec) {
+        if (project.hasProperty('mcoo_quickplay')) {
+            task.args '--quickPlaySingleplayer', project.property('mcoo_quickplay').toString()
+        }
+        if ('true' == project.findProperty('mcoo_probe')?.toString()) {
+            task.systemProperty 'mcoo.iris.probe', 'true'
+        }
+    }
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand 'version': project.version
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    // Compile to 21: Mixin 0.8.7 only supports class file version 65 (JAVA_21).
+    // The toolchain stays JDK 25; runtime is unaffected.
+    options.release = 21
+}
+
+jar {
+    from('LICENSE') {
+        rename { "${it}_${project.base.archivesName.get()}" }
+    }
+}

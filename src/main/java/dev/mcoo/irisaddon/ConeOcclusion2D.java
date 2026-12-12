@@ -1,0 +1,658 @@
+package dev.mcoo.irisaddon;
+
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.DyeColor;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import org.joml.Vector3f;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * 光锥内部的 <b>2D 圆盘均匀射线遮挡</b>（Round 1 的核心重制）。
+ *
+ * <h2>为什么不再是 1D 外圈射线</h2>
+ * <p>旧实现（官方 {@code BeamOcclusion}）只在锥面圆周上打 N 条射线，片元着色器再用
+ * “中点所在扇区”的 {@code midCut} 做<b>单扇区硬平面截断</b>。这带来两个实服可见的缺陷：</p>
+ * <ul>
+ *   <li>屋檐/方块只挡住外圈某几条射线时，整个扇区被一个平面切断 → 天空出现笔直的“刀切线”；</li>
+ *   <li>两束光交叉处，两个扇区的 cut 平面互相切割 → 出现暗楔块 / 地面黑月牙。</li>
+ * </ul>
+ * <p>本类改为在<b>垂直于光轴的归一化圆盘</b> {@code (ux, uy) ∈ [-1, 1]²} 上按 {@code G × G}
+ * 均匀采样，每条射线都从灯口出发、方向 {@code normalize(axis + tanHalf·(ux·side + uy·side2))}。
+ * 这样光锥内部每一小块立体角都有真实遮挡数据，着色器用硬件 {@code GL_LINEAR} 双线性插值读取，
+ * 阴影边缘自然连续，不再有扇区硬平面。</p>
+ *
+ * <h2>圆外格点 radial clamp/pad</h2>
+ * <p>只有 {@code ux² + uy² <= 1.08} 的“圆内”格点才真正发射射线（光锥是圆的）。圆外格点用
+ * 沿同一半径方向最近的圆内有效格点数据填充，避免 {@code GL_LINEAR} 在最外缘采到 0 值而在
+ * 光锥边缘描出一圈黑边。</p>
+ *
+ * <h2>更新策略</h2>
+ * <p>每 tick 最多重算 {@value #MAX_BEAMS_PER_TICK} 盏（且带 {@value #TICK_BUDGET_NANOS} ns 的软时间预算），
+ * 用轮询队列遍历玩家 {@value #LAMP_RADIUS} 格内被看到的灯。30 盏灯同框时，每盏大约 0.2–0.4s
+ * 刷新一次，不会有任何一帧把全部射线算完。</p>
+ *
+ * <h2>数据布局</h2>
+ * <p>{@link Grid} 里是三组 RGBA32F 行数据（各 {@code G × G × 4} 个 float），渲染器把它们
+ * 分别上传到<b>三张独立纹理</b>（绝不拼在同一张纹理的不同行，否则 {@code GL_LINEAR} 会跨行串色）：</p>
+ * <ul>
+ *   <li>{@code cutCross}：{@code (cut, cross0, cross1, 1.0)}</li>
+ *   <li>{@code col1}：{@code (color1.rgb, 1.0)} 穿过第 1 层玻璃后的颜色</li>
+ *   <li>{@code col2}：{@code (color2.rgb, 1.0)} 穿过第 2 层玻璃后的颜色</li>
+ * </ul>
+ * <p>所有长度都是“从锥顶（apex）沿光轴量的轴向距离”，与着色器里的 {@code axial} 完全同口径。</p>
+ */
+public final class ConeOcclusion2D {
+    private static final Logger LOGGER = LoggerFactory.getLogger(McooLightIrisAddon.MOD_ID);
+
+    /** 只有这么多格点（含容差）真正发射射线。 */
+    private static final float DISK_LIMIT = 1.08f;
+    /** 圆外格点回填时用的“略小于 1.08”的半径。 */
+    private static final float PAD_RADIUS = 1.0790f;
+    /** 一条射线最多穿过多少层玻璃（超过就继续穿透但不再记录）。 */
+    private static final int MAX_GLASS_LAYERS = 2;
+    /** 单条射线的物理层数安全上限（防病态场景死循环）。 */
+    private static final int MAX_RAY_STEPS = 16;
+    /** 从玻璃方块里往外挪的余量（格）。 */
+    private static final double GLASS_PROGRESS = 1.0E-4;
+    /** 只算玩家周围这么多格内的灯（覆盖 200 格最大射程 + 余量）。 */
+    public static final double LAMP_RADIUS = 208.0;
+    /** 每 tick 最多重算多少盏灯。 */
+    private static final int MAX_BEAMS_PER_TICK = 4;
+    /** 每 tick 射线计算的软时间预算（纳秒）；超过后本 tick 不再开新灯。 */
+    private static final long TICK_BUDGET_NANOS = 3_000_000L;
+    /** 同一盏灯的刷新间隔（tick）。 */
+    private static final int REFRESH_INTERVAL_TICKS = 4;
+    /** 这么久没被渲染到的灯从缓存里删掉（tick）。 */
+    private static final int STALE_TICKS = 40;
+    /** 配置比较容差。 */
+    private static final float CONFIG_EPSILON = 1.0E-3f;
+    private static final double ORIGIN_EPSILON_SQ = 4.0E-4;
+    private static final float AXIS_EPSILON = 0.9999f;
+    /** 无交界面哨兵值，与着色器里的 INF 一致。 */
+    public static final float NO_CROSSING = 1.0e6f;
+    private static final double MIN_AXIS_COS = 1.0E-4;
+
+    private static final Map<Long, Entry> CACHE = new ConcurrentHashMap<>();
+    private static final ArrayDeque<Long> QUEUE = new ArrayDeque<>();
+    private static final Set<Long> QUEUED = new HashSet<>();
+    private static final float[] HIT = new float[9];
+
+    private static int tickCounter;
+    private static ClientLevel lastLevel;
+    private static boolean announced;
+    private static boolean failureLogged;
+    private static int lastGridSize = -1;
+
+    private ConeOcclusion2D() {
+    }
+
+    // ------------------------------------------------------------------
+    // Public API
+    // ------------------------------------------------------------------
+
+    /**
+     * 渲染线程每帧对每盏灯调用：登记“这盏灯本帧可见”，必要时排队重算，并返回可用的遮挡图。
+     *
+     * @return 与当前参数匹配的 {@link Grid}；首次出现 / 参数刚变化时返回 {@code null}
+     *         （此时光束按“只有精确 depthtex1 遮挡”绘制，下一 tick 就会补上）
+     */
+    public static Grid observe(BlockPos pos, double originX, double originY, double originZ,
+                               Vector3f axis, float range, float angleDeg, float startOffset) {
+        if (!IrisCompat.shadersActive() || pos == null || axis == null) {
+            return null;
+        }
+        try {
+            int gridSize = IrisAddonConfig.beamGridSize();
+            if (gridSize != lastGridSize) {
+                lastGridSize = gridSize;
+            }
+            long key = pos.asLong();
+            Entry entry = CACHE.get(key);
+            if (entry == null || !entry.matches(originX, originY, originZ, axis, range, angleDeg,
+                    startOffset, gridSize)) {
+                entry = new Entry(originX, originY, originZ, new Vector3f(axis), range, angleDeg,
+                        startOffset, gridSize, tickCounter);
+                CACHE.put(key, entry);
+            }
+            entry.lastSeenTick = tickCounter;
+            if (entry.grid == null || tickCounter >= entry.nextRefreshTick) {
+                entry.nextRefreshTick = tickCounter + REFRESH_INTERVAL_TICKS;
+                enqueue(key);
+            }
+            return entry.grid;
+        } catch (Throwable throwable) {
+            logFailure("observe", throwable);
+            return null;
+        }
+    }
+
+    /** 客户端每 tick 调用（由 {@code MinecraftTickIrisMixin} 注入）。 */
+    public static void tick(Minecraft minecraft) {
+        if (!IrisCompat.shadersActive()) {
+            if (!CACHE.isEmpty()) {
+                clear();
+            }
+            return;
+        }
+        try {
+            tickInternal(minecraft);
+        } catch (Throwable throwable) {
+            logFailure("tick", throwable);
+        }
+    }
+
+    public static void clear() {
+        CACHE.clear();
+        QUEUE.clear();
+        QUEUED.clear();
+        tickCounter = 0;
+        lastLevel = null;
+        announced = false;
+        lastGridSize = -1;
+    }
+
+    /** 当前缓存条目数（诊断用）。 */
+    public static int cachedBeams() {
+        return CACHE.size();
+    }
+
+    // ------------------------------------------------------------------
+    // Tick scheduler
+    // ------------------------------------------------------------------
+
+    private static void tickInternal(Minecraft minecraft) {
+        if (minecraft == null) {
+            return;
+        }
+        ClientLevel level = minecraft.level;
+        LocalPlayer player = minecraft.player;
+        if (level == null || player == null) {
+            clear();
+            return;
+        }
+        if (level != lastLevel) {
+            // Dimension / server change: every cached hit is meaningless.
+            CACHE.clear();
+            QUEUE.clear();
+            QUEUED.clear();
+            lastLevel = level;
+            tickCounter = 0;
+        }
+        tickCounter++;
+        pruneStale();
+        if (QUEUE.isEmpty()) {
+            return;
+        }
+        long started = System.nanoTime();
+        int done = 0;
+        double maxDistanceSq = LAMP_RADIUS * LAMP_RADIUS;
+        while (done < MAX_BEAMS_PER_TICK && !QUEUE.isEmpty()) {
+            Long key = QUEUE.poll();
+            QUEUED.remove(key);
+            if (key == null) {
+                continue;
+            }
+            Entry entry = CACHE.get(key);
+            if (entry == null) {
+                continue;
+            }
+            if (entry.lastSeenTick < tickCounter - STALE_TICKS) {
+                CACHE.remove(key);
+                continue;
+            }
+            if (entry.origin.distanceToSqr(player.getX(), player.getY(), player.getZ()) > maxDistanceSq) {
+                continue;
+            }
+            Grid grid = cast(level, entry);
+            if (grid != null) {
+                entry.grid = grid;
+            }
+            done++;
+            if (done >= 1 && System.nanoTime() - started > TICK_BUDGET_NANOS) {
+                break;
+            }
+        }
+        if (!announced && done > 0) {
+            announced = true;
+            LOGGER.info("光锥 2D 圆盘遮挡已启用：{}×{} 格均匀射线 / 每灯每 {} tick 刷新 / 每 tick 最多 {} 盏"
+                            + "（圆外格点 radial clamp，GL_LINEAR 无黑边）",
+                    IrisAddonConfig.beamGridSize(), IrisAddonConfig.beamGridSize(),
+                    REFRESH_INTERVAL_TICKS, MAX_BEAMS_PER_TICK);
+        }
+    }
+
+    private static void enqueue(long key) {
+        if (QUEUED.add(key)) {
+            QUEUE.add(key);
+        }
+    }
+
+    private static void pruneStale() {
+        if (CACHE.isEmpty()) {
+            return;
+        }
+        CACHE.entrySet().removeIf(entry -> entry.getValue().lastSeenTick < tickCounter - STALE_TICKS);
+    }
+
+    // ------------------------------------------------------------------
+    // Ray grid build
+    // ------------------------------------------------------------------
+
+    private static Grid cast(ClientLevel level, Entry entry) {
+        int gridSize = entry.gridSize;
+        int cellCount = gridSize * gridSize;
+        Grid grid = new Grid(gridSize);
+        float tanHalf = (float) Math.tan(Math.toRadians(entry.angleDeg * 0.5));
+        Vector3f axis = new Vector3f(entry.axis).normalize();
+        // Same orthonormal basis as the renderer / official SearchlightCone#radials.
+        Vector3f[] basis = VolumetricBeam.basis(axis);
+        Vector3f side = basis[0];
+        Vector3f side2 = basis[1];
+        float coneLen = Math.max(0.01f, entry.range - entry.startOffset);
+        float axialOrigin = -entry.startOffset;
+        Vec3 origin = entry.origin;
+
+        boolean[] valid = new boolean[cellCount];
+        float[] cellUx = new float[cellCount];
+        float[] cellUy = new float[cellCount];
+
+        for (int iy = 0; iy < gridSize; iy++) {
+            for (int ix = 0; ix < gridSize; ix++) {
+                int cell = iy * gridSize + ix;
+                float ux = ((ix + 0.5f) / gridSize) * 2.0f - 1.0f;
+                float uy = ((iy + 0.5f) / gridSize) * 2.0f - 1.0f;
+                cellUx[cell] = ux;
+                cellUy[cell] = uy;
+                float r2 = ux * ux + uy * uy;
+                if (r2 > DISK_LIMIT) {
+                    continue;
+                }
+                valid[cell] = true;
+                castRay(level, origin, axis, side, side2, tanHalf, coneLen, axialOrigin, ux, uy);
+                grid.writeCell(cell, HIT[0], HIT[1], HIT[2],
+                        HIT[3], HIT[4], HIT[5], HIT[6], HIT[7], HIT[8]);
+            }
+        }
+
+        // Radial clamp/pad: outside-disk cells copy the nearest in-disk cell so that
+        // hardware GL_LINEAR never blends against a zero texel at the cone rim.
+        for (int cell = 0; cell < cellCount; cell++) {
+            if (valid[cell]) {
+                continue;
+            }
+            float ux = cellUx[cell];
+            float uy = cellUy[cell];
+            float length = (float) Math.sqrt(ux * ux + uy * uy);
+            int source = -1;
+            if (length > 1.0E-5f) {
+                float scale = PAD_RADIUS / length;
+                source = nearestValid(ux * scale, uy * scale, gridSize, valid);
+            }
+            if (source >= 0) {
+                grid.copyCell(source, cell);
+            } else {
+                grid.writeCell(cell, coneLen, NO_CROSSING, NO_CROSSING,
+                        1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+            }
+        }
+        return grid;
+    }
+
+    private static int nearestValid(float px, float py, int gridSize, boolean[] valid) {
+        int cx = Math.max(0, Math.min(gridSize - 1,
+                Math.round(((px + 1.0f) * 0.5f) * gridSize - 0.5f)));
+        int cy = Math.max(0, Math.min(gridSize - 1,
+                Math.round(((py + 1.0f) * 0.5f) * gridSize - 0.5f)));
+        if (valid[cy * gridSize + cx]) {
+            return cy * gridSize + cx;
+        }
+        for (int radius = 1; radius <= 4; radius++) {
+            int best = -1;
+            float bestDistance = Float.MAX_VALUE;
+            for (int dy = -radius; dy <= radius; dy++) {
+                for (int dx = -radius; dx <= radius; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) != radius) {
+                        continue;
+                    }
+                    int x = cx + dx;
+                    int y = cy + dy;
+                    if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) {
+                        continue;
+                    }
+                    if (!valid[y * gridSize + x]) {
+                        continue;
+                    }
+                    float distance = dx * dx + dy * dy;
+                    if (distance < bestDistance) {
+                        bestDistance = distance;
+                        best = y * gridSize + x;
+                    }
+                }
+            }
+            if (best >= 0) {
+                return best;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * 一条射线：沿锥面母线走，穿过可透光玻璃时记下交点/颜色并继续，直到第一个不透光方块。
+     * 结果写进 {@link #HIT}：{@code [cut, cross0, cross1, c1r, c1g, c1b, c2r, c2g, c2b]}。
+     */
+    private static void castRay(ClientLevel level, Vec3 origin, Vector3f axis, Vector3f side, Vector3f side2,
+                                float tanHalf, float coneLen, float axialOrigin, float ux, float uy) {
+        HIT[0] = coneLen;
+        HIT[1] = NO_CROSSING;
+        HIT[2] = NO_CROSSING;
+        HIT[3] = 1.0f;
+        HIT[4] = 1.0f;
+        HIT[5] = 1.0f;
+        HIT[6] = 1.0f;
+        HIT[7] = 1.0f;
+        HIT[8] = 1.0f;
+
+        Vector3f radial = new Vector3f(side).mul(ux).fma(uy, side2);
+        Vector3f direction = new Vector3f(axis).fma(tanHalf, radial).normalize();
+        double axisCos = direction.dot(axis);
+        if (axisCos < MIN_AXIS_COS) {
+            return;
+        }
+        double maxDistance = Math.max(0.0, coneLen - axialOrigin) / axisCos;
+        if (maxDistance <= 0.0) {
+            return;
+        }
+        float[] crossings = new float[MAX_GLASS_LAYERS];
+        int[] tints = new int[MAX_GLASS_LAYERS];
+        int count = 0;
+        double progress = 0.0;
+        for (int guard = 0; guard <= MAX_RAY_STEPS; guard++) {
+            double remaining = maxDistance - progress;
+            if (remaining <= GLASS_PROGRESS) {
+                break;
+            }
+            Vec3 from = origin.add(direction.x() * progress, direction.y() * progress,
+                    direction.z() * progress);
+            Vec3 to = origin.add(direction.x() * maxDistance, direction.y() * maxDistance,
+                    direction.z() * maxDistance);
+            BlockHitResult hit = level.clip(new ClipContext(from, to,
+                    ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, CollisionContext.empty()));
+            if (hit.getType() != HitResult.Type.BLOCK) {
+                break;
+            }
+            double distance = hit.getLocation().distanceTo(origin);
+            float axial = clamp((float) (axialOrigin + distance * axisCos), 0.0f, coneLen);
+            BlockPos pos = hit.getBlockPos();
+            BlockState state = level.getBlockState(pos);
+            if (!isTransmissiveGlass(state)) {
+                HIT[0] = axial;
+                writeGlassTints(crossings, tints, count);
+                return;
+            }
+            if (count < MAX_GLASS_LAYERS && (count == 0 || axial > crossings[count - 1] + 1.0E-3f)) {
+                crossings[count] = axial;
+                tints[count] = tintOf(state);
+                count++;
+            }
+            double exit = exitDistance(from, direction, pos);
+            progress += (exit > GLASS_PROGRESS ? exit : 0.5) + GLASS_PROGRESS;
+        }
+        writeGlassTints(crossings, tints, count);
+    }
+
+    private static void writeGlassTints(float[] crossings, int[] tints, int count) {
+        if (count <= 0) {
+            return;
+        }
+        HIT[1] = crossings[0];
+        int color1 = tints[0];
+        putColor(HIT, 3, color1);
+        if (count > 1) {
+            HIT[2] = crossings[1];
+            int color2 = multiplyTint(color1, tints[1]);
+            putColor(HIT, 6, color2);
+        }
+    }
+
+    private static void putColor(float[] target, int offset, int rgb) {
+        target[offset] = ((rgb >> 16) & 0xFF) / 255.0f;
+        target[offset + 1] = ((rgb >> 8) & 0xFF) / 255.0f;
+        target[offset + 2] = (rgb & 0xFF) / 255.0f;
+    }
+
+    /** 射线从 {@code from} 出发、离开方块 {@code pos} 的立方体所需的距离。 */
+    private static double exitDistance(Vec3 from, Vector3f direction, BlockPos pos) {
+        double x = axisExit(from.x, direction.x(), pos.getX());
+        double y = axisExit(from.y, direction.y(), pos.getY());
+        double z = axisExit(from.z, direction.z(), pos.getZ());
+        double exit = Math.min(x, Math.min(y, z));
+        return Double.isFinite(exit) && exit > 0.0 ? exit : 0.0;
+    }
+
+    private static double axisExit(double start, double direction, int blockMin) {
+        if (Math.abs(direction) < 1.0E-7) {
+            return Double.POSITIVE_INFINITY;
+        }
+        return direction > 0.0 ? (blockMin + 1.0 - start) / direction : (blockMin - start) / direction;
+    }
+
+    /**
+     * 可透光玻璃：玻璃 / 染色玻璃 / 玻璃板 / 染色玻璃板（命名空间 {@code minecraft}）。
+     * <p><b>遮光玻璃 {@code minecraft:tinted_glass} 不算</b>——它照常挡住光柱。</p>
+     */
+    private static boolean isTransmissiveGlass(BlockState state) {
+        String path = blockPath(state);
+        if (path == null || path.equals("tinted_glass")) {
+            return false;
+        }
+        return path.equals("glass")
+                || path.endsWith("_stained_glass")
+                || path.equals("glass_pane")
+                || path.endsWith("_stained_glass_pane");
+    }
+
+    /** 玻璃的染色（0xRRGGBB，已拉满亮度）；普通玻璃返回白色。 */
+    private static int tintOf(BlockState state) {
+        String path = blockPath(state);
+        if (path == null) {
+            return 0xFFFFFF;
+        }
+        int stained = path.indexOf("_stained_");
+        if (stained < 0) {
+            return 0xFFFFFF;
+        }
+        DyeColor dye = DyeColor.byName(path.substring(0, stained), DyeColor.WHITE);
+        return normalizeTint(dye.getTextureDiffuseColor());
+    }
+
+    private static String blockPath(BlockState state) {
+        Identifier id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
+        if (id == null || !Identifier.DEFAULT_NAMESPACE.equals(id.getNamespace())) {
+            return null;
+        }
+        return id.getPath();
+    }
+
+    /** 把染色拉满亮度（最大通道 = 255），避免深色玻璃把光柱压暗。 */
+    private static int normalizeTint(int rgb) {
+        int r = (rgb >> 16) & 0xFF;
+        int g = (rgb >> 8) & 0xFF;
+        int b = rgb & 0xFF;
+        int max = Math.max(r, Math.max(g, b));
+        if (max <= 0) {
+            return 0xFFFFFF;
+        }
+        return ((r * 255 / max) << 16) | ((g * 255 / max) << 8) | (b * 255 / max);
+    }
+
+    /** 两层玻璃的颜色相乘（RGB 各通道相乘后重新拉满亮度）。 */
+    private static int multiplyTint(int a, int b) {
+        int r = ((a >> 16) & 0xFF) * ((b >> 16) & 0xFF) / 255;
+        int g = ((a >> 8) & 0xFF) * ((b >> 8) & 0xFF) / 255;
+        int bl = (a & 0xFF) * (b & 0xFF) / 255;
+        int max = Math.max(r, Math.max(g, bl));
+        if (max <= 0) {
+            return 0xFFFFFF;
+        }
+        return ((r * 255 / max) << 16) | ((g * 255 / max) << 8) | (bl * 255 / max);
+    }
+
+    private static float clamp(float value, float min, float max) {
+        if (!Float.isFinite(value)) {
+            return min;
+        }
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static void logFailure(String where, Throwable throwable) {
+        if (failureLogged) {
+            return;
+        }
+        failureLogged = true;
+        LOGGER.warn("光锥 2D 遮挡 {} 失败（后续相同错误不再记录；遮挡只是观感增强）", where, throwable);
+    }
+
+    // ------------------------------------------------------------------
+    // Data types
+    // ------------------------------------------------------------------
+
+    /** 一盏灯的 2D 圆盘遮挡数据；发布后不再修改，渲染线程只读。 */
+    public static final class Grid {
+        private final int size;
+        private final float[] cutCross;
+        private final float[] col1;
+        private final float[] col2;
+
+        private Grid(int size) {
+            this.size = size;
+            int cells = size * size;
+            this.cutCross = new float[cells * 4];
+            this.col1 = new float[cells * 4];
+            this.col2 = new float[cells * 4];
+        }
+
+        public int size() {
+            return size;
+        }
+
+        /** {@code (cut, cross0, cross1, 1.0)}，每格 4 个 float。 */
+        public float[] cutCross() {
+            return cutCross;
+        }
+
+        /** {@code (color1.rgb, 1.0)}，每格 4 个 float。 */
+        public float[] color1() {
+            return col1;
+        }
+
+        /** {@code (color2.rgb, 1.0)}，每格 4 个 float。 */
+        public float[] color2() {
+            return col2;
+        }
+
+        private void writeCell(int cell, float cut, float cross0, float cross1,
+                               float c1r, float c1g, float c1b, float c2r, float c2g, float c2b) {
+            int offset = cell * 4;
+            cutCross[offset] = cut;
+            cutCross[offset + 1] = cross0;
+            cutCross[offset + 2] = cross1;
+            cutCross[offset + 3] = 1.0f;
+            col1[offset] = c1r;
+            col1[offset + 1] = c1g;
+            col1[offset + 2] = c1b;
+            col1[offset + 3] = 1.0f;
+            col2[offset] = c2r;
+            col2[offset + 1] = c2g;
+            col2[offset + 2] = c2b;
+            col2[offset + 3] = 1.0f;
+        }
+
+        private void copyCell(int source, int target) {
+            int from = source * 4;
+            int to = target * 4;
+            System.arraycopy(cutCross, from, cutCross, to, 4);
+            System.arraycopy(col1, from, col1, to, 4);
+            System.arraycopy(col2, from, col2, to, 4);
+        }
+    }
+
+    /** 一盏灯的缓存条目（参数快照 + 最近结果 + 调度状态）。 */
+    private static final class Entry {
+        private final double originX;
+        private final double originY;
+        private final double originZ;
+        private final Vec3 origin;
+        private final Vector3f axis;
+        private final float range;
+        private final float angleDeg;
+        private final float startOffset;
+        private final int gridSize;
+
+        private Grid grid;
+        private int lastSeenTick;
+        private int nextRefreshTick;
+
+        private Entry(double originX, double originY, double originZ, Vector3f axis,
+                      float range, float angleDeg, float startOffset, int gridSize, int nowTick) {
+            this.originX = originX;
+            this.originY = originY;
+            this.originZ = originZ;
+            this.origin = new Vec3(originX, originY, originZ);
+            this.axis = axis;
+            this.range = range;
+            this.angleDeg = angleDeg;
+            this.startOffset = startOffset;
+            this.gridSize = gridSize;
+            this.lastSeenTick = nowTick;
+            this.nextRefreshTick = nowTick;
+        }
+
+        private boolean matches(double x, double y, double z, Vector3f newAxis, float newRange,
+                                float newAngleDeg, float newStartOffset, int newGridSize) {
+            if (gridSize != newGridSize) {
+                return false;
+            }
+            if (Math.abs(range - newRange) > CONFIG_EPSILON
+                    || Math.abs(angleDeg - newAngleDeg) > CONFIG_EPSILON
+                    || Math.abs(startOffset - newStartOffset) > CONFIG_EPSILON) {
+                return false;
+            }
+            double dx = originX - x;
+            double dy = originY - y;
+            double dz = originZ - z;
+            if (dx * dx + dy * dy + dz * dz > ORIGIN_EPSILON_SQ) {
+                return false;
+            }
+            float ax = axis.x;
+            float ay = axis.y;
+            float az = axis.z;
+            float bx = newAxis.x;
+            float by = newAxis.y;
+            float bz = newAxis.z;
+            double lengthA = Math.sqrt(ax * ax + ay * ay + az * az);
+            double lengthB = Math.sqrt(bx * bx + by * by + bz * bz);
+            if (lengthA < 1.0E-6 || lengthB < 1.0E-6) {
+                return false;
+            }
+            double dot = (ax * bx + ay * by + az * bz) / (lengthA * lengthB);
+            return dot >= AXIS_EPSILON;
+        }
+    }
+}

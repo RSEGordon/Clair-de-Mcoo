@@ -1,0 +1,20 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.mcoo.irisaddon.mixin.iris",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "dev.mcoo.irisaddon.mixin.iris.IrisOnlyMixinPlugin",
+  "client": [
+    "IrisRenderingPipelineAccessor",
+    "IrisRenderingPipelineMixin",
+    "MinecraftIrisLifecycleMixin",
+    "MinecraftTickIrisMixin",
+    "DisplayEntityRenderStateMixin",
+    "DisplayRendererExtractMixin",
+    "BlockDisplaySubmitMixin",
+    "BlockModelRenderStateAccessor"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

@@ -54,10 +54,13 @@ public final class IrisLampFaceRenderer {
             uniform mat4 uViewProj;
 
             out vec3 vColor;
+            out float vLinearZ;
 
             void main() {
                 vColor = aColor;
-                gl_Position = uViewProj * vec4(aPos, 1.0);
+                vec4 clip = uViewProj * vec4(aPos, 1.0);
+                vLinearZ = clip.w;
+                gl_Position = clip;
             }
             """;
 
@@ -65,6 +68,7 @@ public final class IrisLampFaceRenderer {
             #version 330 core
 
             in vec3 vColor;
+            in float vLinearZ;
             out vec4 fragColor;
 
             uniform sampler2D uSceneDepth;
@@ -91,12 +95,8 @@ public final class IrisLampFaceRenderer {
                     float sceneNdcZ = (uReverseZ != 0)
                             ? (1.0 - sceneDepth) * 2.0 - 1.0
                             : sceneDepth * 2.0 - 1.0;
-                    float fragNdcZ = (uReverseZ != 0)
-                            ? (1.0 - gl_FragCoord.z) * 2.0 - 1.0
-                            : gl_FragCoord.z * 2.0 - 1.0;
                     float sceneLinearZ = linearViewZ(ndcXY, sceneNdcZ);
-                    float fragLinearZ = linearViewZ(ndcXY, fragNdcZ);
-                    if (sceneLinearZ > 0.0 && fragLinearZ > sceneLinearZ + uTolerance) {
+                    if (sceneLinearZ > 0.0 && vLinearZ > sceneLinearZ + uTolerance) {
                         discard;
                     }
                 }

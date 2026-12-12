@@ -53,12 +53,16 @@ public final class EmissionMaskRenderer {
             out vec2 vUV;
             out vec3 vTint;
             out float vIntensity;
+            out float vLinearZ;
 
             void main() {
                 vUV = aUV;
                 vTint = aTint;
                 vIntensity = aIntensity;
-                gl_Position = uViewProj * vec4(aPos, 1.0);
+                vec4 clip = uViewProj * vec4(aPos, 1.0);
+                // 对任何透视投影矩阵，clip.w 恒等于精确线性视图深度 (-viewPos.z)，不受 Reverse-Z/ClipControl 影响。
+                vLinearZ = clip.w;
+                gl_Position = clip;
             }
             """;
 
@@ -68,6 +72,7 @@ public final class EmissionMaskRenderer {
             in vec2 vUV;
             in vec3 vTint;
             in float vIntensity;
+            in float vLinearZ;
             out vec4 fragColor;
 
             uniform sampler2D uBlockAtlas;
@@ -152,12 +157,8 @@ public final class EmissionMaskRenderer {
                 vec2 screenUv = gl_FragCoord.xy / uMaskResolution;
                 vec2 ndcXY = screenUv * 2.0 - 1.0;
                 float sceneLinearZ = effectiveSceneLinearZ(screenUv, ndcXY);
-                if (sceneLinearZ > 0.0) {
-                    bool fragOk;
-                    vec3 fragPos = viewPosFromDepth(ndcXY, gl_FragCoord.z, fragOk);
-                    if (fragOk && (-fragPos.z) > sceneLinearZ + uDepthTolerance) {
-                        discard;
-                    }
+                if (sceneLinearZ > 0.0 && vLinearZ > sceneLinearZ + uDepthTolerance) {
+                    discard;
                 }
 
                 // 继承方块图集真实颜色 × tint × 连续亮度响应 × 适度 HDR 增益。
@@ -181,10 +182,13 @@ public final class EmissionMaskRenderer {
             uniform mat4 uViewProj;
 
             out vec3 vColor;
+            out float vLinearZ;
 
             void main() {
                 vColor = aColor;
-                gl_Position = uViewProj * vec4(aPos, 1.0);
+                vec4 clip = uViewProj * vec4(aPos, 1.0);
+                vLinearZ = clip.w;
+                gl_Position = clip;
             }
             """;
 
@@ -192,6 +196,7 @@ public final class EmissionMaskRenderer {
             #version 330 core
 
             in vec3 vColor;
+            in float vLinearZ;
             out vec4 fragColor;
 
             uniform sampler2D uSceneDepth;
@@ -219,12 +224,8 @@ public final class EmissionMaskRenderer {
                     float sceneNdcZ = (uReverseZ != 0)
                             ? (1.0 - sceneDepth) * 2.0 - 1.0
                             : sceneDepth * 2.0 - 1.0;
-                    float fragNdcZ = (uReverseZ != 0)
-                            ? (1.0 - gl_FragCoord.z) * 2.0 - 1.0
-                            : gl_FragCoord.z * 2.0 - 1.0;
                     float sceneLinearZ = linearViewZ(ndcXY, sceneNdcZ);
-                    float fragLinearZ = linearViewZ(ndcXY, fragNdcZ);
-                    if (sceneLinearZ > 0.0 && fragLinearZ > sceneLinearZ + uDepthTolerance) {
+                    if (sceneLinearZ > 0.0 && vLinearZ > sceneLinearZ + uDepthTolerance) {
                         discard;
                     }
                 }
@@ -421,12 +422,14 @@ public final class EmissionMaskRenderer {
             GlStateManager._colorMask(0, 0xF);
             GlStateManager._depthMask(true);
             GlStateManager._enableDepthTest();
-            GlStateManager._depthFunc(reverseZ ? GL11.GL_GEQUAL : GL11.GL_LEQUAL);
+            // 本地 Emission Mask FBO 使用标准 Forward-Z 投影（uViewProj），深度测试恒用 GL_LEQUAL / 1.0；
+            // reverseZ 仅表示 Iris 场景深度纹理（depthtex0/1）的反转约定（Iris 1.11.4+）。
+            GlStateManager._depthFunc(GL11.GL_LEQUAL);
             GlStateManager._disableBlend(0);
             GlStateManager._disableCull();
 
             GL11.glClearColor(0.0F, 0.0F, 0.0F, 0.0F);
-            GL11.glClearDepth(reverseZ ? 0.0 : 1.0);
+            GL11.glClearDepth(1.0);
             GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
 
             // 场景深度 -> unit 0（先绑 0 再绑目标，绕开 GlStateManager 绑定缓存）

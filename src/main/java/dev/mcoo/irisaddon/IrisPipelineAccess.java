@@ -21,6 +21,9 @@ import net.irisshaders.iris.targets.RenderTarget;
 import net.irisshaders.iris.targets.RenderTargets;
 import net.irisshaders.iris.uniforms.CapturedRenderingState;
 import org.joml.Matrix4fc;
+import org.lwjgl.opengl.ARBClipControl;
+import org.lwjgl.opengl.GL;
+import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,7 +38,78 @@ import org.slf4j.LoggerFactory;
 public final class IrisPipelineAccess {
     public static final Logger LOGGER = LoggerFactory.getLogger("mcoo_light_iris_addon/probe");
 
+    private static Boolean undoReverseZPresent;
+    private static boolean activeZeroToOneClip;
+
     private IrisPipelineAccess() {
+    }
+
+    /**
+     * 检查当前安装的 Iris 是否仍包含 1.11.2 的 {@code UndoReverseZFour} Mixin。
+     * Iris 1.11.4+ 移除了它并改用 GLSL Depth Transformer，保留 MC 26.2 原生 Reverse-Z 深度缓冲。
+     */
+    private static boolean hasIrisUndoReverseZ() {
+        Boolean cached = undoReverseZPresent;
+        if (cached != null) {
+            return cached;
+        }
+        boolean found;
+        try {
+            Class.forName("net.irisshaders.iris.mixin.UndoReverseZFour", false,
+                    Iris.class.getClassLoader());
+            found = true;
+        } catch (Throwable ignored) {
+            found = false;
+        }
+        undoReverseZPresent = found;
+        return found;
+    }
+
+    private static boolean isClipControlZeroToOne() {
+        try {
+            if (GL.getCapabilities().GL_ARB_clip_control) {
+                return GL11.glGetInteger(ARBClipControl.GL_CLIP_DEPTH_MODE)
+                        == ARBClipControl.GL_ZERO_TO_ONE;
+            }
+        } catch (Throwable ignored) {
+            // GL context or extension unavailable.
+        }
+        return false;
+    }
+
+    /**
+     * 临时把 OpenGL clip depth mode 切到标准 {@code GL_NEGATIVE_ONE_TO_ONE}，
+     * 避免 Iris 1.11.4+ 保留 MC 26.2 {@code GL_ZERO_TO_ONE} 时把使用 Forward-Z [-1, 1]
+     * {@code gbufferProjection} 的自绘几何体近半截直接裁掉；返回先前模式供 {@link #popClipControl} 恢复。
+     */
+    public static int pushStandardClipControl() {
+        try {
+            if (GL.getCapabilities().GL_ARB_clip_control) {
+                int prev = GL11.glGetInteger(ARBClipControl.GL_CLIP_DEPTH_MODE);
+                if (prev == ARBClipControl.GL_ZERO_TO_ONE) {
+                    activeZeroToOneClip = true;
+                    ARBClipControl.glClipControl(ARBClipControl.GL_LOWER_LEFT,
+                            ARBClipControl.GL_NEGATIVE_ONE_TO_ONE);
+                    return prev;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Extension not available or context not ready.
+        }
+        activeZeroToOneClip = false;
+        return 0;
+    }
+
+    public static void popClipControl(int savedMode) {
+        activeZeroToOneClip = false;
+        if (savedMode == ARBClipControl.GL_ZERO_TO_ONE) {
+            try {
+                ARBClipControl.glClipControl(ARBClipControl.GL_LOWER_LEFT,
+                        ARBClipControl.GL_ZERO_TO_ONE);
+            } catch (Throwable ignored) {
+                // Ignore during shutdown.
+            }
+        }
     }
 
     /** 当前真正接管渲染的 Iris shaderpack 管线；未开光影 / 未装 Iris 时返回 null。 */
@@ -130,15 +204,25 @@ public final class IrisPipelineAccess {
     }
 
     /**
-     * 当前帧投影矩阵是标准 Z（近=0，远=1）还是 Reverse-Z（近=1，远=0）。
+     * Iris 的 {@code depthtex0 / depthtex1} 硬件深度纹理是否存储 Reverse-Z（近=1，远=0，即 {@code 1 - forwardDepth}）。
      *
-     * <p>Phase 0 已从字节码确认：Iris 的 {@code UndoReverseZFour} 在 shaderpack 启用时
-     * 交换 setPerspective/setOrtho 的 near/far，{@code UndoReverseZFive} 把深度清除值
-     * 从 0 换成 1，{@code UndoReverseZThree} 反转 CompareOp。因此“Iris 开光影”时
-     * 实际深度缓冲是标准 Z；这里再用运行时 m22 符号做一次实测确认。</p>
+     * <ul>
+     *   <li><b>Iris 1.11.2</b>：通过 {@code UndoReverseZOne..Five} 把 MC 26.2 切回标准 Forward-Z（近=0，远=1），返回 {@code false}；</li>
+     *   <li><b>Iris 1.11.4+</b>：移除 {@code UndoReverseZ} 并改用 GLSL Depth Transformer，保留 MC 26.2 原生 Reverse-Z
+     *       深度缓冲（官方提交 {@code 08a344b}：{@code 1.0 - texture(depth, uv).r}），而 {@code gbufferProjection} 仍为
+     *       标准 Forward-Z！因此必须同时检测 {@code !hasIrisUndoReverseZ()} 与 {@code GL_ZERO_TO_ONE}，返回 {@code true}。</li>
+     * </ul>
      */
     public static boolean reverseZ(IrisRenderingPipeline pipeline) {
         Matrix4fc projection = CapturedRenderingState.INSTANCE.getGbufferProjection();
+        if (projection != null && projection.m22() > 0.0F) {
+            return true;
+        }
+        return !hasIrisUndoReverseZ() || activeZeroToOneClip || isClipControlZeroToOne();
+    }
+
+    /** 仅检查投影矩阵本身（而非深度纹理）是否为 Reverse-Z。 */
+    public static boolean projectionReverseZ(Matrix4fc projection) {
         return projection != null && projection.m22() > 0.0F;
     }
 

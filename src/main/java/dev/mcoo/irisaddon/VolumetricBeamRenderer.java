@@ -885,7 +885,7 @@ public final class VolumetricBeamRenderer {
             invView = new Matrix4f(viewMatrix).invert();
         }
         Matrix4f viewProjection = new Matrix4f(projection).mul(viewMatrix);
-        float farPlane = farPlane(inverseProjection, reverseZ);
+        float farPlane = farPlane(inverseProjection, IrisPipelineAccess.projectionReverseZ(projection));
 
         Vec3 eye = camera.position();
         readFogColor(minecraft.level, fogColor);

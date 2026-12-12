@@ -175,39 +175,46 @@ public final class IrisStageHooks {
                 || IrisLampFaceCollector.hasGeometry()) {
             BEAM.syncVoxelGrid(Minecraft.getInstance());
         }
+        // Iris 1.11.4+ 保留 MC 26.2 原生 GL_ZERO_TO_ONE 裁剪空间；临时切回标准 [-1, 1]
+        // 供本模组全部 OpenGL 3.3 Pass 使用，finally 里无条件恢复，绝不影响后续 HUD。
+        int savedClipDepthMode = IrisPipelineAccess.pushStandardClipControl();
         try {
-            BEAM.render(pipeline, RENDER_TARGETS);
-        } catch (Throwable throwable) {
-            logFailure("VolumetricBeamRenderer", throwable);
-            VolumetricBeamCollector.clear();
-        }
-        try {
-            // v1.6.0: cinematic GPU volumetric wingtip vortex ribbons.
-            WINGTIP_TRAIL.render(pipeline, RENDER_TARGETS);
-        } catch (Throwable throwable) {
-            logFailure("IrisWingtipTrailRenderer", throwable);
-            IrisWingtipTrailCollector.clear();
-        }
-        try {
-            // Round 2B: luminous lamp lenses first (they are the actual emissive surfaces),
-            // then the screen-space point-light halos, then HDR bloom (which also eats the lenses).
-            LAMP.render(pipeline, RENDER_TARGETS);
-        } catch (Throwable throwable) {
-            logFailure("IrisLampFaceRenderer", throwable);
-            IrisLampFaceCollector.clear();
-        }
-        try {
-            POINT_LIGHT.render(pipeline, RENDER_TARGETS);
-        } catch (Throwable throwable) {
-            logFailure("IrisPointLightRenderer", throwable);
-            IrisPointLightCollector.clear();
-        }
-        try {
-            BLOOM.render(pipeline, RENDER_TARGETS, BEAM.voxelGrid());
-        } catch (Throwable throwable) {
-            logFailure("IrisBloomRenderer", throwable);
-            IrisBloomCollector.clear();
-            IrisLampFaceCollector.clear();
+            try {
+                BEAM.render(pipeline, RENDER_TARGETS);
+            } catch (Throwable throwable) {
+                logFailure("VolumetricBeamRenderer", throwable);
+                VolumetricBeamCollector.clear();
+            }
+            try {
+                // v1.6.0: cinematic GPU volumetric wingtip vortex ribbons.
+                WINGTIP_TRAIL.render(pipeline, RENDER_TARGETS);
+            } catch (Throwable throwable) {
+                logFailure("IrisWingtipTrailRenderer", throwable);
+                IrisWingtipTrailCollector.clear();
+            }
+            try {
+                // Round 2B: luminous lamp lenses first (they are the actual emissive surfaces),
+                // then the screen-space point-light halos, then HDR bloom (which also eats the lenses).
+                LAMP.render(pipeline, RENDER_TARGETS);
+            } catch (Throwable throwable) {
+                logFailure("IrisLampFaceRenderer", throwable);
+                IrisLampFaceCollector.clear();
+            }
+            try {
+                POINT_LIGHT.render(pipeline, RENDER_TARGETS);
+            } catch (Throwable throwable) {
+                logFailure("IrisPointLightRenderer", throwable);
+                IrisPointLightCollector.clear();
+            }
+            try {
+                BLOOM.render(pipeline, RENDER_TARGETS, BEAM.voxelGrid());
+            } catch (Throwable throwable) {
+                logFailure("IrisBloomRenderer", throwable);
+                IrisBloomCollector.clear();
+                IrisLampFaceCollector.clear();
+            }
+        } finally {
+            IrisPipelineAccess.popClipControl(savedClipDepthMode);
         }
     }
 

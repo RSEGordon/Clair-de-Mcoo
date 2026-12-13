@@ -203,6 +203,9 @@ public final class IrisStageHooks {
                 IrisLampFaceCollector.clear();
             }
             try {
+                // v1.9.0: scan nearby world light blocks (torches, lanterns, end rods, lamps, etc.)
+                // sharing the exact same size/screen/brightness thresholds as BlockDisplays.
+                WorldLightBlockScanner.collect(Minecraft.getInstance());
                 POINT_LIGHT.render(pipeline, RENDER_TARGETS);
             } catch (Throwable throwable) {
                 logFailure("IrisPointLightRenderer", throwable);
@@ -292,6 +295,7 @@ public final class IrisStageHooks {
         IrisBloomCollector.clear();
         IrisLampFaceCollector.clear();
         IrisPointLightCollector.clear();
+        WorldLightBlockScanner.clear();
         ConeOcclusion2D.clear();
         resetState();
     }

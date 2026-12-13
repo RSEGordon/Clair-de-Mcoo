@@ -382,7 +382,8 @@ public final class IrisPointLightRenderer {
         boolean flymeLights = IrisAddonConfig.flymeEnabled()
                 && IrisAddonConfig.flymeFlareIntensity() > 0.0F;
         boolean starburstLights = IrisAddonConfig.starburstEnabled();
-        if (!flymeLights && !starburstLights) {
+        boolean worldBlockLights = IrisAddonConfig.starburstWorldBlocksEnabled();
+        if (!flymeLights && !starburstLights && !worldBlockLights) {
             IrisPointLightCollector.clear();
             return;
         }
@@ -553,6 +554,7 @@ public final class IrisPointLightRenderer {
         float halfWidthPx = width * 0.5F;
         float halfHeightPx = height * 0.5F;
         boolean starburstEnabled = IrisAddonConfig.starburstEnabled();
+        boolean worldBlockLights = IrisAddonConfig.starburstWorldBlocksEnabled();
         boolean flymeLights = IrisAddonConfig.flymeEnabled()
                 && IrisAddonConfig.flymeFlareIntensity() > 0.0F;
         float starLength = IrisAddonConfig.starburstLength();
@@ -562,10 +564,15 @@ public final class IrisPointLightRenderer {
         Vector4f clip = new Vector4f();
         for (IrisPointLightCollector.PointLight light : lights) {
             boolean starOnly = light.starburstOnly();
+            boolean worldBlock = !starOnly && light.applySizeThreshold();
             boolean allowStar = starburstEnabled && light.starburstWeight() > 0.0F;
             if (starOnly) {
                 // BlockDisplay starbursts only exist while the starburst feature is on.
                 if (!allowStar) {
+                    continue;
+                }
+            } else if (worldBlock) {
+                if (!worldBlockLights) {
                     continue;
                 }
             } else if (!flymeLights) {
@@ -590,14 +597,15 @@ public final class IrisPointLightRenderer {
             }
             float worldHalf = Math.max(light.halfWidth(), light.halfHeight());
             float screenDiameter = 2.0F * worldHalf * pixelsPerUnit;
-            if (starOnly && !(screenDiameter <= IrisAddonConfig.starburstMaxScreenPx()
+            if (light.applySizeThreshold() && !(screenDiameter <= IrisAddonConfig.starburstMaxScreenPx()
                     && worldHalf <= IrisAddonConfig.starburstMaxWorldRadius())) {
-                // Large glowing walls/blocks or close-up panels above threshold never sparkle.
+                // BlockDisplay & real world light blocks share the exact same world/screen size thresholds.
                 continue;
             }
-            float baseRadiusX = clamp(light.halfWidth() * pixelsPerUnit * HALO_RADIUS_SCALE,
+            float haloMult = worldBlock ? 0.90F : HALO_RADIUS_SCALE;
+            float baseRadiusX = clamp(light.halfWidth() * pixelsPerUnit * haloMult,
                     MIN_RADIUS_PX, maxRadius);
-            float baseRadiusY = clamp(light.halfHeight() * pixelsPerUnit * HALO_RADIUS_SCALE,
+            float baseRadiusY = clamp(light.halfHeight() * pixelsPerUnit * haloMult,
                     MIN_RADIUS_PX, maxRadius);
             float bulb;
             if (starOnly) {
@@ -609,7 +617,7 @@ public final class IrisPointLightRenderer {
             float radiusY = baseRadiusY;
             if (allowStar) {
                 // Keep a visible diffraction star even when the physical source is only a few px.
-                float minStarRadius = starOnly
+                float minStarRadius = (starOnly || worldBlock)
                         ? STARBURST_MIN_RADIUS_PX : STARBURST_MIN_FLYME_RADIUS_PX;
                 radiusX = Math.max(radiusX, minStarRadius);
                 radiusY = Math.max(radiusY, minStarRadius);
@@ -624,7 +632,7 @@ public final class IrisPointLightRenderer {
                     quadRadiusX / Math.max(baseRadiusX, 1.0E-4F),
                     quadRadiusY / Math.max(baseRadiusY, 1.0E-4F));
             float rawStarWeight = allowStar ? light.starburstWeight() : 0.0F;
-            if (allowStar && !starOnly) {
+            if (allowStar && !starOnly && !worldBlock) {
                 // Directional flare attenuation can make a perfectly visible nav light very
                 // dim (e.g. intensity 0.045 at a grazing angle). Keep its diffraction star
                 // legible without boosting the physical halo: the star has its own config.

@@ -438,6 +438,8 @@ public final class IrisAddonPanelScreen extends Screen {
         OreBox body = column(context, CONTENT_W, BODY_H);
         body.addChild(toggleRow(context, "镜头星芒开关",
                 IrisAddonConfig::starburstEnabled, IrisAddonConfig::setStarburstEnabled));
+        body.addChild(toggleRow(context, "世界方块光源星芒与光晕",
+                IrisAddonConfig::starburstWorldBlocksEnabled, IrisAddonConfig::setStarburstWorldBlocksEnabled));
         body.addChild(starburstBladesRow(context));
         OreBox note = row(context, CONTENT_W, NOTE_H);
         this.starburstNoteLabel = label(context, bladeNote(IrisAddonConfig.starburstApertureBlades()),

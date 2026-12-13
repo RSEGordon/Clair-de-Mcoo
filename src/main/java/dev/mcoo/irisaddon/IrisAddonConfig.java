@@ -51,6 +51,7 @@ public final class IrisAddonConfig {
     private static final String KEY_STARBURST_MIN_BRIGHTNESS = "starburst.minBrightness";
     private static final String KEY_STARBURST_MAX_WORLD_RADIUS = "starburst.maxWorldRadius";
     private static final String KEY_STARBURST_MAX_SCREEN_PX = "starburst.maxScreenPx";
+    private static final String KEY_STARBURST_WORLD_BLOCKS = "starburst.worldBlocksEnabled";
     private static final String KEY_BLOOM_ENABLED = "bloom.enabled";
     private static final String KEY_BLOOM_MIN_BRIGHTNESS = "bloom.minBrightness";
     private static final String KEY_BLOOM_STRENGTH = "bloom.strength";
@@ -91,8 +92,10 @@ public final class IrisAddonConfig {
     private static volatile float starburstMinBrightness = 12.0f;
     /** BlockDisplay 触发星芒的最大世界包围半径（格；默认 0.48 过滤 1×1 大方块面板）。 */
     private static volatile float starburstMaxWorldRadius = 0.48f;
-    /** BlockDisplay 触发星芒的最大屏幕投影直径（像素；默认 26px，贴脸大灯不触发）。 */
+    /** BlockDisplay / 方块光源触发星芒的最大屏幕投影直径（像素；默认 26px，贴脸大灯不触发）。 */
     private static volatile float starburstMaxScreenPx = 26.0f;
+    /** 是否为世界发光方块（火把、灯笼、末地烛、海晶灯等）启用星芒与柔和光晕（沿用同一套尺寸/亮度阈值）。 */
+    private static volatile boolean starburstWorldBlocksEnabled = true;
 
     // ---- Migrated Phase 3: Block Display HDR bloom ----
     private static volatile boolean bloomEnabled = true;
@@ -361,6 +364,10 @@ public final class IrisAddonConfig {
         return starburstMaxScreenPx;
     }
 
+    public static boolean starburstWorldBlocksEnabled() {
+        return starburstWorldBlocksEnabled;
+    }
+
     // ------------------------------------------------------------------
     // Setters (clamped; call save() to persist)
     // ------------------------------------------------------------------
@@ -492,6 +499,10 @@ public final class IrisAddonConfig {
         starburstMaxScreenPx = clamp(value, 8.0f, 80.0f, 26.0f);
     }
 
+    public static void setStarburstWorldBlocksEnabled(boolean value) {
+        starburstWorldBlocksEnabled = value;
+    }
+
     // ------------------------------------------------------------------
     // Persistence
     // ------------------------------------------------------------------
@@ -531,6 +542,7 @@ public final class IrisAddonConfig {
         starburstMinBrightness = clamp(parseFloat(values.get(KEY_STARBURST_MIN_BRIGHTNESS), 12.0f), 0.0f, 15.0f, 12.0f);
         starburstMaxWorldRadius = clamp(parseFloat(values.get(KEY_STARBURST_MAX_WORLD_RADIUS), 0.48f), 0.15f, 1.20f, 0.48f);
         starburstMaxScreenPx = clamp(parseFloat(values.get(KEY_STARBURST_MAX_SCREEN_PX), 26.0f), 8.0f, 80.0f, 26.0f);
+        starburstWorldBlocksEnabled = parseBoolean(values.get(KEY_STARBURST_WORLD_BLOCKS), true);
 
         bloomEnabled = parseBoolean(values.get(KEY_BLOOM_ENABLED), true);
         bloomMinBrightness = clamp(parseFloat(values.get(KEY_BLOOM_MIN_BRIGHTNESS), 8.0f), 0.0f, 15.0f, 8.0f);
@@ -567,6 +579,7 @@ public final class IrisAddonConfig {
         starburstMinBrightness = 12.0f;
         starburstMaxWorldRadius = 0.48f;
         starburstMaxScreenPx = 26.0f;
+        starburstWorldBlocksEnabled = true;
         bloomEnabled = true;
         bloomMinBrightness = 8.0f;
         bloomStrength = 1.0f;
@@ -620,6 +633,7 @@ public final class IrisAddonConfig {
         out.append(KEY_STARBURST_MIN_BRIGHTNESS).append('=').append(starburstMinBrightness).append('\n');
         out.append(KEY_STARBURST_MAX_WORLD_RADIUS).append('=').append(starburstMaxWorldRadius).append('\n');
         out.append(KEY_STARBURST_MAX_SCREEN_PX).append('=').append(starburstMaxScreenPx).append('\n');
+        out.append(KEY_STARBURST_WORLD_BLOCKS).append('=').append(starburstWorldBlocksEnabled).append('\n');
         out.append(KEY_BLOOM_ENABLED).append('=').append(bloomEnabled).append('\n');
         out.append(KEY_BLOOM_MIN_BRIGHTNESS).append('=').append(bloomMinBrightness).append('\n');
         out.append(KEY_BLOOM_STRENGTH).append('=').append(bloomStrength).append('\n');

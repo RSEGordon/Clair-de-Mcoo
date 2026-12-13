@@ -41,7 +41,16 @@ public final class IrisPointLightCollector {
                              float axisX, float axisY, float axisZ,
                              float halfWidth, float halfHeight,
                              float r, float g, float b, float intensity,
-                             float starburstWeight, boolean starburstOnly) {
+                             float starburstWeight, boolean starburstOnly,
+                             boolean applySizeThreshold) {
+        public PointLight(float x, float y, float z,
+                          float axisX, float axisY, float axisZ,
+                          float halfWidth, float halfHeight,
+                          float r, float g, float b, float intensity,
+                          float starburstWeight, boolean starburstOnly) {
+            this(x, y, z, axisX, axisY, axisZ, halfWidth, halfHeight, r, g, b,
+                    intensity, starburstWeight, starburstOnly, starburstOnly);
+        }
     }
 
     private static final List<PointLight> CANDIDATES = new ArrayList<>();

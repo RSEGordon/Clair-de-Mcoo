@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>v1.8.0 真 3D 体积尾迹云 & 翼尖扰流实拍预览</title>
+<style>
+  body { margin: 0; padding: 20px; background: #0f131a; color: #eef2f7; font-family: system-ui, -apple-system, "Microsoft YaHei", sans-serif; }
+  h1 { margin: 0 0 16px; font-size: 20px; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: 1fr; gap: 18px; max-width: 980px; margin: 0 auto; }
+  .card { background: #181e28; border: 1px solid #2b3445; border-radius: 10px; overflow: hidden; }
+  .card img { display: block; width: 100%; height: auto; }
+  .cap { padding: 10px 14px; font-size: 13px; color: #c7d2e4; display: flex; justify-content: space-between; }
+  .tag { color: #7cc4ff; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="grid">
+  <h1>v1.8.0 真 3D 光线步进体积尾迹云 · ComplementaryUnbound 实机截图</h1>
+  <div class="card">
+    <img src="01_high_alt_volumetric_day.png" alt="高空白天体积尾迹云" />
+    <div class="cap"><span>① 高空白天（Y=228，云高 192 以上）：翼尖细涡流 → 巨幅真 3D 体积尾迹云（双侧云带间缝隙小于自身粗细）→ 柔和云絮消散</span><span class="tag">3D Ray-Marched</span></div>
+  </div>
+  <div class="card">
+    <img src="02_high_alt_volumetric_sunset.png" alt="高空黄昏体积尾迹云" />
+    <div class="cap"><span>② 高空黄昏日落（Y=228）：3D 太阳方向自阴影 + 银边前向散射，金杏色霞光与 Complementary 日落云海浑然一体</span><span class="tag">Sunset Lighting</span></div>
+  </div>
+  <div class="card">
+    <img src="03_low_alt_vortex_only.png" alt="低空纯翼尖扰流" />
+    <div class="cap"><span>③ 低空巡航（Y=118，云高 − 20m = 172 以下）：自动关闭尾迹云，仅留纯净丝滑翼尖扰流并在尾端五次平滑无痕消散</span><span class="tag">Below Cloud − 20m</span></div>
+  </div>
+</div>
+</body>
+</html>

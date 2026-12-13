@@ -168,9 +168,10 @@ public final class IrisStageHooks {
                 logFailure("probe render3d+renderScreenOverlay", throwable);
             }
         }
-        // Keep the shared 3D voxel grid updated once per frame whenever beams OR bloom need
+        // Keep the shared 3D voxel grid updated once per frame whenever beams, trails, OR bloom need
         // glass-vs-player depth disambiguation (players render in depthtex0 only).
         if (!VolumetricBeamCollector.candidates().isEmpty()
+                || !IrisWingtipTrailCollector.isEmpty()
                 || IrisBloomCollector.hasGeometry()
                 || IrisLampFaceCollector.hasGeometry()) {
             BEAM.syncVoxelGrid(Minecraft.getInstance());
@@ -186,8 +187,9 @@ public final class IrisStageHooks {
                 VolumetricBeamCollector.clear();
             }
             try {
-                // v1.6.0: cinematic GPU volumetric wingtip vortex ribbons.
-                WINGTIP_TRAIL.render(pipeline, RENDER_TARGETS);
+                // v1.6.0 / v1.8.1: cinematic GPU wingtip vortex + true 3D volumetric contrail clouds
+                // with full depthtex0/depthtex1 + 3D voxel grid player-occlusion disambiguation.
+                WINGTIP_TRAIL.render(pipeline, RENDER_TARGETS, BEAM.voxelGrid());
             } catch (Throwable throwable) {
                 logFailure("IrisWingtipTrailRenderer", throwable);
                 IrisWingtipTrailCollector.clear();

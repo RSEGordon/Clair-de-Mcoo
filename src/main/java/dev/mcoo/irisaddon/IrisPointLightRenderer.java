@@ -596,8 +596,9 @@ public final class IrisPointLightRenderer {
                 continue;
             }
             float worldHalf = Math.max(light.halfWidth(), light.halfHeight());
-            float screenDiameter = 2.0F * worldHalf * pixelsPerUnit;
-            if (light.applySizeThreshold() && !(screenDiameter <= IrisAddonConfig.starburstMaxScreenPx()
+            // 按 1080p 基准归一化屏幕直径，保证 1080p / 2K / 4K 屏的「最大屏幕尺寸」门槛一致！
+            float screenDiameter1080 = 2.0F * worldHalf * pixelsPerUnit * (1080.0F / Math.max(1.0F, height));
+            if (light.applySizeThreshold() && !(screenDiameter1080 <= IrisAddonConfig.starburstMaxScreenPx()
                     && worldHalf <= IrisAddonConfig.starburstMaxWorldRadius())) {
                 // BlockDisplay & real world light blocks share the exact same world/screen size thresholds.
                 continue;

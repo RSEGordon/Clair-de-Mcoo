@@ -33,8 +33,9 @@ public final class IrisStageHooks {
     private static final IrisRenderTargets RENDER_TARGETS = new IrisRenderTargets();
     private static final IrisProbePass PROBE = new IrisProbePass();
     private static final VolumetricBeamRenderer BEAM = new VolumetricBeamRenderer();
-    /** Round 2B：飞机灯罩自发光面 + 屏幕空间点光源光晕 + v1.6.0 翼尖涡流丝带。 */
+    /** Round 2B：飞机灯罩自发光面 + 屏幕空间点光源光晕 + v1.6.0 翼尖涡流丝带 + v1.9.1 Voxy/世界孤立亮点星芒。 */
     private static final IrisWingtipTrailRenderer WINGTIP_TRAIL = new IrisWingtipTrailRenderer();
+    private static final ScreenSpaceStarburstPass SCREEN_STARBURST = new ScreenSpaceStarburstPass();
     private static final IrisLampFaceRenderer LAMP = new IrisLampFaceRenderer();
     private static final IrisPointLightRenderer POINT_LIGHT = new IrisPointLightRenderer();
     private static final IrisBloomRenderer BLOOM = new IrisBloomRenderer();
@@ -203,9 +204,14 @@ public final class IrisStageHooks {
                 IrisLampFaceCollector.clear();
             }
             try {
-                // v1.9.0: scan nearby world light blocks (torches, lanterns, end rods, lamps, etc.)
-                // sharing the exact same size/screen/brightness thresholds as BlockDisplays.
-                WorldLightBlockScanner.collect(Minecraft.getInstance());
+                // v1.9.1: screen-space isolated-hotspot halo & aperture starburst pass
+                // (works on Voxy distant LOD city/airport lights AND all loaded world blocks).
+                // Runs before POINT_LIGHT so aircraft flares aren't double-starbursted.
+                SCREEN_STARBURST.render(pipeline, RENDER_TARGETS);
+            } catch (Throwable throwable) {
+                logFailure("ScreenSpaceStarburstPass", throwable);
+            }
+            try {
                 POINT_LIGHT.render(pipeline, RENDER_TARGETS);
             } catch (Throwable throwable) {
                 logFailure("IrisPointLightRenderer", throwable);
@@ -286,6 +292,7 @@ public final class IrisStageHooks {
     private static void releaseAll() {
         BEAM.destroy();
         WINGTIP_TRAIL.destroy();
+        SCREEN_STARBURST.destroy();
         LAMP.destroy();
         POINT_LIGHT.destroy();
         BLOOM.destroy();

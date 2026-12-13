@@ -7,21 +7,18 @@ import java.util.Iterator;
 import java.util.Map;
 
 /**
- * 飞机翼尖涡流拖尾轨迹收集器（**无任何 Iris / flymetothemcoo 依赖**）。
+ * 飞机翼尖涡流 / 尾迹云轨迹收集器（**无任何 Iris / flymetothemcoo 依赖**）。
  *
  * <p>在渲染线程由 {@code FlyMeLightBridge#recordWingtipTrails} 按满帧率（60~144 FPS）
- * 写入每架飞机每个翼尖发射器的精确平滑 3D 世界坐标，彻底取代 20Hz 离散烟花粒子；
- * 同时根据飞机速度矢量旋转角速率实时估算机动过载（G 值），大拉杆/急盘旋/特技翻滚时
- * 自动增强涡流浓度与半径。</p>
+ * 写入每架飞机每个翼尖发射器的精确平滑 3D 世界坐标，并逐点记录该海拔下的尾迹云系数
+ * {@code contrailFactor}（由当前光影云高度 − 20 格起平滑渐入）与实测翼展 {@code wingSpan}。</p>
  */
 public final class IrisWingtipTrailCollector {
-    /** 单条翼尖丝带最多保留的轨迹采样点数（支持长达 15~25 秒、跨数百格天空的尾迹云）。 */
-    private static final int MAX_SAMPLES_PER_RIBBON = 480;
-    /** 相邻两个固化采样点的最小间距（格）：兼顾高速曲线顺滑与超长尾迹云跨度。 */
-    private static final double MIN_COMMIT_STEP_SQ = 0.35D * 0.35D;
-    /** 翼尖瞬间跳变超过此距离（传送/切世界）时自动截断重开新丝带，防止拉出跨地图长线。 */
-    private static final double TELEPORT_BREAK_SQ = 28.0D * 28.0D;
-    /** 单帧最多活跃的翼尖丝带总数上限（防止异常实体海爆显存）。 */
+    /** 单条翼尖丝带最多保留的轨迹采样点数（配合速度自适应步长，覆盖 1500+ 格超长天际尾迹云）。 */
+    private static final int MAX_SAMPLES_PER_RIBBON = 1024;
+    /** 翼尖单帧瞬间跳变超过此距离（传送 / 网络瞬移）时截断重开新段，杜绝 90° 折线毛刺。 */
+    private static final double TELEPORT_BREAK_SQ = 10.0D * 10.0D;
+    /** 单帧最多活跃的翼尖丝带总数上限。 */
     private static final int MAX_RIBBONS = 64;
 
     private static final Map<Long, TrailRibbon> RIBBONS = new HashMap<>();
@@ -63,7 +60,6 @@ public final class IrisWingtipTrailCollector {
         if (dt > 0.002D && dt < 0.5D) {
             double dot = Math.max(-1.0D, Math.min(1.0D, kin.dirX * dx + kin.dirY * dy + kin.dirZ * dz));
             double angleRad = Math.acos(dot);
-            // 向心加速度 a = v * omega（单位：格/秒²）；25 格/秒² ≈ 2.5G 急转/拉起时拉满加成。
             double centripetal = speed * (angleRad / dt);
             float instant = (float) Math.max(0.0D, Math.min(1.0D, (centripetal - 4.0D) / 22.0D));
             float alpha = (float) Math.min(1.0D, dt * 8.0D);
@@ -86,20 +82,24 @@ public final class IrisWingtipTrailCollector {
     /**
      * 记录一帧的翼尖采样点。
      *
-     * @param entityId     载具实体 ID
-     * @param emitterIndex 发射器序号（0..N-1）
-     * @param worldX       翼尖精确世界 X
-     * @param worldY       翼尖精确世界 Y
-     * @param worldZ       翼尖精确世界 Z
-     * @param intensity    气动凝结强度（0..1.6，综合速度与 G 值）
-     * @param baseRadius   翼尖初始涡核半径（格）
-     * @param lifetimeSec  尾流持续时间（秒）
-     * @param nowSec       单调时钟（秒）
+     * @param entityId       载具实体 ID
+     * @param emitterIndex   发射器序号（0..N-1）
+     * @param worldX         翼尖精确世界 X
+     * @param worldY         翼尖精确世界 Y
+     * @param worldZ         翼尖精确世界 Z
+     * @param speedMps       当前空速（格/秒），用于自适应固化间距，高速巡航绝不提前裁尾
+     * @param intensity      气动凝结强度（0..1.8）
+     * @param baseRadius     翼尖初始涡核半径（格）
+     * @param wingSpan       实测左右翼尖跨度（格），用于决定尾迹云膨胀后的真实云团宽度
+     * @param contrailFactor 当前海拔的尾迹云系数（0 = 云高以下 20m 纯扰流；1 = 完整高空尾迹云）
+     * @param lifetimeSec    尾流/尾迹云持续时间（秒）
+     * @param nowSec         单调时钟（秒）
      */
     public static void recordPoint(int entityId, int emitterIndex,
                                    double worldX, double worldY, double worldZ,
-                                   float intensity, float baseRadius, float lifetimeSec,
-                                   double nowSec) {
+                                   double speedMps, float intensity, float baseRadius,
+                                   float wingSpan, float contrailFactor,
+                                   float lifetimeSec, double nowSec) {
         if (!stageReady || !Double.isFinite(worldX) || !Double.isFinite(worldY) || !Double.isFinite(worldZ)) {
             return;
         }
@@ -117,7 +117,8 @@ public final class IrisWingtipTrailCollector {
             ribbon = new TrailRibbon(seed);
             RIBBONS.put(key, ribbon);
         }
-        ribbon.append(worldX, worldY, worldZ, intensity, baseRadius, lifetimeSec, nowSec);
+        ribbon.append(worldX, worldY, worldZ, speedMps, intensity, baseRadius,
+                wingSpan, contrailFactor, lifetimeSec, nowSec);
     }
 
     /** 标记某翼尖本帧未达到速度阈值（不新加点，让已有尾流自然消散并在再次加速时开启新段）。 */
@@ -173,6 +174,8 @@ public final class IrisWingtipTrailCollector {
         public double z;
         public float intensity;
         public float baseRadius;
+        public float wingSpan;
+        public float contrailFactor;
         public float lifetimeSec;
         public double birthTimeSec;
         public float arcLength;
@@ -180,12 +183,15 @@ public final class IrisWingtipTrailCollector {
         public int segmentId;
 
         TrailSample(double x, double y, double z, float intensity, float baseRadius,
-                    float lifetimeSec, double birthTimeSec, float arcLength, int segmentId) {
+                    float wingSpan, float contrailFactor, float lifetimeSec,
+                    double birthTimeSec, float arcLength, int segmentId) {
             this.x = x;
             this.y = y;
             this.z = z;
             this.intensity = intensity;
             this.baseRadius = baseRadius;
+            this.wingSpan = wingSpan;
+            this.contrailFactor = contrailFactor;
             this.lifetimeSec = lifetimeSec;
             this.birthTimeSec = birthTimeSec;
             this.arcLength = arcLength;
@@ -194,7 +200,7 @@ public final class IrisWingtipTrailCollector {
     }
 
     public static final class TrailRibbon {
-        public final ArrayDeque<TrailSample> samples = new ArrayDeque<>(64);
+        public final ArrayDeque<TrailSample> samples = new ArrayDeque<>(128);
         public final float seed;
         private boolean active;
         private int segmentId;
@@ -204,14 +210,14 @@ public final class IrisWingtipTrailCollector {
             this.seed = seed;
         }
 
-        void append(double x, double y, double z, float intensity, float baseRadius,
-                    float lifetimeSec, double nowSec) {
+        void append(double x, double y, double z, double speedMps, float intensity, float baseRadius,
+                    float wingSpan, float contrailFactor, float lifetimeSec, double nowSec) {
             TrailSample head = samples.peekLast();
             if (head == null || !active) {
                 segmentId++;
                 active = true;
                 samples.addLast(new TrailSample(x, y, z, intensity, baseRadius,
-                        lifetimeSec, nowSec, totalArcLength, segmentId));
+                        wingSpan, contrailFactor, lifetimeSec, nowSec, totalArcLength, segmentId));
                 trimCapacity();
                 return;
             }
@@ -222,14 +228,15 @@ public final class IrisWingtipTrailCollector {
             if (distSq > TELEPORT_BREAK_SQ) {
                 segmentId++;
                 samples.addLast(new TrailSample(x, y, z, intensity, baseRadius,
-                        lifetimeSec, nowSec, totalArcLength, segmentId));
+                        wingSpan, contrailFactor, lifetimeSec, nowSec, totalArcLength, segmentId));
                 trimCapacity();
                 return;
             }
-            // 若上一个固化点离当前头点还很近，直接把“实时翼尖头点”贴到最新坐标；
-            // 一旦拉开 MIN_COMMIT_STEP_SQ（或超过 40ms），固化前一点并追加新头点，确保满帧率零缝隙贴合！
+            // 速度自适应步长：慢速/盘旋每 0.35 格固点保持丝滑圆弧；高速巡航按 speed*0.025（最多 1.8 格）固点，
+            // 保证 1024 点轻松撑满 15~25 秒整个天际线而不提前截尾！
+            double minStep = Math.max(0.35D, Math.min(1.8D, speedMps * 0.025D));
+            double minStepSq = minStep * minStep;
             if (samples.size() >= 2) {
-                // 检查倒数第二个点（如果同段）的距离
                 TrailSample last = samples.pollLast();
                 TrailSample prev = samples.peekLast();
                 if (prev != null && prev.segmentId == last.segmentId) {
@@ -237,13 +244,15 @@ public final class IrisWingtipTrailCollector {
                     double pdy = y - prev.y;
                     double pdz = z - prev.z;
                     double pDistSq = pdx * pdx + pdy * pdy + pdz * pdz;
-                    if (pDistSq < MIN_COMMIT_STEP_SQ && (nowSec - prev.birthTimeSec) < 0.045D) {
+                    if (pDistSq < minStepSq && (nowSec - prev.birthTimeSec) < 0.05D) {
                         float step = (float) Math.sqrt(pDistSq);
                         last.x = x;
                         last.y = y;
                         last.z = z;
                         last.intensity = intensity;
                         last.baseRadius = baseRadius;
+                        last.wingSpan = wingSpan;
+                        last.contrailFactor = contrailFactor;
                         last.lifetimeSec = lifetimeSec;
                         last.birthTimeSec = nowSec;
                         last.arcLength = prev.arcLength + step;
@@ -257,7 +266,7 @@ public final class IrisWingtipTrailCollector {
             float step = (float) Math.sqrt(distSq);
             totalArcLength += step;
             samples.addLast(new TrailSample(x, y, z, intensity, baseRadius,
-                    lifetimeSec, nowSec, totalArcLength, segmentId));
+                    wingSpan, contrailFactor, lifetimeSec, nowSec, totalArcLength, segmentId));
             trimCapacity();
         }
 

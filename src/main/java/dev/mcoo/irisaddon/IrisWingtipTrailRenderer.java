@@ -29,28 +29,46 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 电影级 GPU 飞机翼尖涡流 → 膨胀尾迹云丝带渲染器（OpenGL 3.3 Core，零 shaderpack 依赖）。
+ * 电影级 GPU 飞机翼尖扰流 + 真 3D 光线步进体积尾迹云渲染器（OpenGL 3.3 Core，零 shaderpack 依赖）。
  *
- * <p>三段式真实气动演化（沿每条翼尖轨迹平滑连续过渡）：</p>
+ * <p>双 Pass 协同渲染：</p>
  * <ol>
- *   <li><b>翼尖螺旋涡核（age 0.00 → 0.12）</b>：从翼尖剥离的紧致高速旋转凝结细丝；</li>
- *   <li><b>涡旋卷起与 Crow 不稳定性（age 0.12 → 0.35）</b>：半径持续膨胀并伴随真实双涡微幅波浪摆动与下洗；</li>
- *   <li><b>3D 自阴影膨胀尾迹云（age 0.35 → 1.00）</b>：团状翻涌的积云/卷云质感（billow FBM + 顶面日照高光 / 底面天空冷阴影），
- *       尾部由湍流自然撕裂成离散云絮消散在天空中。</li>
+ *   <li><b>Pass 1 — 丝滑翼尖扰流丝带（全高度）</b>：紧贴翼尖的高速旋转涡核细丝；在光影云高以下 20m 时
+ *       表现为纯粹丝滑的羽状气动流线并在尾端五次平滑无痕消散；在云高以下 20m 以上时平滑过渡交棒给体积尾迹云；</li>
+ *   <li><b>Pass 2 — 真 3D 光线步进体积尾迹云（仅云高 − 20m 及以上）</b>：沿尾迹轨迹构建零重叠角平分端面
+ *       3D 六棱柱包围体（仅绘制背面，飞入云团内部依然无缝！），在片元着色器中以世界锁定的 3D Billow 体积云噪声
+ *       做 8 步 IGN 抖动光线步进 + 太阳方向 3D 自阴影 + Henyey-Greenstein 银边前向散射 + Beer-Lambert 体积积分！
+ *       单侧云体膨胀直径可达翼展 ~76%，双侧尾迹云间空隙小于自身粗细，任意视角（平视/仰视/穿云）皆具真实 3D 体积感！</li>
  * </ol>
  */
 public final class IrisWingtipTrailRenderer {
     private static final Logger LOGGER = LoggerFactory.getLogger("mcoo_light_iris_addon");
 
-    /** 每顶点 10 个 float：pos(3) + arcLen/side/age/intensity(4) + tipDist/seed/halfW(3)。 */
-    private static final int FLOATS_PER_VERTEX = 10;
-    private static final int INITIAL_VERTEX_CAPACITY = 8192;
+    /** Pass 1（翼尖扰流丝带）：pos(3) + A(arcLen,side,age,intensity)(4) + B(tipDist,seed,halfW,contrail)(4) + tailCap(1) = 12 floats。 */
+    private static final int RIBBON_FLOATS = 12;
+    private static final int INITIAL_RIBBON_VERTICES = 8192;
 
-    private static final String VERTEX_SHADER = """
+    /**
+     * Pass 2（真 3D 体积尾迹云）：
+     * pos(3) + p0r0(4) + p1r1(4) + n0age0(4) + n1age1(4) + meta(arc0,arc1,contrail,tailCap)(4) + extra(seed,int0,int1)(3) = 26 floats。
+     */
+    private static final int VOL_FLOATS = 26;
+    private static final int INITIAL_VOL_VERTICES = 8192;
+    /** 体积云 3D 包围体沿轨迹合并间距（格）：600 格天际线仅 ~140 段，GPU 开销极低且无缝连续。 */
+    private static final float VOL_MERGE_SPACING = 4.2F;
+    /** 六棱柱侧面数（6 个侧面 + 2 端盖 = 20 三角形/段，紧密贴合圆柱体积）。 */
+    private static final int PRISM_SIDES = 6;
+
+    // =========================================================================
+    // Pass 1 Shaders: 丝滑翼尖扰流（低空独立渲染 + 高空翼尖段自然衔接体积云）
+    // =========================================================================
+
+    private static final String RIBBON_VS = """
             #version 330 core
             layout(location = 0) in vec3 aCamRelPos;
             layout(location = 1) in vec4 aTrailA; // x=arcLen, y=side(-1..+1), z=ageNorm(0..1), w=intensity
-            layout(location = 2) in vec3 aTrailB; // x=distFromTip, y=seed, z=halfWidthBlocks
+            layout(location = 2) in vec4 aTrailB; // x=distFromTip, y=seed, z=halfWidthBlocks, w=contrailFactor
+            layout(location = 3) in float aTailCap;
 
             uniform mat4 uViewProj;
 
@@ -62,6 +80,8 @@ public final class IrisWingtipTrailRenderer {
             out float vTipDist;
             out float vSeed;
             out float vHalfW;
+            out float vContrail;
+            out float vTailCap;
 
             void main() {
                 vCamRelPos = aCamRelPos;
@@ -72,11 +92,13 @@ public final class IrisWingtipTrailRenderer {
                 vTipDist = aTrailB.x;
                 vSeed = aTrailB.y;
                 vHalfW = aTrailB.z;
+                vContrail = aTrailB.w;
+                vTailCap = aTailCap;
                 gl_Position = uViewProj * vec4(aCamRelPos, 1.0);
             }
             """;
 
-    private static final String FRAGMENT_SHADER = """
+    private static final String RIBBON_FS = """
             #version 330 core
             in vec3 vCamRelPos;
             in float vArcLen;
@@ -86,6 +108,8 @@ public final class IrisWingtipTrailRenderer {
             in float vTipDist;
             in float vSeed;
             in float vHalfW;
+            in float vContrail;
+            in float vTailCap;
 
             out vec4 fragColor;
 
@@ -96,10 +120,8 @@ public final class IrisWingtipTrailRenderer {
             uniform int uReverseZ;
             uniform float uTime;
             uniform float uIntensityScale;
-            uniform float uContrailAmount;
             uniform vec3 uVaporColor;
             uniform vec3 uCoreTint;
-            uniform vec3 uShadowColor;
 
             float hash21(vec2 p) {
                 p = fract(p * vec2(123.34, 456.21));
@@ -118,7 +140,6 @@ public final class IrisWingtipTrailRenderer {
                 return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
             }
 
-            /** 标准 3 阶 FBM 湍流（适合丝状涡流与边缘侵蚀）。 */
             float fbm3(vec2 p) {
                 float v = 0.0;
                 float amp = 0.54;
@@ -130,34 +151,24 @@ public final class IrisWingtipTrailRenderer {
                 return v;
             }
 
-            /**
-             * 翻涌积云/尾迹云 Billow FBM（圆润团状云朵轮廓，告别平直胶带感）。
-             * 1 - |2n - 1| 的平滑版本形成蓬松饱满的云团鼓包。
-             */
-            float billowCloud(vec2 p) {
-                float v = 0.0;
-                float amp = 0.52;
-                float norm = 0.0;
-                for (int i = 0; i < 4; i++) {
-                    float n = vnoise(p);
-                    float puff = 1.0 - abs(n * 2.0 - 1.0);
-                    puff = puff * puff * (1.35 - 0.35 * puff);
-                    v += amp * puff;
-                    norm += amp;
-                    p = p * 2.08 + vec2(19.3, -11.7);
-                    amp *= 0.48;
-                }
-                return v / max(norm, 1.0e-4);
+            float quintic(float x) {
+                float t = clamp(x, 0.0, 1.0);
+                return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
             }
 
             void main() {
                 float age = clamp(vAge, 0.0, 1.0);
                 float absSide = abs(vSide);
-                if (absSide >= 1.0) {
+                if (absSide >= 1.0 || vTailCap <= 0.001) {
                     discard;
                 }
 
-                // 精确欧氏深度软融合（depthtex1），羽化宽度随尾迹云半径自适应扩张。
+                // 高空有尾迹云时，扰流丝带在前 22% 平滑交棒给真 3D 体积尾迹云，不重叠发硬。
+                float handoff = (vContrail > 0.01) ? (1.0 - smoothstep(0.06, 0.24, age)) : 1.0;
+                if (handoff <= 0.002) {
+                    discard;
+                }
+
                 vec2 screenUv = gl_FragCoord.xy / uResolution;
                 float rawDepth = texture(uSceneDepth, screenUv).r;
                 float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
@@ -170,92 +181,401 @@ public final class IrisWingtipTrailRenderer {
                 if (tFrag > tScene + 0.02) {
                     discard;
                 }
-                float softRange = 0.45 + vHalfW * 0.75;
-                float depthSoft = smoothstep(0.0, softRange, tScene - tFrag);
+                float depthSoft = smoothstep(0.0, 0.45 + vHalfW * 0.65, tScene - tFrag);
 
-                // ---- 阶段混合：翼尖螺旋涡流 (0) -> 膨胀翻涌尾迹云 (1) ----
-                float contrailAmt = clamp(uContrailAmount, 0.0, 2.0);
-                float contrailPhase = smoothstep(0.05, 0.28, age) * min(contrailAmt, 1.25);
-
-                // ---- Stage 1：翼尖紧致螺旋涡核 ----
-                float spiralOffset = sin(vArcLen * 1.75 - uTime * 3.8 + vSeed) * (0.11 + 0.14 * age);
+                // ---- 丝滑翼尖扰流（核心：顺滑羽状流线 + 极柔五次消散尾端）----
+                float spiralOffset = sin(vArcLen * 1.50 - uTime * 3.2 + vSeed) * (0.08 + 0.14 * age);
                 float coreDist = abs(vSide - spiralOffset);
-                float vortexNoise = fbm3(vec2(vArcLen * 0.45 - uTime * 0.25 + vSeed, vSide * 2.2 + vSeed * 0.37));
-                float coreSharp = mix(11.5, 3.0, pow(age, 0.70));
-                float vortexCore = exp(-coreDist * coreDist * coreSharp) * (1.0 - smoothstep(0.10, 0.48, age));
-                float vortexSheath = pow(max(0.0, 1.0 - absSide * absSide), 1.4)
-                        * smoothstep(0.20 + 0.38 * age, 0.85, vortexNoise + 0.32 * (1.0 - age))
-                        * (1.0 - smoothstep(0.18, 0.65, age));
-                float vortexDensity = (vortexCore * 0.92 + vortexSheath * 0.58);
 
-                // ---- Stage 2 & 3：团状翻涌尾迹云（Billowing Contrail Cloud）----
-                // 随时间缓慢飘散的云团坐标（低频云团决定凹凸外轮廓，高频细雾决定卷云丝质感）
-                vec2 cloudUv = vec2(vArcLen * 0.19 - uTime * 0.05 + vSeed * 1.3, vSide * 1.55 + vSeed * 0.41);
-                float cloudPuff = billowCloud(cloudUv);
-                float cloudWisp = fbm3(vec2(vArcLen * 0.52 + uTime * 0.08 + vSeed * 2.1, vSide * 3.1 - vSeed));
+                // 纵向细长流线水汽 + 细腻微雾
+                float stream = fbm3(vec2(vArcLen * 0.20 - uTime * 0.26 + vSeed, vSide * 4.4 + vSeed * 0.37));
+                float fine = vnoise(vec2(vArcLen * 0.62 - uTime * 0.16 + vSeed * 1.9, vSide * 7.8));
+                float wispField = stream * 0.72 + fine * 0.28;
 
-                // 凹凸不规则的云朵外缘（绝不是两条平行直线！）
-                float edgeWarp = (cloudPuff - 0.5) * 0.46 + (cloudWisp - 0.5) * 0.22;
-                float radialDist = absSide / max(0.35, 0.76 + edgeWarp);
-                float radialFalloff = smoothstep(1.0, 0.12, radialDist);
+                // 尾端无痕消散：外缘先向内柔化蒸发 + 纵向细丝拉长渐隐 + 五次 C2 归零
+                float rem = 1.0 - age;
+                float fadeCurve = quintic(rem) * (0.35 + 0.65 * rem);
+                float evapRadius = mix(1.0, 0.38, smoothstep(0.30, 1.0, age));
+                float rNorm = absSide / max(evapRadius, 0.1);
 
-                // 尾迹云随年龄先凝结增厚，后半段被湍流撕裂成离散卷云絮消散
-                float cloudField = cloudPuff * 0.68 + cloudWisp * 0.32;
-                float breakup = smoothstep(0.16 + 0.56 * pow(age, 0.92), 0.86, cloudField + 0.28 * (1.0 - age));
-                float cloudEnvelope = smoothstep(0.04, 0.22, age) * pow(1.0 - age, 1.15);
-                float contrailDensity = radialFalloff * breakup * cloudEnvelope * (0.78 + 0.45 * cloudPuff) * contrailAmt;
+                float coreSharp = mix(14.0, 4.0, pow(age, 0.62));
+                float core = exp(-coreDist * coreDist * coreSharp)
+                        * mix(1.0, 0.25 + 0.75 * stream, smoothstep(0.20, 0.85, age));
+                float sheath = smoothstep(1.0, 0.04, rNorm)
+                        * smoothstep(0.14 + 0.62 * pow(age, 1.10), 0.88, wispField + 0.34 * rem);
 
-                // 起头从翼尖丝滑浮现
-                float headFade = smoothstep(0.0, 0.36, vTipDist);
-                float combined = (vortexDensity * (1.0 - 0.35 * contrailPhase) + contrailDensity * 0.95)
-                        * headFade * vIntensity * uIntensityScale;
+                float headFade = smoothstep(0.0, 0.42, vTipDist);
+                float tailSafe = quintic(vTailCap);
+                float density = (core * 0.86 + sheath * 0.64) * fadeCurve * handoff * headFade * tailSafe
+                        * vIntensity * uIntensityScale;
 
-                float alpha = clamp(combined * 0.66, 0.0, 0.88) * depthSoft;
-                if (alpha < 0.003) {
+                float alpha = clamp(density * 0.78, 0.0, 0.88) * depthSoft;
+                if (alpha < 0.002) {
                     discard;
                 }
-
-                // ---- 3D 体积云光照（顶面受光暖白/金橙 + 云团底面/厚核天空冷蓝自阴影）----
-                float puffUp = billowCloud(cloudUv + vec2(0.0, 0.26));
-                float puffFwd = billowCloud(cloudUv + vec2(0.22, 0.0));
-                float slopeLight = clamp(0.55 + (cloudPuff - puffUp) * 1.45 + (cloudPuff - puffFwd) * 0.55
-                        + (0.35 - 0.35 * vSide), 0.0, 1.0);
-                // 云团厚处自阴影更有立体感，薄雾边缘透光发亮（银边散射 Silver Lining）
-                float silverLining = smoothstep(0.45, 0.95, radialDist) * (0.22 + 0.25 * cloudWisp);
-                float litFactor = clamp(slopeLight * 0.82 + silverLining, 0.0, 1.0);
-
-                vec3 vortexCol = mix(uVaporColor, uCoreTint, clamp(vortexCore * 0.8 + 0.15, 0.0, 1.0));
-                vec3 cloudCol = mix(uShadowColor, uCoreTint, litFactor);
-                vec3 finalColor = mix(vortexCol, cloudCol, clamp(contrailPhase, 0.0, 1.0));
-                finalColor *= (0.92 + 0.14 * cloudWisp);
-
-                fragColor = vec4(finalColor, alpha);
+                vec3 col = mix(uVaporColor, uCoreTint, clamp(core * 0.85 + 0.12, 0.0, 1.0));
+                col *= (0.93 + 0.12 * stream);
+                fragColor = vec4(col, alpha);
             }
             """;
 
-    private int program = -1;
-    private int vao = -1;
-    private int vbo = -1;
-    private int uniformViewProj = -1;
-    private int uniformSceneDepth = -1;
-    private int uniformInvProj = -1;
-    private int uniformInvView = -1;
-    private int uniformResolution = -1;
-    private int uniformReverseZ = -1;
-    private int uniformTime = -1;
-    private int uniformIntensityScale = -1;
-    private int uniformContrailAmount = -1;
-    private int uniformVaporColor = -1;
-    private int uniformCoreTint = -1;
-    private int uniformShadowColor = -1;
+    // =========================================================================
+    // Pass 2 Shaders: 真 3D 光线步进体积尾迹云（Volumetric Ray-Marched Contrail）
+    // =========================================================================
 
-    private FloatBuffer vertexBuffer = BufferUtils.createFloatBuffer(INITIAL_VERTEX_CAPACITY * FLOATS_PER_VERTEX);
-    private final List<IrisWingtipTrailCollector.TrailSample> scratchSamples = new ArrayList<>(512);
+    private static final String VOL_VS = """
+            #version 330 core
+            layout(location = 0) in vec3 aVertexPos;
+            layout(location = 1) in vec4 aP0R0;
+            layout(location = 2) in vec4 aP1R1;
+            layout(location = 3) in vec4 aN0Age0;
+            layout(location = 4) in vec4 aN1Age1;
+            layout(location = 5) in vec4 aMeta;  // x=arc0, y=arc1, z=contrailFactor, w=tailCap
+            layout(location = 6) in vec3 aExtra; // x=seed, y=intensity0, z=intensity1
+
+            uniform mat4 uViewProj;
+
+            out vec3 vCamRelPos;
+            flat out vec4 vP0R0;
+            flat out vec4 vP1R1;
+            flat out vec4 vN0Age0;
+            flat out vec4 vN1Age1;
+            flat out vec4 vMeta;
+            flat out vec3 vExtra;
+
+            void main() {
+                vCamRelPos = aVertexPos;
+                vP0R0 = aP0R0;
+                vP1R1 = aP1R1;
+                vN0Age0 = aN0Age0;
+                vN1Age1 = aN1Age1;
+                vMeta = aMeta;
+                vExtra = aExtra;
+                gl_Position = uViewProj * vec4(aVertexPos, 1.0);
+            }
+            """;
+
+    private static final String VOL_FS = """
+            #version 330 core
+            in vec3 vCamRelPos;
+            flat in vec4 vP0R0;
+            flat in vec4 vP1R1;
+            flat in vec4 vN0Age0;
+            flat in vec4 vN1Age1;
+            flat in vec4 vMeta;
+            flat in vec3 vExtra;
+
+            out vec4 fragColor;
+
+            uniform sampler2D uSceneDepth;
+            uniform mat4 uInvProj;
+            uniform mat4 uInvView;
+            uniform vec2 uResolution;
+            uniform int uReverseZ;
+            uniform float uTime;
+            uniform float uIntensityScale;
+            uniform vec3 uCamWorldPos;
+            uniform vec3 uSunDir;
+            uniform vec3 uSunColor;
+            uniform vec3 uShadowColor;
+
+            float quintic(float x) {
+                float t = clamp(x, 0.0, 1.0);
+                return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+            }
+
+            // 快速无周期 3D 哈希与平滑 3D 值噪声（完全锁定 3D 世界坐标，任意视角零旋转穿帮！）
+            float hash31(vec3 p) {
+                p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+                p += dot(p, p.yxz + 33.33);
+                return fract((p.x + p.y) * p.z);
+            }
+
+            float noise3D(vec3 p) {
+                vec3 i = floor(p);
+                vec3 f = fract(p);
+                vec3 u = f * f * (3.0 - 2.0 * f);
+                float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
+                float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
+                float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
+                float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
+                float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
+                float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
+                float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
+                float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
+                float nx00 = mix(n000, n100, u.x);
+                float nx10 = mix(n010, n110, u.x);
+                float nx01 = mix(n001, n101, u.x);
+                float nx11 = mix(n011, n111, u.x);
+                float nxy0 = mix(nx00, nx10, u.y);
+                float nxy1 = mix(nx01, nx11, u.y);
+                return mix(nxy0, nxy1, u.z);
+            }
+
+            /** 3 阶真 3D 积云 Billow 噪声：在 X/Y/Z 三维都形成蓬松饱满的云团鼓包！ */
+            float cloudBillow3D(vec3 p) {
+                float v = 0.0;
+                float amp = 0.56;
+                float norm = 0.0;
+                for (int i = 0; i < 3; i++) {
+                    float n = noise3D(p);
+                    float puff = 1.0 - abs(n * 2.0 - 1.0);
+                    puff = puff * puff * (1.35 - 0.35 * puff);
+                    v += amp * puff;
+                    norm += amp;
+                    p = p * 2.09 + vec3(17.1, -11.3, 9.7);
+                    amp *= 0.48;
+                }
+                return v / norm;
+            }
+
+            /** 廉价 1 阶 3D 云采样用于太阳方向阴影步进。 */
+            float cloudShadowSample(vec3 p) {
+                float n0 = noise3D(p);
+                float p0 = 1.0 - abs(n0 * 2.0 - 1.0);
+                float n1 = noise3D(p * 2.09 + vec3(17.1, -11.3, 9.7));
+                float p1 = 1.0 - abs(n1 * 2.0 - 1.0);
+                return p0 * 0.65 + p1 * 0.35;
+            }
+
+            /** Henyey-Greenstein 散射相位函数（太阳位于云后时呈现真实亮银边）。 */
+            float hgPhase(float cosTheta, float g) {
+                float g2 = g * g;
+                float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.08);
+                return (1.0 - g2) / (4.0 * 3.1415926 * pow(denom, 1.5));
+            }
+
+            void main() {
+                vec3 P0 = vP0R0.xyz;
+                float R0 = vP0R0.w;
+                vec3 P1 = vP1R1.xyz;
+                float R1 = vP1R1.w;
+                vec3 N0 = vN0Age0.xyz;
+                float age0 = vN0Age0.w;
+                vec3 N1 = vN1Age1.xyz;
+                float age1 = vN1Age1.w;
+                float contrailAmt = vMeta.z;
+                float tailCap = vMeta.w;
+                if (contrailAmt <= 0.005 || tailCap <= 0.001) {
+                    discard;
+                }
+
+                // 精确场景深度（depthtex1），被山体/飞机/建筑遮挡的部分准确截断。
+                vec2 screenUv = gl_FragCoord.xy / uResolution;
+                float rawDepth = texture(uSceneDepth, screenUv).r;
+                float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
+                float ndcZ = (uReverseZ != 0) ? (1.0 - rawDepth) * 2.0 - 1.0 : rawDepth * 2.0 - 1.0;
+                vec4 sceneView = uInvProj * vec4(screenUv * 2.0 - 1.0, ndcZ, 1.0);
+                bool isSky = !(sceneView.w > 1.0e-6 && abs(rawDepth - farValue) > 1.0e-7);
+                float tScene = isSky ? 1.0e9 : length(sceneView.xyz / sceneView.w);
+
+                vec3 camOrigin = (uInvView * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+                vec3 rd = normalize(vCamRelPos - camOrigin);
+                vec3 ro = camOrigin;
+
+                // ---- 1) 零重叠角平分端面裁剪：确保相邻两段体积云无缝拼接且绝不双重叠加！----
+                float tEnter = 0.0;
+                float tExit = tScene;
+
+                float d0 = dot(ro - P0, N0);
+                float v0 = dot(rd, N0);
+                if (abs(v0) < 1.0e-6) {
+                    if (d0 < 0.0) {
+                        discard;
+                    }
+                } else {
+                    float tPlane0 = -d0 / v0;
+                    if (v0 > 0.0) {
+                        tEnter = max(tEnter, tPlane0);
+                    } else {
+                        tExit = min(tExit, tPlane0);
+                    }
+                }
+
+                float d1 = dot(ro - P1, N1);
+                float v1 = dot(rd, N1);
+                if (abs(v1) < 1.0e-6) {
+                    if (d1 > 0.0) {
+                        discard;
+                    }
+                } else {
+                    float tPlane1 = -d1 / v1;
+                    if (v1 > 0.0) {
+                        tExit = min(tExit, tPlane1);
+                    } else {
+                        tEnter = max(tEnter, tPlane1);
+                    }
+                }
+                if (tExit <= tEnter + 1.0e-3) {
+                    discard;
+                }
+
+                // ---- 2) 解析射线-外接圆柱求交，把步进区间紧缩到真实云管内部 ----
+                vec3 segVec = P1 - P0;
+                float segLen = max(length(segVec), 1.0e-4);
+                vec3 axis = segVec / segLen;
+                float rMax = max(R0, R1) * 1.06;
+
+                vec3 oc = ro - P0;
+                vec3 rdPerp = rd - axis * dot(rd, axis);
+                vec3 ocPerp = oc - axis * dot(oc, axis);
+                float a = dot(rdPerp, rdPerp);
+                float b = dot(ocPerp, rdPerp);
+                float c = dot(ocPerp, ocPerp) - rMax * rMax;
+
+                if (a > 1.0e-7) {
+                    float disc = b * b - a * c;
+                    if (disc <= 0.0) {
+                        discard;
+                    }
+                    float sq = sqrt(disc);
+                    float tCyl0 = (-b - sq) / a;
+                    float tCyl1 = (-b + sq) / a;
+                    tEnter = max(tEnter, tCyl0);
+                    tExit = min(tExit, tCyl1);
+                } else if (c > 0.0) {
+                    discard;
+                }
+                if (tExit <= tEnter + 1.0e-3) {
+                    discard;
+                }
+
+                // ---- 3) 12 步 IGN 抖动真 3D 体积云光线步进（丝滑蓬松积云，无切片噪点）----
+                float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+                const int STEPS = 12;
+                float dt = (tExit - tEnter) / float(STEPS);
+
+                float cosSun = dot(rd, uSunDir);
+                float phaseBoost = 0.88 + 0.36 * clamp(hgPhase(cosSun, 0.48) * 1.9, 0.0, 1.1);
+                vec3 windDrift = vec3(uTime * 0.22, uTime * 0.03, uTime * 0.14);
+                vec3 seedOffset = vec3(vExtra.x * 1.7, vExtra.x * 0.9, vExtra.x * 2.3);
+
+                vec3 accumLight = vec3(0.0);
+                float transmittance = 1.0;
+
+                for (int k = 0; k < STEPS; k++) {
+                    float t = mix(tEnter, tExit, (float(k) + ign) / float(STEPS));
+                    vec3 pCam = ro + rd * t;
+                    vec3 rel = pCam - P0;
+                    float s = clamp(dot(rel, axis) / segLen, 0.0, 1.0);
+                    float localR = mix(R0, R1, s);
+                    vec3 radialVec = rel - axis * (s * segLen);
+                    float rDist = length(radialVec);
+                    float rNorm = rDist / max(localR, 0.05);
+                    if (rNorm >= 1.0) {
+                        continue;
+                    }
+
+                    float age = mix(age0, age1, s);
+                    float localIntensity = mix(vExtra.y, vExtra.z, s);
+                    vec3 pWorld = pCam + uCamWorldPos;
+                    // 略微沿水平方向舒展的 3D 蓬松积云频率（避免垂直条纹切片，更像真实高空卷云团）
+                    float noiseFreq = 0.21 / max(0.75, pow(localR * 0.35, 0.36));
+                    vec3 sampleCoord = pWorld * vec3(noiseFreq * 0.82, noiseFreq * 1.15, noiseFreq * 0.82) - windDrift + seedOffset;
+                    float billow = cloudBillow3D(sampleCoord);
+
+                    // 柔顺 3D 球状径向衰减 + 柔和羽化侵蚀（告别硬边镂空，尾端像真棉花糖卷云慢慢化进天空！）
+                    float baseShape = smoothstep(1.0, 0.08, rNorm);
+                    float rem = clamp(1.0 - age, 0.0, 1.0);
+                    float tailFade = quintic(rem) * quintic(tailCap);
+                    float growIn = smoothstep(0.02, 0.15, age);
+
+                    float erodeLow = 0.06 + 0.44 * pow(age, 1.10);
+                    float carved = smoothstep(erodeLow, 1.02, billow * 0.88 + 0.42 * baseShape * rem + 0.10);
+                    float density = baseShape * carved * growIn * tailFade * contrailAmt * localIntensity * uIntensityScale;
+                    if (density < 0.003) {
+                        continue;
+                    }
+
+                    float depthSoft = smoothstep(0.0, 0.5 + localR * 0.45, tScene - t);
+                    float sigma = density * 1.35 * depthSoft;
+
+                    // ---- 真 3D 太阳方向自阴影 + 柔和多散射 ----
+                    float shadowStep = max(0.95, localR * 0.62);
+                    vec3 pSunCam = pCam + uSunDir * shadowStep;
+                    vec3 sunRel = pSunCam - P0;
+                    float sunS = clamp(dot(sunRel, axis) / segLen, 0.0, 1.0);
+                    float sunR = length(sunRel - axis * (sunS * segLen)) / max(mix(R0, R1, sunS), 0.05);
+                    float sunBase = smoothstep(1.0, 0.12, sunR);
+                    float sunBillow = cloudShadowSample(sampleCoord + uSunDir * (shadowStep * noiseFreq));
+                    float shadowOcc = sunBase * smoothstep(erodeLow, 0.96, sunBillow * 0.88 + 0.32 * rem + 0.08) * contrailAmt;
+
+                    float sunTrans = exp(-shadowOcc * 1.55);
+                    float upLift = clamp(0.5 + 0.5 * (radialVec.y / max(localR, 0.1)), 0.0, 1.0);
+                    float lightAmt = clamp(sunTrans * 0.62 + upLift * 0.38, 0.0, 1.0);
+
+                    vec3 litCol = mix(uShadowColor, uSunColor * phaseBoost, lightAmt);
+                    litCol = min(litCol, vec3(1.03));
+
+                    float stepAlpha = 1.0 - exp(-sigma * dt);
+                    accumLight += transmittance * stepAlpha * litCol;
+                    transmittance *= (1.0 - stepAlpha);
+                    if (transmittance < 0.015) {
+                        break;
+                    }
+                }
+
+                float finalAlpha = 1.0 - transmittance;
+                if (finalAlpha < 0.002) {
+                    discard;
+                }
+                // Premultiplied alpha 输出（与 GL_ONE / GL_ONE_MINUS_SRC_ALPHA 严格匹配）
+                fragColor = vec4(accumLight, clamp(finalAlpha, 0.0, 0.96));
+            }
+            """;
+
+    private int ribbonProgram = -1;
+    private int ribbonVao = -1;
+    private int ribbonVbo = -1;
+    private int rUniformViewProj = -1;
+    private int rUniformSceneDepth = -1;
+    private int rUniformInvProj = -1;
+    private int rUniformInvView = -1;
+    private int rUniformResolution = -1;
+    private int rUniformReverseZ = -1;
+    private int rUniformTime = -1;
+    private int rUniformIntensityScale = -1;
+    private int rUniformVaporColor = -1;
+    private int rUniformCoreTint = -1;
+
+    private int volProgram = -1;
+    private int volVao = -1;
+    private int volVbo = -1;
+    private int vUniformViewProj = -1;
+    private int vUniformSceneDepth = -1;
+    private int vUniformInvProj = -1;
+    private int vUniformInvView = -1;
+    private int vUniformResolution = -1;
+    private int vUniformReverseZ = -1;
+    private int vUniformTime = -1;
+    private int vUniformIntensityScale = -1;
+    private int vUniformCamWorldPos = -1;
+    private int vUniformSunDir = -1;
+    private int vUniformSunColor = -1;
+    private int vUniformShadowColor = -1;
+
+    private FloatBuffer ribbonBuffer = BufferUtils.createFloatBuffer(INITIAL_RIBBON_VERTICES * RIBBON_FLOATS);
+    private FloatBuffer volBuffer = BufferUtils.createFloatBuffer(INITIAL_VOL_VERTICES * VOL_FLOATS);
+    private final List<IrisWingtipTrailCollector.TrailSample> scratchSamples = new ArrayList<>(1024);
+    private final List<VolNode> scratchVolNodes = new ArrayList<>(256);
     private final Matrix4f matrixScratch = new Matrix4f();
     private final FloatBuffer matrixBuffer = BufferUtils.createFloatBuffer(16);
+
     private boolean initialized;
     private boolean failed;
-    private boolean loggedFirstDraw;
+    private boolean loggedFirstRibbon;
+    private boolean loggedFirstVol;
+
+    private static final float[] COS_HEX = new float[PRISM_SIDES];
+    private static final float[] SIN_HEX = new float[PRISM_SIDES];
+
+    static {
+        for (int i = 0; i < PRISM_SIDES; i++) {
+            double ang = (Math.PI * 2.0D * i) / PRISM_SIDES;
+            COS_HEX[i] = (float) Math.cos(ang);
+            SIN_HEX[i] = (float) Math.sin(ang);
+        }
+    }
 
     private boolean ensureInitialized() {
         if (initialized) {
@@ -265,42 +585,82 @@ public final class IrisWingtipTrailRenderer {
             return false;
         }
         try {
-            int vs = GlShaders.compile(GL20.GL_VERTEX_SHADER, "mcoo_wingtip_trail.vsh", VERTEX_SHADER);
-            int fs = GlShaders.compile(GL20.GL_FRAGMENT_SHADER, "mcoo_wingtip_trail.fsh", FRAGMENT_SHADER);
-            program = GlShaders.link("mcoo_wingtip_trail", vs, fs);
-            uniformViewProj = GlStateManager._glGetUniformLocation(program, "uViewProj");
-            uniformSceneDepth = GlStateManager._glGetUniformLocation(program, "uSceneDepth");
-            uniformInvProj = GlStateManager._glGetUniformLocation(program, "uInvProj");
-            uniformInvView = GlStateManager._glGetUniformLocation(program, "uInvView");
-            uniformResolution = GlStateManager._glGetUniformLocation(program, "uResolution");
-            uniformReverseZ = GlStateManager._glGetUniformLocation(program, "uReverseZ");
-            uniformTime = GlStateManager._glGetUniformLocation(program, "uTime");
-            uniformIntensityScale = GlStateManager._glGetUniformLocation(program, "uIntensityScale");
-            uniformContrailAmount = GlStateManager._glGetUniformLocation(program, "uContrailAmount");
-            uniformVaporColor = GlStateManager._glGetUniformLocation(program, "uVaporColor");
-            uniformCoreTint = GlStateManager._glGetUniformLocation(program, "uCoreTint");
-            uniformShadowColor = GlStateManager._glGetUniformLocation(program, "uShadowColor");
+            // Pass 1: 翼尖扰流丝带
+            int rVs = GlShaders.compile(GL20.GL_VERTEX_SHADER, "mcoo_wingtip_trail.vsh", RIBBON_VS);
+            int rFs = GlShaders.compile(GL20.GL_FRAGMENT_SHADER, "mcoo_wingtip_trail.fsh", RIBBON_FS);
+            ribbonProgram = GlShaders.link("mcoo_wingtip_trail", rVs, rFs);
+            rUniformViewProj = GlStateManager._glGetUniformLocation(ribbonProgram, "uViewProj");
+            rUniformSceneDepth = GlStateManager._glGetUniformLocation(ribbonProgram, "uSceneDepth");
+            rUniformInvProj = GlStateManager._glGetUniformLocation(ribbonProgram, "uInvProj");
+            rUniformInvView = GlStateManager._glGetUniformLocation(ribbonProgram, "uInvView");
+            rUniformResolution = GlStateManager._glGetUniformLocation(ribbonProgram, "uResolution");
+            rUniformReverseZ = GlStateManager._glGetUniformLocation(ribbonProgram, "uReverseZ");
+            rUniformTime = GlStateManager._glGetUniformLocation(ribbonProgram, "uTime");
+            rUniformIntensityScale = GlStateManager._glGetUniformLocation(ribbonProgram, "uIntensityScale");
+            rUniformVaporColor = GlStateManager._glGetUniformLocation(ribbonProgram, "uVaporColor");
+            rUniformCoreTint = GlStateManager._glGetUniformLocation(ribbonProgram, "uCoreTint");
 
-            vao = GlStateManager._glGenVertexArrays();
-            vbo = GlStateManager._glGenBuffers();
-            if (program <= 0 || vao <= 0 || vbo <= 0 || uniformViewProj < 0 || uniformSceneDepth < 0) {
-                throw new IllegalStateException("翼尖涡流/尾迹云程序/VAO/VBO 创建失败");
-            }
-            int stride = FLOATS_PER_VERTEX * Float.BYTES;
-            GlStateManager._glBindVertexArray(vao);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
-            GlStateManager._vertexAttribPointer(0, 3, GL11.GL_FLOAT, false, stride, 0L);
+            ribbonVao = GlStateManager._glGenVertexArrays();
+            ribbonVbo = GlStateManager._glGenBuffers();
+            int rStride = RIBBON_FLOATS * Float.BYTES;
+            GlStateManager._glBindVertexArray(ribbonVao);
+            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, ribbonVbo);
+            GlStateManager._vertexAttribPointer(0, 3, GL11.GL_FLOAT, false, rStride, 0L);
             GlStateManager._enableVertexAttribArray(0);
-            GlStateManager._vertexAttribPointer(1, 4, GL11.GL_FLOAT, false, stride, 3L * Float.BYTES);
+            GlStateManager._vertexAttribPointer(1, 4, GL11.GL_FLOAT, false, rStride, 3L * Float.BYTES);
             GlStateManager._enableVertexAttribArray(1);
-            GlStateManager._vertexAttribPointer(2, 3, GL11.GL_FLOAT, false, stride, 7L * Float.BYTES);
+            GlStateManager._vertexAttribPointer(2, 4, GL11.GL_FLOAT, false, rStride, 7L * Float.BYTES);
             GlStateManager._enableVertexAttribArray(2);
+            GlStateManager._vertexAttribPointer(3, 1, GL11.GL_FLOAT, false, rStride, 11L * Float.BYTES);
+            GlStateManager._enableVertexAttribArray(3);
+
+            // Pass 2: 真 3D 体积尾迹云
+            int vVs = GlShaders.compile(GL20.GL_VERTEX_SHADER, "mcoo_volumetric_contrail.vsh", VOL_VS);
+            int vFs = GlShaders.compile(GL20.GL_FRAGMENT_SHADER, "mcoo_volumetric_contrail.fsh", VOL_FS);
+            volProgram = GlShaders.link("mcoo_volumetric_contrail", vVs, vFs);
+            vUniformViewProj = GlStateManager._glGetUniformLocation(volProgram, "uViewProj");
+            vUniformSceneDepth = GlStateManager._glGetUniformLocation(volProgram, "uSceneDepth");
+            vUniformInvProj = GlStateManager._glGetUniformLocation(volProgram, "uInvProj");
+            vUniformInvView = GlStateManager._glGetUniformLocation(volProgram, "uInvView");
+            vUniformResolution = GlStateManager._glGetUniformLocation(volProgram, "uResolution");
+            vUniformReverseZ = GlStateManager._glGetUniformLocation(volProgram, "uReverseZ");
+            vUniformTime = GlStateManager._glGetUniformLocation(volProgram, "uTime");
+            vUniformIntensityScale = GlStateManager._glGetUniformLocation(volProgram, "uIntensityScale");
+            vUniformCamWorldPos = GlStateManager._glGetUniformLocation(volProgram, "uCamWorldPos");
+            vUniformSunDir = GlStateManager._glGetUniformLocation(volProgram, "uSunDir");
+            vUniformSunColor = GlStateManager._glGetUniformLocation(volProgram, "uSunColor");
+            vUniformShadowColor = GlStateManager._glGetUniformLocation(volProgram, "uShadowColor");
+
+            volVao = GlStateManager._glGenVertexArrays();
+            volVbo = GlStateManager._glGenBuffers();
+            int vStride = VOL_FLOATS * Float.BYTES;
+            GlStateManager._glBindVertexArray(volVao);
+            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, volVbo);
+            GlStateManager._vertexAttribPointer(0, 3, GL11.GL_FLOAT, false, vStride, 0L);
+            GlStateManager._enableVertexAttribArray(0);
+            GlStateManager._vertexAttribPointer(1, 4, GL11.GL_FLOAT, false, vStride, 3L * Float.BYTES);
+            GlStateManager._enableVertexAttribArray(1);
+            GlStateManager._vertexAttribPointer(2, 4, GL11.GL_FLOAT, false, vStride, 7L * Float.BYTES);
+            GlStateManager._enableVertexAttribArray(2);
+            GlStateManager._vertexAttribPointer(3, 4, GL11.GL_FLOAT, false, vStride, 11L * Float.BYTES);
+            GlStateManager._enableVertexAttribArray(3);
+            GlStateManager._vertexAttribPointer(4, 4, GL11.GL_FLOAT, false, vStride, 15L * Float.BYTES);
+            GlStateManager._enableVertexAttribArray(4);
+            GlStateManager._vertexAttribPointer(5, 4, GL11.GL_FLOAT, false, vStride, 19L * Float.BYTES);
+            GlStateManager._enableVertexAttribArray(5);
+            GlStateManager._vertexAttribPointer(6, 3, GL11.GL_FLOAT, false, vStride, 23L * Float.BYTES);
+            GlStateManager._enableVertexAttribArray(6);
+
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+
+            if (ribbonProgram <= 0 || volProgram <= 0 || ribbonVao <= 0 || volVao <= 0) {
+                throw new IllegalStateException("翼尖扰流 / 体积尾迹云 GPU 资源创建失败");
+            }
             initialized = true;
             return true;
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] 翼尖涡流/尾迹云渲染器初始化失败", throwable);
+            LOGGER.error("[mcoo_light_iris_addon] 翼尖扰流 / 体积尾迹云渲染器初始化失败", throwable);
             destroy();
             failed = true;
             return false;
@@ -346,9 +706,9 @@ public final class IrisWingtipTrailRenderer {
         }
 
         Vec3 eye = camera.position();
-        float contrailAmount = IrisAddonConfig.flymeContrailAmount();
-        int vertexCount = buildRibbonMesh(eye, nowSec, contrailAmount);
-        if (vertexCount < 3) {
+        int ribbonVerts = buildRibbonMesh(eye, nowSec);
+        int volVerts = buildVolumetricContrailMesh(eye, nowSec);
+        if (ribbonVerts < 3 && volVerts < 3) {
             return;
         }
 
@@ -382,9 +742,10 @@ public final class IrisWingtipTrailRenderer {
         matrixScratch.set(projection).mul(viewMatrix);
 
         Vector3f vaporColor = new Vector3f();
-        Vector3f coreTint = new Vector3f();
+        Vector3f sunColor = new Vector3f();
         Vector3f shadowColor = new Vector3f();
-        computeAtmosphericColors(minecraft.level, vaporColor, coreTint, shadowColor);
+        Vector3f sunDir = new Vector3f();
+        computeAtmosphericLighting(minecraft.level, vaporColor, sunColor, shadowColor, sunDir);
 
         int previousFramebuffer = GlStateManager._getInteger(GL30.GL_FRAMEBUFFER_BINDING);
         try {
@@ -404,50 +765,86 @@ public final class IrisWingtipTrailRenderer {
             GlStateManager._colorMask(0, 0x7);
             GlStateManager._disableDepthTest();
             GlStateManager._depthMask(false);
-            GlStateManager._disableCull();
             GlStateManager._enableBlend(0);
-            GlStateManager._blendFuncSeparate(
-                    GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA,
-                    GL11.GL_ZERO, GL11.GL_ONE);
 
-            GlStateManager._glUseProgram(program);
-            matrixBuffer.clear();
-            matrixScratch.get(matrixBuffer);
-            GL20.glUniformMatrix4fv(uniformViewProj, false, matrixBuffer);
-            matrixBuffer.clear();
-            invProj.get(matrixBuffer);
-            GL20.glUniformMatrix4fv(uniformInvProj, false, matrixBuffer);
-            matrixBuffer.clear();
-            invView.get(matrixBuffer);
-            GL20.glUniformMatrix4fv(uniformInvView, false, matrixBuffer);
-            GL20.glUniform1i(uniformSceneDepth, 0);
-            GL20.glUniform2f(uniformResolution, (float) width, (float) height);
-            GL20.glUniform1i(uniformReverseZ, reverseZ ? 1 : 0);
-            GL20.glUniform1f(uniformTime, (float) (nowSec % 3600.0D));
-            GL20.glUniform1f(uniformIntensityScale, IrisAddonConfig.flymeTrailIntensity());
-            GL20.glUniform1f(uniformContrailAmount, contrailAmount);
-            GL20.glUniform3f(uniformVaporColor, vaporColor.x, vaporColor.y, vaporColor.z);
-            GL20.glUniform3f(uniformCoreTint, coreTint.x, coreTint.y, coreTint.z);
-            GL20.glUniform3f(uniformShadowColor, shadowColor.x, shadowColor.y, shadowColor.z);
+            // ---- Pass 1: 丝滑翼尖扰流丝带 ----
+            if (ribbonVerts >= 3) {
+                GlStateManager._disableCull();
+                GlStateManager._blendFuncSeparate(
+                        GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA,
+                        GL11.GL_ZERO, GL11.GL_ONE);
+                GlStateManager._glUseProgram(ribbonProgram);
+                uploadMat4(rUniformViewProj, matrixScratch);
+                uploadMat4(rUniformInvProj, invProj);
+                uploadMat4(rUniformInvView, invView);
+                GL20.glUniform1i(rUniformSceneDepth, 0);
+                GL20.glUniform2f(rUniformResolution, (float) width, (float) height);
+                GL20.glUniform1i(rUniformReverseZ, reverseZ ? 1 : 0);
+                GL20.glUniform1f(rUniformTime, (float) (nowSec % 3600.0D));
+                GL20.glUniform1f(rUniformIntensityScale, IrisAddonConfig.flymeTrailIntensity());
+                GL20.glUniform3f(rUniformVaporColor, vaporColor.x, vaporColor.y, vaporColor.z);
+                GL20.glUniform3f(rUniformCoreTint, sunColor.x, sunColor.y, sunColor.z);
 
-            GlStateManager._glBindVertexArray(vao);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
-            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, vertexBuffer, GL15.GL_STREAM_DRAW);
-            GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, vertexCount);
+                GlStateManager._glBindVertexArray(ribbonVao);
+                GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, ribbonVbo);
+                GL15.glBufferData(GL15.GL_ARRAY_BUFFER, ribbonBuffer, GL15.GL_STREAM_DRAW);
+                GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, ribbonVerts);
 
-            if (!loggedFirstDraw) {
-                loggedFirstDraw = true;
-                LOGGER.info("[mcoo_light_iris_addon] 飞机翼尖涡流→尾迹云 GPU Pass 已激活：ribbons={} vertices={} "
-                                + "intensity={} width={} length={} contrail={}",
-                        IrisWingtipTrailCollector.ribbons().size(), vertexCount,
-                        IrisAddonConfig.flymeTrailIntensity(),
-                        IrisAddonConfig.flymeTrailWidth(),
-                        IrisAddonConfig.flymeTrailLength(),
-                        contrailAmount);
+                if (!loggedFirstRibbon) {
+                    loggedFirstRibbon = true;
+                    LOGGER.info("[mcoo_light_iris_addon] 翼尖扰流丝带 Pass 已激活：ribbons={} verts={} cloudY={}",
+                            IrisWingtipTrailCollector.ribbons().size(), ribbonVerts,
+                            IrisPipelineAccess.shaderCloudHeight());
+                }
+            }
+
+            // ---- Pass 2: 真 3D 光线步进体积尾迹云（仅云高 - 20m 以上存在）----
+            if (volVerts >= 3) {
+                // 仅绘制六棱柱背面：相机无论在云外还是穿入云团内部，每条视线都精确触发一次体积光线步进！
+                GlStateManager._enableCull();
+                GL11.glCullFace(GL11.GL_FRONT);
+                // Premultiplied Beer-Lambert 体积云混合
+                GlStateManager._blendFuncSeparate(
+                        GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA,
+                        GL11.GL_ZERO, GL11.GL_ONE);
+
+                GlStateManager._glUseProgram(volProgram);
+                uploadMat4(vUniformViewProj, matrixScratch);
+                uploadMat4(vUniformInvProj, invProj);
+                uploadMat4(vUniformInvView, invView);
+                GL20.glUniform1i(vUniformSceneDepth, 0);
+                GL20.glUniform2f(vUniformResolution, (float) width, (float) height);
+                GL20.glUniform1i(vUniformReverseZ, reverseZ ? 1 : 0);
+                GL20.glUniform1f(vUniformTime, (float) (nowSec % 3600.0D));
+                GL20.glUniform1f(vUniformIntensityScale, IrisAddonConfig.flymeTrailIntensity());
+                // 世界坐标取模 4096 防止超远坐标下 float32 噪声精度退化
+                GL20.glUniform3f(vUniformCamWorldPos,
+                        (float) (eye.x - Math.floor(eye.x / 4096.0D) * 4096.0D),
+                        (float) (eye.y - Math.floor(eye.y / 4096.0D) * 4096.0D),
+                        (float) (eye.z - Math.floor(eye.z / 4096.0D) * 4096.0D));
+                GL20.glUniform3f(vUniformSunDir, sunDir.x, sunDir.y, sunDir.z);
+                GL20.glUniform3f(vUniformSunColor, sunColor.x, sunColor.y, sunColor.z);
+                GL20.glUniform3f(vUniformShadowColor, shadowColor.x, shadowColor.y, shadowColor.z);
+
+                GlStateManager._glBindVertexArray(volVao);
+                GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, volVbo);
+                GL15.glBufferData(GL15.GL_ARRAY_BUFFER, volBuffer, GL15.GL_STREAM_DRAW);
+                GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, volVerts);
+
+                if (!loggedFirstVol) {
+                    loggedFirstVol = true;
+                    LOGGER.info("[mcoo_light_iris_addon] 真 3D 体积尾迹云光线步进 Pass 已激活：verts={} cloudY={} "
+                                    + "contrail={} width={} length={}",
+                            volVerts, IrisPipelineAccess.shaderCloudHeight(),
+                            IrisAddonConfig.flymeContrailAmount(),
+                            IrisAddonConfig.flymeTrailWidth(),
+                            IrisAddonConfig.flymeTrailLength());
+                }
             }
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] 飞机翼尖涡流/尾迹云绘制失败（已捕获）", throwable);
+            LOGGER.error("[mcoo_light_iris_addon] 翼尖扰流 / 体积尾迹云绘制失败（已捕获）", throwable);
         } finally {
+            GL11.glCullFace(GL11.GL_BACK);
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
             GlStateManager._glUseProgram(0);
@@ -462,27 +859,38 @@ public final class IrisWingtipTrailRenderer {
         }
     }
 
-    /** 计算采样点经气动下洗 + Crow 双涡波浪不稳定性变形后的相机相对坐标。 */
+    private void uploadMat4(int location, Matrix4f mat) {
+        if (location < 0) {
+            return;
+        }
+        matrixBuffer.clear();
+        mat.get(matrixBuffer);
+        GL20.glUniformMatrix4fv(location, false, matrixBuffer);
+    }
+
+    // =========================================================================
+    // Geometry Builders
+    // =========================================================================
+
     private static void deformedCamRelPos(IrisWingtipTrailCollector.TrailSample s, float seed,
-                                          Vec3 eye, double nowSec, float contrailAmount, Vector3f out) {
+                                          Vec3 eye, double nowSec, Vector3f out) {
         float ageSec = (float) Math.max(0.0D, nowSec - s.birthTimeSec);
         float ageNorm = Math.min(1.0F, ageSec / Math.max(0.05F, s.lifetimeSec));
-        // 气动下洗：离翼尖越近下沉略快，进入尾迹云后趋于平缓悬浮在空中
         double downwash = -0.26D * ageSec / (1.0D + 0.14D * ageSec);
-        // 真实 Crow 不稳定性：尾迹云随年龄出现柔和的 3D 波浪起伏
-        float crowAmp = Math.min(contrailAmount, 1.5F) * 0.45F * (float) Math.pow(ageNorm, 1.35D);
-        double crowX = Math.sin(s.arcLength * 0.085D + seed) * crowAmp;
-        double crowY = Math.cos(s.arcLength * 0.065D + seed * 1.7D) * crowAmp * 0.65D;
-        double crowZ = Math.sin(s.arcLength * 0.075D + seed * 2.3D) * crowAmp;
+        float crowScale = 0.08F + Math.min(s.contrailFactor, 1.5F) * 0.78F;
+        float crowAmp = crowScale * (float) Math.pow(ageNorm, 1.25D);
+        double crowX = Math.sin(s.arcLength * 0.060D + seed) * crowAmp;
+        double crowY = Math.cos(s.arcLength * 0.048D + seed * 1.7D) * crowAmp * 0.65D;
+        double crowZ = Math.sin(s.arcLength * 0.055D + seed * 2.3D) * crowAmp;
         out.set(
                 (float) (s.x + crowX - eye.x),
                 (float) (s.y + downwash + crowY - eye.y),
                 (float) (s.z + crowZ - eye.z));
     }
 
-    /** 把所有活跃翼尖丝带展开成面向相机的连续三角形带（翼尖细涡核 → 膨胀尾迹云）。 */
-    private int buildRibbonMesh(Vec3 eye, double nowSec, float contrailAmount) {
-        vertexBuffer.clear();
+    /** Pass 1：构建丝滑翼尖扰流丝带（低空独立绘制，高空仅翼尖前段衔接体积尾迹云）。 */
+    private int buildRibbonMesh(Vec3 eye, double nowSec) {
+        ribbonBuffer.clear();
         int vertices = 0;
         float widthScale = IrisAddonConfig.flymeTrailWidth();
 
@@ -502,76 +910,317 @@ public final class IrisWingtipTrailRenderer {
             scratchSamples.clear();
             scratchSamples.addAll(ribbon.samples);
             int n = scratchSamples.size();
-            float headArc = scratchSamples.get(n - 1).arcLength;
 
-            for (int i = 0; i < n - 1; i++) {
-                IrisWingtipTrailCollector.TrailSample s0 = scratchSamples.get(i);
-                IrisWingtipTrailCollector.TrailSample s1 = scratchSamples.get(i + 1);
-                if (s0.segmentId != s1.segmentId) {
-                    continue;
+            int segStart = 0;
+            while (segStart < n) {
+                int segId = scratchSamples.get(segStart).segmentId;
+                int segEnd = segStart + 1;
+                while (segEnd < n && scratchSamples.get(segEnd).segmentId == segId) {
+                    segEnd++;
                 }
-                float ageSec0 = (float) Math.max(0.0D, nowSec - s0.birthTimeSec);
-                float ageSec1 = (float) Math.max(0.0D, nowSec - s1.birthTimeSec);
-                float age0 = Math.min(1.0F, ageSec0 / Math.max(0.05F, s0.lifetimeSec));
-                float age1 = Math.min(1.0F, ageSec1 / Math.max(0.05F, s1.lifetimeSec));
-                if (age0 >= 1.0F && age1 >= 1.0F) {
-                    continue;
+                int segLen = segEnd - segStart;
+                if (segLen >= 2) {
+                    float headArc = scratchSamples.get(segEnd - 1).arcLength;
+                    for (int i = segStart; i < segEnd - 1; i++) {
+                        IrisWingtipTrailCollector.TrailSample s0 = scratchSamples.get(i);
+                        IrisWingtipTrailCollector.TrailSample s1 = scratchSamples.get(i + 1);
+                        float age0 = Math.min(1.0F, (float) Math.max(0.0D, nowSec - s0.birthTimeSec) / Math.max(0.05F, s0.lifetimeSec));
+                        float age1 = Math.min(1.0F, (float) Math.max(0.0D, nowSec - s1.birthTimeSec) / Math.max(0.05F, s1.lifetimeSec));
+                        if (age0 >= 1.0F && age1 >= 1.0F) {
+                            continue;
+                        }
+                        // 高空尾迹云已接管的中后段跳过丝带绘制
+                        if (s0.contrailFactor > 0.01F && s1.contrailFactor > 0.01F && age0 > 0.25F && age1 > 0.25F) {
+                            continue;
+                        }
+
+                        deformedCamRelPos(s0, ribbon.seed, eye, nowSec, pPrev);
+                        deformedCamRelPos(s1, ribbon.seed, eye, nowSec, pCurr);
+
+                        computeTangent(scratchSamples, i, ribbon.seed, eye, nowSec, tA, tB, tangent);
+                        computeSide(pPrev, tangent, viewDir, sidePrev);
+                        computeTangent(scratchSamples, i + 1, ribbon.seed, eye, nowSec, tA, tB, tangent);
+                        computeSide(pCurr, tangent, viewDir, sideCurr);
+                        if (sidePrev.dot(sideCurr) < 0.0F) {
+                            sideCurr.negate();
+                        }
+
+                        float rawHalfW0 = computeVortexHalfWidth(s0, age0, widthScale);
+                        float rawHalfW1 = computeVortexHalfWidth(s1, age1, widthScale);
+                        // 远距子像素抗锯齿保底宽度：防止百米外细涡流裂成虚线，同时按比例衰减强度保持物理亮度一致
+                        float minHalfW0 = Math.max(0.05F, pPrev.length() * 0.0026F);
+                        float minHalfW1 = Math.max(0.05F, pCurr.length() * 0.0026F);
+                        float halfW0 = Math.max(rawHalfW0, minHalfW0);
+                        float halfW1 = Math.max(rawHalfW1, minHalfW1);
+                        float cov0 = s0.intensity * Math.min(1.0F, (rawHalfW0 / halfW0) * 1.15F);
+                        float cov1 = s1.intensity * Math.min(1.0F, (rawHalfW1 / halfW1) * 1.15F);
+                        float distTip0 = Math.max(0.0F, headArc - s0.arcLength);
+                        float distTip1 = Math.max(0.0F, headArc - s1.arcLength);
+                        float tailCap0 = Math.min(1.0F, (float) (i - segStart) / Math.max(1.0F, (segLen - 1) * 0.16F));
+                        float tailCap1 = Math.min(1.0F, (float) (i + 1 - segStart) / Math.max(1.0F, (segLen - 1) * 0.16F));
+
+                        ensureRibbonCapacity(vertices + 6);
+                        putRibbonVertex(pPrev.x - sidePrev.x * halfW0, pPrev.y - sidePrev.y * halfW0, pPrev.z - sidePrev.z * halfW0,
+                                s0.arcLength, -1.0F, age0, cov0, distTip0, ribbon.seed, halfW0, s0.contrailFactor, tailCap0);
+                        putRibbonVertex(pPrev.x + sidePrev.x * halfW0, pPrev.y + sidePrev.y * halfW0, pPrev.z + sidePrev.z * halfW0,
+                                s0.arcLength, +1.0F, age0, cov0, distTip0, ribbon.seed, halfW0, s0.contrailFactor, tailCap0);
+                        putRibbonVertex(pCurr.x + sideCurr.x * halfW1, pCurr.y + sideCurr.y * halfW1, pCurr.z + sideCurr.z * halfW1,
+                                s1.arcLength, +1.0F, age1, cov1, distTip1, ribbon.seed, halfW1, s1.contrailFactor, tailCap1);
+
+                        putRibbonVertex(pPrev.x - sidePrev.x * halfW0, pPrev.y - sidePrev.y * halfW0, pPrev.z - sidePrev.z * halfW0,
+                                s0.arcLength, -1.0F, age0, cov0, distTip0, ribbon.seed, halfW0, s0.contrailFactor, tailCap0);
+                        putRibbonVertex(pCurr.x + sideCurr.x * halfW1, pCurr.y + sideCurr.y * halfW1, pCurr.z + sideCurr.z * halfW1,
+                                s1.arcLength, +1.0F, age1, cov1, distTip1, ribbon.seed, halfW1, s1.contrailFactor, tailCap1);
+                        putRibbonVertex(pCurr.x - sideCurr.x * halfW1, pCurr.y - sideCurr.y * halfW1, pCurr.z - sideCurr.z * halfW1,
+                                s1.arcLength, -1.0F, age1, cov1, distTip1, ribbon.seed, halfW1, s1.contrailFactor, tailCap1);
+                        vertices += 6;
+                    }
                 }
-
-                deformedCamRelPos(s0, ribbon.seed, eye, nowSec, contrailAmount, pPrev);
-                deformedCamRelPos(s1, ribbon.seed, eye, nowSec, contrailAmount, pCurr);
-
-                computeTangent(scratchSamples, i, ribbon.seed, eye, nowSec, contrailAmount, tA, tB, tangent);
-                computeSide(pPrev, tangent, viewDir, sidePrev);
-                computeTangent(scratchSamples, i + 1, ribbon.seed, eye, nowSec, contrailAmount, tA, tB, tangent);
-                computeSide(pCurr, tangent, viewDir, sideCurr);
-                if (sidePrev.dot(sideCurr) < 0.0F) {
-                    sideCurr.negate();
-                }
-
-                // 翼尖紧致涡核（~0.1 格）平滑膨胀为宽阔翻涌尾迹云（可达 1.8~3.5 格宽！）
-                float halfW0 = computeHalfWidth(s0.baseRadius, age0, contrailAmount, widthScale);
-                float halfW1 = computeHalfWidth(s1.baseRadius, age1, contrailAmount, widthScale);
-                float distTip0 = Math.max(0.0F, headArc - s0.arcLength);
-                float distTip1 = Math.max(0.0F, headArc - s1.arcLength);
-
-                ensureCapacity(vertices + 6);
-                putVertex(pPrev.x - sidePrev.x * halfW0, pPrev.y - sidePrev.y * halfW0, pPrev.z - sidePrev.z * halfW0,
-                        s0.arcLength, -1.0F, age0, s0.intensity, distTip0, ribbon.seed, halfW0);
-                putVertex(pPrev.x + sidePrev.x * halfW0, pPrev.y + sidePrev.y * halfW0, pPrev.z + sidePrev.z * halfW0,
-                        s0.arcLength, +1.0F, age0, s0.intensity, distTip0, ribbon.seed, halfW0);
-                putVertex(pCurr.x + sideCurr.x * halfW1, pCurr.y + sideCurr.y * halfW1, pCurr.z + sideCurr.z * halfW1,
-                        s1.arcLength, +1.0F, age1, s1.intensity, distTip1, ribbon.seed, halfW1);
-
-                putVertex(pPrev.x - sidePrev.x * halfW0, pPrev.y - sidePrev.y * halfW0, pPrev.z - sidePrev.z * halfW0,
-                        s0.arcLength, -1.0F, age0, s0.intensity, distTip0, ribbon.seed, halfW0);
-                putVertex(pCurr.x + sideCurr.x * halfW1, pCurr.y + sideCurr.y * halfW1, pCurr.z + sideCurr.z * halfW1,
-                        s1.arcLength, +1.0F, age1, s1.intensity, distTip1, ribbon.seed, halfW1);
-                putVertex(pCurr.x - sideCurr.x * halfW1, pCurr.y - sideCurr.y * halfW1, pCurr.z - sideCurr.z * halfW1,
-                        s1.arcLength, -1.0F, age1, s1.intensity, distTip1, ribbon.seed, halfW1);
-                vertices += 6;
+                segStart = segEnd;
             }
         }
-        vertexBuffer.flip();
+        ribbonBuffer.flip();
         return vertices;
     }
 
-    private static float computeHalfWidth(float baseRadius, float ageNorm, float contrailAmount, float widthScale) {
-        float vortexExpand = 1.0F + 2.8F * (float) Math.pow(ageNorm, 0.85D);
-        float contrailExpand = contrailAmount * 17.5F * (float) Math.pow(ageNorm, 1.12D);
-        return baseRadius * (vortexExpand + contrailExpand) * widthScale;
+    /**
+     * Pass 2：构建真 3D 体积尾迹云六棱柱包围体（仅 {@code contrailFactor > 0.01} 的高空段）。
+     * 每段用相邻切线的角平分端面 {@code (N0, N1)} 裁剪，彻底做到零间隙、零双重叠加！
+     */
+    private int buildVolumetricContrailMesh(Vec3 eye, double nowSec) {
+        volBuffer.clear();
+        int vertices = 0;
+        float widthScale = IrisAddonConfig.flymeTrailWidth();
+
+        Vector3f posScratch = new Vector3f();
+        Vector3f u0 = new Vector3f();
+        Vector3f v0 = new Vector3f();
+        Vector3f u1 = new Vector3f();
+        Vector3f v1 = new Vector3f();
+        Vector3f[] ring0 = new Vector3f[PRISM_SIDES];
+        Vector3f[] ring1 = new Vector3f[PRISM_SIDES];
+        for (int s = 0; s < PRISM_SIDES; s++) {
+            ring0[s] = new Vector3f();
+            ring1[s] = new Vector3f();
+        }
+
+        for (IrisWingtipTrailCollector.TrailRibbon ribbon : IrisWingtipTrailCollector.ribbons()) {
+            if (ribbon.samples.size() < 2) {
+                continue;
+            }
+            scratchSamples.clear();
+            scratchSamples.addAll(ribbon.samples);
+            int n = scratchSamples.size();
+
+            int segStart = 0;
+            while (segStart < n) {
+                int segId = scratchSamples.get(segStart).segmentId;
+                int segEnd = segStart + 1;
+                while (segEnd < n && scratchSamples.get(segEnd).segmentId == segId) {
+                    segEnd++;
+                }
+                // 把该连续段中 contrailFactor > 0.01 的采样点按 VOL_MERGE_SPACING 抽取成平滑 3D 体积节点
+                scratchVolNodes.clear();
+                float lastAcceptedArc = -1.0E9F;
+                int segLen = segEnd - segStart;
+                for (int i = segStart; i < segEnd; i++) {
+                    IrisWingtipTrailCollector.TrailSample s = scratchSamples.get(i);
+                    boolean isLast = (i == segEnd - 1);
+                    if (s.contrailFactor <= 0.008F) {
+                        // 若离开云层高度，把已积累的节点先发射掉
+                        if (scratchVolNodes.size() >= 2) {
+                            vertices = emitVolumetricChain(scratchVolNodes, ribbon.seed, vertices,
+                                    u0, v0, u1, v1, ring0, ring1);
+                        }
+                        scratchVolNodes.clear();
+                        lastAcceptedArc = -1.0E9F;
+                        continue;
+                    }
+                    float age = Math.min(1.0F, (float) Math.max(0.0D, nowSec - s.birthTimeSec) / Math.max(0.05F, s.lifetimeSec));
+                    if (age >= 1.0F && !isLast) {
+                        continue;
+                    }
+                    // 靠近翼尖前段更密（1.6 格），后段大云团 4.2 格一段，省面又平滑
+                    float minSpacing = age < 0.14F ? 1.6F : VOL_MERGE_SPACING;
+                    if (!scratchVolNodes.isEmpty() && !isLast && (s.arcLength - lastAcceptedArc) < minSpacing) {
+                        continue;
+                    }
+                    deformedCamRelPos(s, ribbon.seed, eye, nowSec, posScratch);
+                    float radius = computeContrailVolumeRadius(s, age, widthScale);
+                    float tailCap = Math.min(1.0F, (float) (i - segStart) / Math.max(1.0F, (segLen - 1) * 0.16F));
+                    scratchVolNodes.add(new VolNode(
+                            posScratch.x, posScratch.y, posScratch.z,
+                            radius, age, s.arcLength, s.contrailFactor, tailCap, s.intensity));
+                    lastAcceptedArc = s.arcLength;
+                }
+                if (scratchVolNodes.size() >= 2) {
+                    vertices = emitVolumetricChain(scratchVolNodes, ribbon.seed, vertices,
+                            u0, v0, u1, v1, ring0, ring1);
+                }
+                segStart = segEnd;
+            }
+        }
+        volBuffer.flip();
+        return vertices;
+    }
+
+    private int emitVolumetricChain(List<VolNode> nodes, float seed, int vertices,
+                                    Vector3f u0, Vector3f v0, Vector3f u1, Vector3f v1,
+                                    Vector3f[] ring0, Vector3f[] ring1) {
+        int count = nodes.size();
+        // 计算每个节点的平滑角平分切线（作为相邻两段共享的端面法线 N0 / N1）
+        Vector3f[] normals = new Vector3f[count];
+        for (int i = 0; i < count; i++) {
+            VolNode prev = nodes.get(Math.max(0, i - 1));
+            VolNode next = nodes.get(Math.min(count - 1, i + 1));
+            Vector3f dir = new Vector3f(next.x - prev.x, next.y - prev.y, next.z - prev.z);
+            if (dir.lengthSquared() < 1.0E-8F) {
+                dir.set(0.0F, 0.0F, 1.0F);
+            } else {
+                dir.normalize();
+            }
+            normals[i] = dir;
+        }
+
+        for (int i = 0; i < count - 1; i++) {
+            VolNode a = nodes.get(i);
+            VolNode b = nodes.get(i + 1);
+            float dx = b.x - a.x;
+            float dy = b.y - a.y;
+            float dz = b.z - a.z;
+            if (dx * dx + dy * dy + dz * dz < 1.0E-4F) {
+                continue;
+            }
+            Vector3f n0 = normals[i];
+            Vector3f n1 = normals[i + 1];
+            // 防止极端急折时两平分面夹角反向
+            if (n0.dot(dx, dy, dz) < 0.0F) {
+                n0 = new Vector3f(dx, dy, dz).normalize();
+            }
+            if (n1.dot(dx, dy, dz) < 0.0F) {
+                n1 = new Vector3f(dx, dy, dz).normalize();
+            }
+
+            // 六棱柱外接半径略大于实际云半径（1/cos(30°) = 1.155，留足 1.24 倍包住整根圆柱体积）
+            float boundR0 = Math.max(0.25F, a.radius * 1.24F);
+            float boundR1 = Math.max(0.25F, b.radius * 1.24F);
+            buildOrthoBasis(n0, u0, v0);
+            // 平行传输让 ring1 与 ring0 不扭转
+            u1.set(u0).fma(-u0.dot(n1), n1);
+            if (u1.lengthSquared() < 1.0E-6F) {
+                buildOrthoBasis(n1, u1, v1);
+            } else {
+                u1.normalize();
+                v1.set(n1).cross(u1).normalize();
+            }
+
+            for (int k = 0; k < PRISM_SIDES; k++) {
+                float c = COS_HEX[k];
+                float s = SIN_HEX[k];
+                ring0[k].set(
+                        a.x + (u0.x * c + v0.x * s) * boundR0,
+                        a.y + (u0.y * c + v0.y * s) * boundR0,
+                        a.z + (u0.z * c + v0.z * s) * boundR0);
+                ring1[k].set(
+                        b.x + (u1.x * c + v1.x * s) * boundR1,
+                        b.y + (u1.y * c + v1.y * s) * boundR1,
+                        b.z + (u1.z * c + v1.z * s) * boundR1);
+            }
+
+            float segContrail = 0.5F * (a.contrail + b.contrail);
+            float segTailCap = Math.min(a.tailCap, b.tailCap);
+
+            // 6 个侧面（12 三角形）+ 2 端盖（8 三角形）= 20 三角形 = 60 顶点
+            // 统一按“从外部看为 CCW 逆时针”绕序，确保 GL_CULL_FACE(GL_FRONT) 精准只画背面！
+            ensureVolCapacity(vertices + 60);
+            for (int k = 0; k < PRISM_SIDES; k++) {
+                int kn = (k + 1) % PRISM_SIDES;
+                Vector3f r0a = ring0[k];
+                Vector3f r0b = ring0[kn];
+                Vector3f r1a = ring1[k];
+                Vector3f r1b = ring1[kn];
+                // 侧面外法线朝外（v0 × n0 = +u0）：r0a -> r0b -> r1b 和 r0a -> r1b -> r1a 为 CCW 外正面，
+                // 配合 GL_CULL_FACE(GL_FRONT) 精准只绘制背面（穿云内部同样有效）！
+                putVolTri(r0a, r0b, r1b, a, b, n0, n1, segContrail, segTailCap, seed);
+                putVolTri(r0a, r1b, r1a, a, b, n0, n1, segContrail, segTailCap, seed);
+                vertices += 6;
+            }
+            // 后端盖（朝 -n0 方向为外）与前端盖（朝 +n1 方向为外）
+            for (int k = 1; k < PRISM_SIDES - 1; k++) {
+                putVolTri(ring0[0], ring0[k + 1], ring0[k], a, b, n0, n1, segContrail, segTailCap, seed);
+                putVolTri(ring1[0], ring1[k], ring1[k + 1], a, b, n0, n1, segContrail, segTailCap, seed);
+                vertices += 6;
+            }
+        }
+        return vertices;
+    }
+
+    private void putVolTri(Vector3f pA, Vector3f pB, Vector3f pC,
+                           VolNode a, VolNode b, Vector3f n0, Vector3f n1,
+                           float contrail, float tailCap, float seed) {
+        putVolVertex(pA, a, b, n0, n1, contrail, tailCap, seed);
+        putVolVertex(pB, a, b, n0, n1, contrail, tailCap, seed);
+        putVolVertex(pC, a, b, n0, n1, contrail, tailCap, seed);
+    }
+
+    private void putVolVertex(Vector3f v, VolNode a, VolNode b, Vector3f n0, Vector3f n1,
+                              float contrail, float tailCap, float seed) {
+        volBuffer.put(v.x).put(v.y).put(v.z)
+                .put(a.x).put(a.y).put(a.z).put(a.radius)
+                .put(b.x).put(b.y).put(b.z).put(b.radius)
+                .put(n0.x).put(n0.y).put(n0.z).put(a.age)
+                .put(n1.x).put(n1.y).put(n1.z).put(b.age)
+                .put(a.arc).put(b.arc).put(contrail).put(tailCap)
+                .put(seed).put(a.intensity).put(b.intensity);
+    }
+
+    private static float computeVortexHalfWidth(IrisWingtipTrailCollector.TrailSample s, float ageNorm, float widthScale) {
+        float vortexTaper = 1.0F - 0.35F * smoothstep(0.48F, 1.0F, ageNorm);
+        return s.baseRadius * (1.25F + 3.6F * (float) Math.pow(ageNorm, 0.72D)) * vortexTaper * widthScale;
+    }
+
+    /**
+     * 真 3D 体积尾迹云半径演化：
+     * 前 40% 生命周期就迅速膨胀至 {@code 0.45 × wingSpan}（单侧直径约 90% 翼展，例如 10.5 格翼展单侧粗达 9.5 格！），
+     * 双侧巨幅尾迹云中间只保留极窄的翻涌云缝（远小于单侧尾迹云自身粗细！）。
+     */
+    private static float computeContrailVolumeRadius(IrisWingtipTrailCollector.TrailSample s, float ageNorm, float widthScale) {
+        float targetRadius = Math.max(3.6F, s.wingSpan * 0.45F) * Math.min(s.contrailFactor, 1.6F);
+        float expand = (float) Math.pow(smoothstep(0.015F, 0.44F, ageNorm), 0.62D);
+        // 尾端再缓慢扩散 25% 变成松散高空卷云
+        float lateSpread = 1.0F + 0.25F * smoothstep(0.45F, 1.0F, ageNorm);
+        return (s.baseRadius * 1.5F + targetRadius * expand * lateSpread) * widthScale;
+    }
+
+    private static void buildOrthoBasis(Vector3f normal, Vector3f uOut, Vector3f vOut) {
+        if (Math.abs(normal.y) < 0.9F) {
+            uOut.set(0.0F, 1.0F, 0.0F).cross(normal).normalize();
+        } else {
+            uOut.set(1.0F, 0.0F, 0.0F).cross(normal).normalize();
+        }
+        vOut.set(normal).cross(uOut).normalize();
+    }
+
+    /** 支持递增与递减（edge0 > edge1）的标准 GLSL smoothstep！ */
+    private static float smoothstep(float edge0, float edge1, float x) {
+        float denom = edge1 - edge0;
+        if (Math.abs(denom) < 1.0E-5F) {
+            return x >= edge1 ? 1.0F : 0.0F;
+        }
+        float t = Math.max(0.0F, Math.min(1.0F, (x - edge0) / denom));
+        return t * t * (3.0F - 2.0F * t);
     }
 
     private static void computeTangent(List<IrisWingtipTrailCollector.TrailSample> list, int idx, float seed,
-                                       Vec3 eye, double nowSec, float contrailAmount,
+                                       Vec3 eye, double nowSec,
                                        Vector3f scratchA, Vector3f scratchB, Vector3f out) {
         IrisWingtipTrailCollector.TrailSample cur = list.get(idx);
         IrisWingtipTrailCollector.TrailSample prev = (idx > 0 && list.get(idx - 1).segmentId == cur.segmentId)
                 ? list.get(idx - 1) : cur;
         IrisWingtipTrailCollector.TrailSample next = (idx + 1 < list.size() && list.get(idx + 1).segmentId == cur.segmentId)
                 ? list.get(idx + 1) : cur;
-        deformedCamRelPos(prev, seed, eye, nowSec, contrailAmount, scratchA);
-        deformedCamRelPos(next, seed, eye, nowSec, contrailAmount, scratchB);
+        deformedCamRelPos(prev, seed, eye, nowSec, scratchA);
+        deformedCamRelPos(next, seed, eye, nowSec, scratchB);
         out.set(scratchB).sub(scratchA);
         if (out.lengthSquared() < 1.0E-8F) {
             out.set(0.0F, 0.0F, 1.0F);
@@ -597,92 +1246,147 @@ public final class IrisWingtipTrailRenderer {
         out.normalize();
     }
 
-    private void ensureCapacity(int requiredVertices) {
-        int requiredFloats = requiredVertices * FLOATS_PER_VERTEX;
-        if (vertexBuffer.capacity() >= requiredFloats) {
+    private void ensureRibbonCapacity(int requiredVertices) {
+        int requiredFloats = requiredVertices * RIBBON_FLOATS;
+        if (ribbonBuffer.capacity() >= requiredFloats) {
             return;
         }
-        int newCapacity = Math.max(requiredFloats, vertexBuffer.capacity() * 2);
+        int newCapacity = Math.max(requiredFloats, ribbonBuffer.capacity() * 2);
         FloatBuffer grown = BufferUtils.createFloatBuffer(newCapacity);
-        vertexBuffer.flip();
-        grown.put(vertexBuffer);
-        vertexBuffer = grown;
+        ribbonBuffer.flip();
+        grown.put(ribbonBuffer);
+        ribbonBuffer = grown;
     }
 
-    private void putVertex(float x, float y, float z, float arcLen, float side,
-                           float ageNorm, float intensity, float tipDist, float seed, float halfW) {
-        vertexBuffer.put(x).put(y).put(z)
+    private void ensureVolCapacity(int requiredVertices) {
+        int requiredFloats = requiredVertices * VOL_FLOATS;
+        if (volBuffer.capacity() >= requiredFloats) {
+            return;
+        }
+        int newCapacity = Math.max(requiredFloats, volBuffer.capacity() * 2);
+        FloatBuffer grown = BufferUtils.createFloatBuffer(newCapacity);
+        volBuffer.flip();
+        grown.put(volBuffer);
+        volBuffer = grown;
+    }
+
+    private void putRibbonVertex(float x, float y, float z, float arcLen, float side,
+                                 float ageNorm, float intensity, float tipDist, float seed,
+                                 float halfW, float contrailFactor, float tailCap) {
+        ribbonBuffer.put(x).put(y).put(z)
                 .put(arcLen).put(side).put(ageNorm).put(intensity)
-                .put(tipDist).put(seed).put(halfW);
+                .put(tipDist).put(seed).put(halfW).put(contrailFactor)
+                .put(tailCap);
     }
 
-    /**
-     * 根据昼夜/黄昏计算三组大气云色：
-     * <ul>
-     *   <li>{@code coreOut}：云团向阳高光面（正午洁白、黄昏暖金粉、夜晚月光银白）；</li>
-     *   <li>{@code vaporOut}：翼尖水汽中间色；</li>
-     *   <li>{@code shadowOut}：尾迹云厚核/底面天空冷阴影（白天冷灰蓝、黄昏紫灰、夜晚深银蓝）。</li>
-     * </ul>
-     */
-    private static void computeAtmosphericColors(ClientLevel level,
-                                                 Vector3f vaporOut, Vector3f coreOut, Vector3f shadowOut) {
-        int skyDarken = level != null ? level.getSkyDarken() : 0;
-        float night = Math.max(0.0F, Math.min(1.0F, skyDarken / 11.0F));
-        float sunset = Math.max(0.0F, 1.0F - Math.abs(night - 0.45F) / 0.35F);
+    private static void computeAtmosphericLighting(ClientLevel level,
+                                                   Vector3f vaporOut, Vector3f sunColOut,
+                                                   Vector3f shadowOut, Vector3f sunDirOut) {
+        long ticks = level != null ? ((level.getOverworldClockTime() % 24000L) + 24000L) % 24000L : 6000L;
+        double sunAngle = (ticks / 24000.0D) * Math.PI * 2.0D;
+        float rawSunX = (float) Math.cos(sunAngle);
+        float rawSunY = (float) Math.sin(sunAngle);
+        float rawSunZ = 0.22F;
 
-        // 翼尖水汽基色
-        float vr = 0.96F * (1.0F - night) + 0.52F * night;
-        float vg = 0.97F * (1.0F - night) + 0.60F * night;
-        float vb = 1.00F * (1.0F - night) + 0.76F * night;
-        vr = Math.min(1.0F, vr + sunset * 0.16F);
-        vg = Math.min(1.0F, vg + sunset * 0.02F);
-        vb = Math.max(0.32F, vb - sunset * 0.16F);
+        // 太阳高度角：白昼 (rawSunY > 0.12)、黄金日出/日落 (-0.18..0.28)、深夜 (rawSunY < -0.18)
+        float night = smoothstep(-0.08F, -0.32F, rawSunY);
+        float sunset = smoothstep(0.36F, 0.00F, Math.abs(rawSunY + 0.03F)) * (1.0F - smoothstep(-0.14F, -0.32F, rawSunY));
+
+        float sx = rawSunX;
+        float sy = rawSunY;
+        float sz = rawSunZ;
+        if (sy < 0.08F) {
+            sx = -sx;
+            sy = Math.max(0.28F, -sy);
+            sz = -sz;
+        }
+        sunDirOut.set(sx, sy, sz).normalize();
+
+        // 翼尖扰流基色：白天洁白、黄昏暖金杏、夜晚月光银蓝
+        float vr = 0.98F * (1.0F - night) + 0.58F * night;
+        float vg = 0.98F * (1.0F - night) + 0.65F * night;
+        float vb = 1.00F * (1.0F - night) + 0.80F * night;
+        vr = Math.min(1.02F, vr * (1.0F - 0.02F * sunset) + 0.08F * sunset);
+        vg = vg * (1.0F - 0.18F * sunset) + 0.04F * sunset;
+        vb = vb * (1.0F - 0.36F * sunset);
         vaporOut.set(vr, vg, vb);
 
-        // 向阳面高光（黄昏染出迷人金橙玫瑰色）
-        float cr = Math.min(1.0F, vr * 1.04F + 0.04F + sunset * 0.08F);
-        float cg = Math.min(1.0F, vg * 1.02F + 0.03F - sunset * 0.02F);
-        float cb = Math.min(1.0F, vb * 1.00F + 0.02F - sunset * 0.06F);
-        coreOut.set(cr, cg, cb);
+        // 3D 尾迹云向阳顶面：正午乳白 / 黄昏金杏霞光（与 Complementary 日落云海无缝融合！）
+        float dayR = 1.00F, dayG = 0.99F, dayB = 0.98F;
+        float setR = 1.00F, setG = 0.82F, setB = 0.64F;
+        float nitR = 0.62F, nitG = 0.70F, nitB = 0.86F;
+        float cr = (dayR * (1.0F - sunset) + setR * sunset) * (1.0F - night) + nitR * night;
+        float cg = (dayG * (1.0F - sunset) + setG * sunset) * (1.0F - night) + nitG * night;
+        float cb = (dayB * (1.0F - sunset) + setB * sunset) * (1.0F - night) + nitB * night;
+        sunColOut.set(cr, cg, cb);
 
-        // 云团背阴底面（冷蓝灰阴影赋予强烈 3D 体积感）
-        float sr = 0.72F * (1.0F - night) + 0.30F * night + sunset * 0.06F;
-        float sg = 0.78F * (1.0F - night) + 0.36F * night - sunset * 0.04F;
-        float sb = 0.89F * (1.0F - night) + 0.50F * night + sunset * 0.04F;
-        shadowOut.set(
-                Math.max(0.0F, Math.min(1.0F, sr)),
-                Math.max(0.0F, Math.min(1.0F, sg)),
-                Math.max(0.0F, Math.min(1.0F, sb)));
+        // 3D 尾迹云背阴云腹：白天柔和冷灰蓝 / 黄昏暖杏玫瑰影 / 夜晚深银蓝
+        float sDayR = 0.82F, sDayG = 0.85F, sDayB = 0.91F;
+        float sSetR = 0.84F, sSetG = 0.66F, sSetB = 0.58F;
+        float sNitR = 0.36F, sNitG = 0.42F, sNitB = 0.56F;
+        float sr = (sDayR * (1.0F - sunset) + sSetR * sunset) * (1.0F - night) + sNitR * night;
+        float sg = (sDayG * (1.0F - sunset) + sSetG * sunset) * (1.0F - night) + sNitG * night;
+        float sb = (sDayB * (1.0F - sunset) + sSetB * sunset) * (1.0F - night) + sNitB * night;
+        shadowOut.set(sr, sg, sb);
     }
 
     public void destroy() {
-        if (program > 0) {
+        if (ribbonProgram > 0) {
             try {
-                GlStateManager.glDeleteProgram(program);
+                GlStateManager.glDeleteProgram(ribbonProgram);
             } catch (Throwable ignored) {
                 // GL context may already be gone.
             }
-            program = -1;
+            ribbonProgram = -1;
         }
-        if (vbo > 0) {
+        if (ribbonVbo > 0) {
             try {
-                GlStateManager._glDeleteBuffers(vbo);
+                GlStateManager._glDeleteBuffers(ribbonVbo);
             } catch (Throwable ignored) {
                 // GL context may already be gone.
             }
-            vbo = -1;
+            ribbonVbo = -1;
         }
-        if (vao > 0) {
+        if (ribbonVao > 0) {
             try {
-                GL30.glDeleteVertexArrays(vao);
+                GL30.glDeleteVertexArrays(ribbonVao);
             } catch (Throwable ignored) {
                 // GL context may already be gone.
             }
-            vao = -1;
+            ribbonVao = -1;
+        }
+        if (volProgram > 0) {
+            try {
+                GlStateManager.glDeleteProgram(volProgram);
+            } catch (Throwable ignored) {
+                // GL context may already be gone.
+            }
+            volProgram = -1;
+        }
+        if (volVbo > 0) {
+            try {
+                GlStateManager._glDeleteBuffers(volVbo);
+            } catch (Throwable ignored) {
+                // GL context may already be gone.
+            }
+            volVbo = -1;
+        }
+        if (volVao > 0) {
+            try {
+                GL30.glDeleteVertexArrays(volVao);
+            } catch (Throwable ignored) {
+                // GL context may already be gone.
+            }
+            volVao = -1;
         }
         initialized = false;
         failed = false;
-        loggedFirstDraw = false;
+        loggedFirstRibbon = false;
+        loggedFirstVol = false;
         IrisWingtipTrailCollector.clear();
+    }
+
+    private record VolNode(float x, float y, float z, float radius, float age,
+                           float arc, float contrail, float tailCap, float intensity) {
     }
 }

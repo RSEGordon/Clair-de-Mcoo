@@ -392,8 +392,22 @@ public final class FlyMeLightBridge {
                     .rotate(Axis.ZP.rotationDegrees(state.roll));
             Vector3f tipCam = new Vector3f();
             float lengthScale = IrisAddonConfig.flymeTrailLength();
+            float contrailAmount = IrisAddonConfig.flymeContrailAmount();
+            // 读取当前光影云层高度（默认 192；例如 Complementary CLOUD_ALT1），在云层以下 20m 起才开始渐现尾迹云！
+            float cloudHeight = IrisPipelineAccess.shaderCloudHeight();
+            float contrailStartY = cloudHeight - 20.0F;
 
-            for (int i = 0; i < trails.size(); i++) {
+            // 预先测算飞机左右翼尖真实跨度（格），让高空尾迹云膨胀直径按翼展缩放，
+            // 使双侧尾迹云之间的缝隙小于尾迹云自身粗细。
+            int count = trails.size();
+            float[] lxArr = new float[count];
+            float[] lyArr = new float[count];
+            float[] lzArr = new float[count];
+            float[] minSpeedArr = new float[count];
+            int[] lifeArr = new int[count];
+            float[] spreadArr = new float[count];
+            float maxSpanSq = 0.0F;
+            for (int i = 0; i < count; i++) {
                 Object emitter = trails.get(i);
                 if (emitter == null) {
                     continue;
@@ -407,36 +421,59 @@ public final class FlyMeLightBridge {
                     mTrailLifetime = cls.getMethod("lifetime");
                     mTrailSpread = cls.getMethod("spread");
                 }
-                float minSpeed = ((Number) mTrailMinSpeed.invoke(emitter)).floatValue();
+                lxArr[i] = ((Number) mTrailX.invoke(emitter)).floatValue();
+                lyArr[i] = ((Number) mTrailY.invoke(emitter)).floatValue();
+                lzArr[i] = ((Number) mTrailZ.invoke(emitter)).floatValue();
+                minSpeedArr[i] = ((Number) mTrailMinSpeed.invoke(emitter)).floatValue();
+                lifeArr[i] = ((Number) mTrailLifetime.invoke(emitter)).intValue();
+                spreadArr[i] = ((Number) mTrailSpread.invoke(emitter)).floatValue();
+            }
+            for (int i = 0; i < count; i++) {
+                for (int j = i + 1; j < count; j++) {
+                    float dx = lxArr[i] - lxArr[j];
+                    float dy = lyArr[i] - lyArr[j];
+                    float dz = lzArr[i] - lzArr[j];
+                    float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 > maxSpanSq) {
+                        maxSpanSq = d2;
+                    }
+                }
+            }
+            float wingSpan = maxSpanSq > 1.0F ? clamp((float) Math.sqrt(maxSpanSq), 4.0F, 28.0F) : 10.0F;
+
+            for (int i = 0; i < count; i++) {
+                if (trails.get(i) == null) {
+                    continue;
+                }
+                float minSpeed = minSpeedArr[i];
                 if (!allowEmit || speed < minSpeed) {
                     IrisWingtipTrailCollector.breakTrail(entityId, i);
                     continue;
                 }
-                float lx = ((Number) mTrailX.invoke(emitter)).floatValue();
-                float ly = ((Number) mTrailY.invoke(emitter)).floatValue();
-                float lz = ((Number) mTrailZ.invoke(emitter)).floatValue();
-                int lifetimeTicks = ((Number) mTrailLifetime.invoke(emitter)).intValue();
-                float spread = ((Number) mTrailSpread.invoke(emitter)).floatValue();
-
-                mat.transformPosition(lx, ly, lz, tipCam);
+                mat.transformPosition(lxArr[i], lyArr[i], lzArr[i], tipCam);
                 if (!finite(tipCam)) {
                     continue;
                 }
-                // 超过 minSpeed 后渐进起雾，叠加机动 G 值加成（拉杆/急转时明显变浓加粗）
-                float speedRamp = clamp((float) ((speed - minSpeed) / Math.max(8.0D, minSpeed * 0.65D)), 0.15F, 1.0F);
-                float contrailAmount = IrisAddonConfig.flymeContrailAmount();
                 double worldY = eye.y + tipCam.y;
-                // 高空冷空气（Y > 120）尾迹云更持久浓密，低空机场表演也清晰可见！
-                float altitudeBonus = clamp((float) ((worldY - 120.0D) / 140.0D), 0.0F, 1.0F);
-                float intensity = (0.55F + 0.45F * speedRamp) * (1.0F + 0.75F * gBoost + 0.20F * altitudeBonus);
-                float baseRadius = clamp(0.085F + spread * 0.35F, 0.065F, 0.22F) * (1.0F + 0.35F * gBoost);
-                float baseLifeSec = (lifetimeTicks / 20.0F) * 1.45F;
-                float contrailLifeSec = (6.0F + 4.5F * altitudeBonus) * Math.min(contrailAmount, 1.5F);
-                float lifetimeSec = Math.max(0.85F, (baseLifeSec + contrailLifeSec) * lengthScale);
+                // 云层高度以下 20m（例如 Y < 172）时 contrailFactor = 0（纯紧致翼尖扰流平滑消散）；
+                // 超过 cloudHeight - 20m 后在 28m 高度过渡带内平滑渐变为厚实高空尾迹云！
+                float altT = clamp((float) ((worldY - contrailStartY) / 28.0D), 0.0F, 1.0F);
+                float smoothAlt = altT * altT * (3.0F - 2.0F * altT);
+                float contrailFactor = smoothAlt * contrailAmount;
+
+                float speedRamp = clamp((float) ((speed - minSpeed) / Math.max(8.0D, minSpeed * 0.65D)), 0.15F, 1.0F);
+                float intensity = (0.58F + 0.42F * speedRamp) * (1.0F + 0.72F * gBoost + 0.18F * smoothAlt);
+                float baseRadius = clamp(0.080F + spreadArr[i] * 0.30F, 0.065F, 0.20F) * (1.0F + 0.32F * gBoost);
+
+                // 低空扰流干净利落（~2.2s 平滑消散），高空尾迹云持久雄伟（~11~18s 横跨天际）
+                float vortexLifeSec = Math.max(1.8F, (lifeArr[i] / 20.0F) * 1.45F);
+                float contrailExtraSec = 10.5F * Math.min(contrailFactor, 1.5F);
+                float lifetimeSec = (vortexLifeSec + contrailExtraSec) * lengthScale;
 
                 IrisWingtipTrailCollector.recordPoint(entityId, i,
                         eye.x + tipCam.x, worldY, eye.z + tipCam.z,
-                        intensity, baseRadius, lifetimeSec, nowSec);
+                        speed, intensity, baseRadius, wingSpan, contrailFactor,
+                        lifetimeSec, nowSec);
             }
         } catch (Throwable throwable) {
             if (!loggedTrailError) {

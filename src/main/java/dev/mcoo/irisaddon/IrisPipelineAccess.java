@@ -16,6 +16,9 @@ import net.irisshaders.iris.gl.framebuffer.GlFramebuffer;
 import net.irisshaders.iris.pipeline.CompositeRenderer;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 import net.irisshaders.iris.pipeline.WorldRenderingPipeline;
+import net.irisshaders.iris.shaderpack.ShaderPack;
+import net.irisshaders.iris.shaderpack.option.ShaderPackOptions;
+import net.irisshaders.iris.shaderpack.option.values.OptionValues;
 import net.irisshaders.iris.shadows.ShadowRenderingState;
 import net.irisshaders.iris.targets.RenderTarget;
 import net.irisshaders.iris.targets.RenderTargets;
@@ -40,6 +43,21 @@ public final class IrisPipelineAccess {
 
     private static Boolean undoReverseZPresent;
     private static boolean activeZeroToOneClip;
+    private static int cachedCloudVersion = Integer.MIN_VALUE;
+    private static String cachedCloudPack = "";
+    private static float cachedCloudHeight = 192.0F;
+
+    /** 主流 Iris 光影包的云层高度选项名（优先 Complementary 的 CLOUD_ALT1）。 */
+    private static final String[] CLOUD_HEIGHT_OPTION_KEYS = {
+            "CLOUD_ALT1",
+            "CLOUD_HEIGHT",
+            "CLOUDS_HEIGHT",
+            "CLOUD_ALTITUDE",
+            "CLOUDS_ALTITUDE",
+            "CLOUD_LAYER0_ALTITUDE",
+            "VOLUMETRIC_CLOUDS_ALTITUDE",
+            "CLOUD_CLEAR_ALTITUDE"
+    };
 
     private IrisPipelineAccess() {
     }
@@ -173,6 +191,63 @@ public final class IrisPipelineAccess {
         } catch (Throwable throwable) {
             return -1;
         }
+    }
+
+    /**
+     * 读取当前激活光影包的云层高度（世界 Y 坐标，单位：格）。
+     *
+     * <p>直接通过 Iris 的 {@link ShaderPack#getShaderPackOptions()} 读取已合并默认 {@code #define}、
+     * Profile 与用户自定义 {@code .txt} 后的实时生效值；若光影使用虚拟高空米制（如 Iteration 的 1700m
+     * 超出主世界建筑高度）或未定义云高选项，则回落到主世界标准云高 {@code 192.0}。</p>
+     */
+    public static float shaderCloudHeight() {
+        int version = shaderReloadVersion();
+        String pack = packName();
+        if (version == cachedCloudVersion && pack.equals(cachedCloudPack)) {
+            return cachedCloudHeight;
+        }
+        cachedCloudVersion = version;
+        cachedCloudPack = pack;
+        float resolved = 192.0F;
+        String matchedKey = "default";
+        try {
+            ShaderPack shaderPack = Iris.getCurrentPack().orElse(null);
+            if (shaderPack != null) {
+                ShaderPackOptions packOptions = shaderPack.getShaderPackOptions();
+                OptionValues values = packOptions != null ? packOptions.getOptionValues() : null;
+                if (values != null) {
+                    for (String key : CLOUD_HEIGHT_OPTION_KEYS) {
+                        String raw = values.getStringValue(key).orElse(null);
+                        if (raw == null || raw.isBlank()) {
+                            // 再试默认值（未改动选项时 getStringValue 可能为 empty，getStringValueOrDefault 会回落 #define 默认值）
+                            try {
+                                if (packOptions.getOptionSet() != null
+                                        && packOptions.getOptionSet().getStringOptions().containsKey(key)) {
+                                    raw = values.getStringValueOrDefault(key);
+                                }
+                            } catch (Throwable ignored) {
+                                // Option key not present in this pack.
+                            }
+                        }
+                        if (raw == null || raw.isBlank()) {
+                            continue;
+                        }
+                        float parsed = Float.parseFloat(raw.trim());
+                        if (Float.isFinite(parsed) && parsed >= 64.0F && parsed <= 420.0F) {
+                            resolved = parsed;
+                            matchedKey = key;
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall back to standard MC overworld cloud height 192.
+        }
+        cachedCloudHeight = resolved;
+        LOGGER.info("[mcoo_light_iris_addon] 光影云层高度已解析：pack={} key={} cloudY={}（尾迹云触发高度 >= Y={}）",
+                pack, matchedKey, resolved, resolved - 20.0F);
+        return resolved;
     }
 
     /**

@@ -204,8 +204,8 @@ public final class IrisWingtipTrailRenderer {
                     discard;
                 }
 
-                // 高空有尾迹云时：扰流细丝在 age 0.03..0.11 平滑交棒，绝不以硬亮丝插进厚云团内部！
-                float handoff = (vContrail > 0.01) ? (1.0 - smoothstep(0.03, 0.11, age)) : 1.0;
+                // 高空有尾迹云时：扰流细丝在 age 0.04..0.16 柔滑消散，自然融入刚起雾的冰晶薄纱，零穿丝零断档！
+                float handoff = (vContrail > 0.01) ? (1.0 - smoothstep(0.04, 0.16, age)) : 1.0;
                 if (handoff <= 0.002) {
                     discard;
                 }
@@ -535,8 +535,10 @@ public final class IrisWingtipTrailRenderer {
                     }
 
                     float age = mix(age0, age1, s);
-                    // 在扰流细丝柔滑收束的同时顺滑绽放为体积云团，零断档零穿丝！
-                    float growIn = smoothstep(0.03, 0.16, age);
+                    // 真实高空凝结尾迹云三阶段物理：
+                    // ① 延迟成核起雾（age 0.05..0.36）：先以极淡半透冰晶薄纱在机尾后方逐渐析出，绝不瞬间变浓成实心白管！
+                    float rawGrow = smoothstep(0.05, 0.36, age);
+                    float growIn = rawGrow * rawGrow * (1.45 - 0.45 * rawGrow);
                     if (growIn <= 0.001) {
                         continue;
                     }
@@ -577,8 +579,8 @@ public final class IrisWingtipTrailRenderer {
 
                     // 与玩家 / 机身 / 山体的柔和深度羽化
                     float depthSoft = smoothstep(0.0, 0.35 + localR * 0.35, tScene - t);
-                    // 空气感柔雾光学密度（贴近看轻盈蓬松，远看积云厚实饱满！）
-                    float sigma = density * 0.92 * depthSoft;
+                    // 真实高空冰晶卷云光学密度：轻盈透光、柔和蓬松，彻底告别牙膏/实心棉条感！
+                    float sigma = density * 0.48 * depthSoft;
 
                     // ---- 真 3D 太阳方向自阴影 + 柔和顶部天空散射 ----
                     float shadowStep = max(1.1, localR * 0.65);
@@ -611,7 +613,8 @@ public final class IrisWingtipTrailRenderer {
                 if (finalAlpha < 0.002) {
                     discard;
                 }
-                fragColor = vec4(accumLight, clamp(finalAlpha, 0.0, 0.94));
+                // 高空冰晶卷云天然带空气通透感（最高 ~0.78 柔透上限，让天光霞色自然渗透云絮）
+                fragColor = vec4(accumLight, clamp(finalAlpha, 0.0, 0.78));
             }
             """;
 
@@ -1086,7 +1089,7 @@ public final class IrisWingtipTrailRenderer {
                         if (age0 >= 1.0F && age1 >= 1.0F) {
                             continue;
                         }
-                        if (s0.contrailFactor > 0.01F && s1.contrailFactor > 0.01F && age0 > 0.12F && age1 > 0.12F) {
+                        if (s0.contrailFactor > 0.01F && s1.contrailFactor > 0.01F && age0 > 0.17F && age1 > 0.17F) {
                             continue;
                         }
 
@@ -1320,10 +1323,11 @@ public final class IrisWingtipTrailRenderer {
     }
 
     private static float computeContrailVolumeRadius(IrisWingtipTrailCollector.TrailSample s, float ageNorm, float widthScale) {
-        float targetRadius = Math.max(3.6F, s.wingSpan * 0.45F) * Math.min(s.contrailFactor, 1.6F);
-        float expand = (float) Math.pow(smoothstep(0.02F, 0.50F, ageNorm), 0.85D);
-        float lateSpread = 1.0F + 0.28F * smoothstep(0.45F, 1.0F, ageNorm);
-        return (s.baseRadius * 1.4F + targetRadius * expand * lateSpread) * widthScale;
+        float targetRadius = Math.max(3.5F, s.wingSpan * 0.44F) * Math.min(s.contrailFactor, 1.6F);
+        // 真实尾迹云三阶段膨胀：起雾段缓慢渐宽，涡旋卷吸段丰满蓬松，末端向卷云自然弥散铺开
+        float expand = (float) Math.pow(smoothstep(0.04F, 0.58F, ageNorm), 0.92D);
+        float lateSpread = 1.0F + 0.40F * smoothstep(0.45F, 1.0F, ageNorm);
+        return (s.baseRadius * 1.3F + targetRadius * expand * lateSpread) * widthScale;
     }
 
     private static void buildOrthoBasis(Vector3f normal, Vector3f uOut, Vector3f vOut) {

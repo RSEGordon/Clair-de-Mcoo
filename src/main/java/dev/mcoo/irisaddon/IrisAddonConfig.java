@@ -65,6 +65,7 @@ public final class IrisAddonConfig {
     private static final String KEY_FLYME_TRAIL_INTENSITY = "flyme.trailIntensity";
     private static final String KEY_FLYME_TRAIL_WIDTH = "flyme.trailWidth";
     private static final String KEY_FLYME_TRAIL_LENGTH = "flyme.trailLength";
+    private static final String KEY_FLYME_CONTRAIL_AMOUNT = "flyme.contrailAmount";
 
     // ---- Round 1: volumetric searchlight beam ----
     private static volatile boolean beamEnabled = true;
@@ -106,11 +107,13 @@ public final class IrisAddonConfig {
     private static volatile float flymeBeamIntensity = 1.0f;
     private static volatile float flymeFlareIntensity = 1.0f;
     private static volatile float flymeFlareScale = 1.0f;
-    // ---- v1.6.0: GPU volumetric wingtip vortex trails ----
+    // ---- v1.6.0 / v1.7.0: GPU volumetric wingtip vortex -> billowing contrail cloud ----
     private static volatile boolean flymeTrailEnabled = true;
     private static volatile float flymeTrailIntensity = 1.0f;
     private static volatile float flymeTrailWidth = 1.0f;
     private static volatile float flymeTrailLength = 1.25f;
+    /** 翼尖涡流向膨胀尾迹云渐变的程度（0 = 纯紧致涡流丝，1 = 标准尾迹云，2 = 航展/高空浓厚尾迹云）。 */
+    private static volatile float flymeContrailAmount = 1.0f;
 
     private static long lastModified = Long.MIN_VALUE;
     private static long lastCheckNanos;
@@ -317,6 +320,10 @@ public final class IrisAddonConfig {
         return flymeTrailLength;
     }
 
+    public static float flymeContrailAmount() {
+        return flymeContrailAmount;
+    }
+
     public static boolean starburstEnabled() {
         return starburstEnabled;
     }
@@ -449,7 +456,11 @@ public final class IrisAddonConfig {
     }
 
     public static void setFlymeTrailLength(float value) {
-        flymeTrailLength = clamp(value, 0.40f, 3.00f, 1.25f);
+        flymeTrailLength = clamp(value, 0.40f, 4.00f, 1.25f);
+    }
+
+    public static void setFlymeContrailAmount(float value) {
+        flymeContrailAmount = clamp(value, 0.0f, 2.00f, 1.0f);
     }
 
     public static void setStarburstEnabled(boolean value) {
@@ -535,7 +546,8 @@ public final class IrisAddonConfig {
         flymeTrailEnabled = parseBoolean(values.get(KEY_FLYME_TRAIL_ENABLED), true);
         flymeTrailIntensity = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_INTENSITY), 1.0f), 0.20f, 2.50f, 1.0f);
         flymeTrailWidth = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_WIDTH), 1.0f), 0.40f, 2.50f, 1.0f);
-        flymeTrailLength = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_LENGTH), 1.25f), 0.40f, 3.00f, 1.25f);
+        flymeTrailLength = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_LENGTH), 1.25f), 0.40f, 4.00f, 1.25f);
+        flymeContrailAmount = clamp(parseFloat(values.get(KEY_FLYME_CONTRAIL_AMOUNT), 1.0f), 0.0f, 2.00f, 1.0f);
     }
 
     private static void writeDefaults() {
@@ -569,6 +581,7 @@ public final class IrisAddonConfig {
         flymeTrailIntensity = 1.0f;
         flymeTrailWidth = 1.0f;
         flymeTrailLength = 1.25f;
+        flymeContrailAmount = 1.0f;
     }
 
     private static void writeFile(Path path) throws IOException {
@@ -621,6 +634,7 @@ public final class IrisAddonConfig {
         out.append(KEY_FLYME_TRAIL_INTENSITY).append('=').append(flymeTrailIntensity).append('\n');
         out.append(KEY_FLYME_TRAIL_WIDTH).append('=').append(flymeTrailWidth).append('\n');
         out.append(KEY_FLYME_TRAIL_LENGTH).append('=').append(flymeTrailLength).append('\n');
+        out.append(KEY_FLYME_CONTRAIL_AMOUNT).append('=').append(flymeContrailAmount).append('\n');
         Files.writeString(path, out.toString(), StandardCharsets.UTF_8);
     }
 

@@ -60,7 +60,7 @@ import java.util.function.Supplier;
  */
 public final class IrisAddonPanelScreen extends Screen {
     private static final float PANEL_W = 420f;
-    private static final float PANEL_H = 312f;
+    private static final float PANEL_H = 336f;
     private static final float PADDING = Space.SM.value();
     private static final float CONTENT_W = PANEL_W - 2 * PADDING;
     private static final float ROOT_H = PANEL_H - 2 * PADDING;
@@ -510,8 +510,11 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(sliderRow(context, "涡流粗细：", 0.40f, 2.50f,
                 IrisAddonConfig::flymeTrailWidth, IrisAddonConfig::setFlymeTrailWidth,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sliderRow(context, "拖尾时长：", 0.40f, 3.00f,
+        body.addChild(sliderRow(context, "拖尾时长：", 0.40f, 4.00f,
                 IrisAddonConfig::flymeTrailLength, IrisAddonConfig::setFlymeTrailLength,
+                IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "尾迹云渐变：", 0.0f, 2.00f,
+                IrisAddonConfig::flymeContrailAmount, IrisAddonConfig::setFlymeContrailAmount,
                 IrisAddonPanelScreen::percent));
         return pageWithFooter(context, body);
     }

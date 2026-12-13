@@ -424,12 +424,18 @@ public final class FlyMeLightBridge {
                 }
                 // 超过 minSpeed 后渐进起雾，叠加机动 G 值加成（拉杆/急转时明显变浓加粗）
                 float speedRamp = clamp((float) ((speed - minSpeed) / Math.max(8.0D, minSpeed * 0.65D)), 0.15F, 1.0F);
-                float intensity = (0.55F + 0.45F * speedRamp) * (1.0F + 0.75F * gBoost);
+                float contrailAmount = IrisAddonConfig.flymeContrailAmount();
+                double worldY = eye.y + tipCam.y;
+                // 高空冷空气（Y > 120）尾迹云更持久浓密，低空机场表演也清晰可见！
+                float altitudeBonus = clamp((float) ((worldY - 120.0D) / 140.0D), 0.0F, 1.0F);
+                float intensity = (0.55F + 0.45F * speedRamp) * (1.0F + 0.75F * gBoost + 0.20F * altitudeBonus);
                 float baseRadius = clamp(0.085F + spread * 0.35F, 0.065F, 0.22F) * (1.0F + 0.35F * gBoost);
-                float lifetimeSec = Math.max(0.45F, (lifetimeTicks / 20.0F) * 1.45F * lengthScale);
+                float baseLifeSec = (lifetimeTicks / 20.0F) * 1.45F;
+                float contrailLifeSec = (6.0F + 4.5F * altitudeBonus) * Math.min(contrailAmount, 1.5F);
+                float lifetimeSec = Math.max(0.85F, (baseLifeSec + contrailLifeSec) * lengthScale);
 
                 IrisWingtipTrailCollector.recordPoint(entityId, i,
-                        eye.x + tipCam.x, eye.y + tipCam.y, eye.z + tipCam.z,
+                        eye.x + tipCam.x, worldY, eye.z + tipCam.z,
                         intensity, baseRadius, lifetimeSec, nowSec);
             }
         } catch (Throwable throwable) {

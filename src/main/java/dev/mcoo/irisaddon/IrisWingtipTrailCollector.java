@@ -15,10 +15,10 @@ import java.util.Map;
  * 自动增强涡流浓度与半径。</p>
  */
 public final class IrisWingtipTrailCollector {
-    /** 单条翼尖丝带最多保留的轨迹采样点数。 */
-    private static final int MAX_SAMPLES_PER_RIBBON = 220;
-    /** 相邻两个固化采样点的最小间距（格）：兼顾高速曲线顺滑与低顶点数。 */
-    private static final double MIN_COMMIT_STEP_SQ = 0.24D * 0.24D;
+    /** 单条翼尖丝带最多保留的轨迹采样点数（支持长达 15~25 秒、跨数百格天空的尾迹云）。 */
+    private static final int MAX_SAMPLES_PER_RIBBON = 480;
+    /** 相邻两个固化采样点的最小间距（格）：兼顾高速曲线顺滑与超长尾迹云跨度。 */
+    private static final double MIN_COMMIT_STEP_SQ = 0.35D * 0.35D;
     /** 翼尖瞬间跳变超过此距离（传送/切世界）时自动截断重开新丝带，防止拉出跨地图长线。 */
     private static final double TELEPORT_BREAK_SQ = 28.0D * 28.0D;
     /** 单帧最多活跃的翼尖丝带总数上限（防止异常实体海爆显存）。 */

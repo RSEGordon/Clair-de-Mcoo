@@ -108,6 +108,7 @@ public final class IrisWingtipTrailRenderer {
 
             uniform sampler2D uSceneDepth;
             uniform sampler2D uFullDepth;
+            uniform sampler2D uSceneColor;
             uniform sampler3D uVoxelTex;
             uniform int uHasVoxelGrid;
             uniform vec3 uCamMinusVoxelMin;
@@ -119,6 +120,10 @@ public final class IrisWingtipTrailRenderer {
             uniform int uReverseZ;
             uniform float uTime;
             uniform float uIntensityScale;
+            uniform float uCloudBottomRelY;
+            uniform float uCloudTopRelY;
+            uniform vec2 uSkyPhase; // x = sunset, y = night
+            uniform int uHasSceneColor;
             uniform vec3 uVaporColor;
             uniform vec3 uCoreTint;
 
@@ -162,6 +167,56 @@ public final class IrisWingtipTrailRenderer {
                     }
                 }
                 return tScene;
+            }
+
+            /**
+             * 光影体积云层遮挡透射率（0 = 被云层完全遮挡，1 = 穿过晴空/云缝完全可见）：
+             * 仅当视线从相机到目标点在三维空间中真正穿过光影云层 [uCloudBottomRelY, uCloudTopRelY] 时才介入，
+             * 并结合场景画面 uSceneColor 判别该像素是否为云朵（蓝天/森林空隙保持 100% 透出）。
+             */
+            float shaderCloudOcclusion(vec3 ro, vec3 rd, float tPoint, vec2 screenUv) {
+                if (uHasSceneColor == 0) {
+                    return 1.0;
+                }
+                float slabLen = 0.0;
+                if (abs(rd.y) < 1.0e-4) {
+                    if (ro.y >= uCloudBottomRelY && ro.y <= uCloudTopRelY) {
+                        slabLen = tPoint;
+                    }
+                } else {
+                    float t0 = (uCloudBottomRelY - ro.y) / rd.y;
+                    float t1 = (uCloudTopRelY - ro.y) / rd.y;
+                    float tEnter = max(0.0, min(t0, t1));
+                    float tExit = min(tPoint, max(t0, t1));
+                    slabLen = max(0.0, tExit - tEnter);
+                }
+                if (slabLen <= 0.05) {
+                    return 1.0;
+                }
+                vec3 sc = texture(uSceneColor, screenUv).rgb;
+                float luma = dot(sc, vec3(0.2126, 0.7152, 0.0722));
+                float maxC = max(max(sc.r, sc.g), sc.b);
+                float minC = min(min(sc.r, sc.g), sc.b);
+                float sat = (maxC - minC) / max(maxC, 1.0e-4);
+                float sunset = uSkyPhase.x;
+                float night = uSkyPhase.y;
+
+                float cloudCover;
+                if (rd.y >= 0.0) {
+                    // 从云下仰望高空尾迹云：蓝天高蓝差（b - r > 0.12），云朵呈明亮中性/暖白
+                    float blueSky = smoothstep(0.04, 0.16, sc.b - sc.r);
+                    float brightEnough = smoothstep(mix(0.24, 0.08, night), mix(0.52, 0.22, night), luma);
+                    // 黄昏地平线附近天空本身偏暖金，仅仰角 > 8° 时保留强遮挡，避免误挡地平线霞光中的尾迹
+                    float horizonGuard = mix(1.0, smoothstep(0.04, 0.24, rd.y), sunset * 0.65);
+                    cloudCover = (1.0 - blueSky) * brightEnough * horizonGuard;
+                } else {
+                    // 从云上俯看沉入云海的尾迹：云海呈明亮低饱和白/黄昏金云，地面森林偏绿偏暗
+                    float greenGround = smoothstep(0.02, 0.10, sc.g - max(sc.r, sc.b));
+                    float brightCloud = smoothstep(mix(0.40, 0.14, night), mix(0.68, 0.30, night), luma);
+                    float lowSat = mix(smoothstep(0.32, 0.12, sat), 1.0, sunset * 0.75);
+                    cloudCover = brightCloud * lowSat * (1.0 - greenGround);
+                }
+                return exp(-slabLen * 0.125 * clamp(cloudCover, 0.0, 1.0));
             }
 
             float hash21(vec2 p) {
@@ -218,6 +273,11 @@ public final class IrisWingtipTrailRenderer {
                     discard;
                 }
                 float depthSoft = smoothstep(0.0, 0.30 + vHalfW * 0.50, tScene - tFrag);
+                vec3 rayDir = (vCamRelPos - camOrigin) / max(tFrag, 1.0e-4);
+                float cloudVis = shaderCloudOcclusion(camOrigin, rayDir, tFrag, screenUv);
+                if (cloudVis < 0.005) {
+                    discard;
+                }
 
                 float spiralOffset = sin(vArcLen * 1.50 - uTime * 3.2 + vSeed) * (0.08 + 0.14 * age);
                 float coreDist = abs(vSide - spiralOffset);
@@ -241,7 +301,7 @@ public final class IrisWingtipTrailRenderer {
                 float density = (core * 0.86 + sheath * 0.64) * fadeCurve * handoff * headFade * tailSafe
                         * vIntensity * uIntensityScale;
 
-                float alpha = clamp(density * 0.78, 0.0, 0.88) * depthSoft;
+                float alpha = clamp(density * 0.78, 0.0, 0.88) * depthSoft * cloudVis;
                 if (alpha < 0.002) {
                     discard;
                 }
@@ -301,6 +361,7 @@ public final class IrisWingtipTrailRenderer {
 
             uniform sampler2D uSceneDepth;
             uniform sampler2D uFullDepth;
+            uniform sampler2D uSceneColor;
             uniform sampler3D uVoxelTex;
             uniform int uHasVoxelGrid;
             uniform vec3 uCamMinusVoxelMin;
@@ -312,6 +373,10 @@ public final class IrisWingtipTrailRenderer {
             uniform int uReverseZ;
             uniform float uTime;
             uniform float uIntensityScale;
+            uniform float uCloudBottomRelY;
+            uniform float uCloudTopRelY;
+            uniform vec2 uSkyPhase;
+            uniform int uHasSceneColor;
             uniform vec3 uCamWorldPos;
             uniform vec3 uSunDir;
             uniform vec3 uSunColor;
@@ -356,6 +421,42 @@ public final class IrisWingtipTrailRenderer {
                     }
                 }
                 return tScene;
+            }
+
+            /** 与 Pass 1 同口径的光影体积云层遮挡估算：云层挡住尾迹，云缝蓝天完整透出。 */
+            float estimateCloudCover(vec3 rd, vec2 screenUv) {
+                if (uHasSceneColor == 0) {
+                    return 0.0;
+                }
+                vec3 sc = texture(uSceneColor, screenUv).rgb;
+                float luma = dot(sc, vec3(0.2126, 0.7152, 0.0722));
+                float maxC = max(max(sc.r, sc.g), sc.b);
+                float minC = min(min(sc.r, sc.g), sc.b);
+                float sat = (maxC - minC) / max(maxC, 1.0e-4);
+                float sunset = uSkyPhase.x;
+                float night = uSkyPhase.y;
+                if (rd.y >= 0.0) {
+                    float blueSky = smoothstep(0.04, 0.16, sc.b - sc.r);
+                    float brightEnough = smoothstep(mix(0.24, 0.08, night), mix(0.52, 0.22, night), luma);
+                    float horizonGuard = mix(1.0, smoothstep(0.04, 0.24, rd.y), sunset * 0.65);
+                    return clamp((1.0 - blueSky) * brightEnough * horizonGuard, 0.0, 1.0);
+                } else {
+                    float greenGround = smoothstep(0.02, 0.10, sc.g - max(sc.r, sc.b));
+                    float brightCloud = smoothstep(mix(0.40, 0.14, night), mix(0.68, 0.30, night), luma);
+                    float lowSat = mix(smoothstep(0.32, 0.12, sat), 1.0, sunset * 0.75);
+                    return clamp(brightCloud * lowSat * (1.0 - greenGround), 0.0, 1.0);
+                }
+            }
+
+            float cloudSlabLength(vec3 ro, vec3 rd, float tPoint) {
+                if (abs(rd.y) < 1.0e-4) {
+                    return (ro.y >= uCloudBottomRelY && ro.y <= uCloudTopRelY) ? tPoint : 0.0;
+                }
+                float t0 = (uCloudBottomRelY - ro.y) / rd.y;
+                float t1 = (uCloudTopRelY - ro.y) / rd.y;
+                float tEnter = max(0.0, min(t0, t1));
+                float tExit = min(tPoint, max(t0, t1));
+                return max(0.0, tExit - tEnter);
             }
 
             float quintic(float x) {
@@ -517,6 +618,7 @@ public final class IrisWingtipTrailRenderer {
                 float phaseBoost = 0.90 + 0.30 * clamp(hgPhase(cosSun, 0.45) * 1.8, 0.0, 1.0);
                 vec3 windDrift = vec3(uTime * 0.18, uTime * 0.02, uTime * 0.12);
                 vec3 seedOffset = vec3(vExtra.x * 1.7, vExtra.x * 0.9, vExtra.x * 2.3);
+                float pixelCloudCover = estimateCloudCover(rd, screenUv);
 
                 vec3 accumLight = vec3(0.0);
                 float transmittance = 1.0;
@@ -577,10 +679,13 @@ public final class IrisWingtipTrailRenderer {
                         continue;
                     }
 
-                    // 与玩家 / 机身 / 山体的柔和深度羽化
+                    // 与玩家 / 机身 / 山体的柔和深度羽化 + 光影体积云层遮挡透射（穿入云海时平滑隐没！）
                     float depthSoft = smoothstep(0.0, 0.35 + localR * 0.35, tScene - t);
+                    float cloudVis = (pixelCloudCover > 0.005)
+                            ? exp(-cloudSlabLength(ro, rd, t) * 0.125 * pixelCloudCover)
+                            : 1.0;
                     // 真实高空冰晶卷云光学密度：轻盈透光、柔和蓬松，彻底告别牙膏/实心棉条感！
-                    float sigma = density * 0.48 * depthSoft;
+                    float sigma = density * 0.48 * depthSoft * cloudVis;
 
                     // ---- 真 3D 太阳方向自阴影 + 柔和顶部天空散射 ----
                     float shadowStep = max(1.1, localR * 0.65);
@@ -624,6 +729,7 @@ public final class IrisWingtipTrailRenderer {
     private int rUniformViewProj = -1;
     private int rUniformSceneDepth = -1;
     private int rUniformFullDepth = -1;
+    private int rUniformSceneColor = -1;
     private int rUniformVoxelTex = -1;
     private int rUniformHasVoxelGrid = -1;
     private int rUniformCamMinusVoxelMin = -1;
@@ -635,6 +741,10 @@ public final class IrisWingtipTrailRenderer {
     private int rUniformReverseZ = -1;
     private int rUniformTime = -1;
     private int rUniformIntensityScale = -1;
+    private int rUniformCloudBottomRelY = -1;
+    private int rUniformCloudTopRelY = -1;
+    private int rUniformSkyPhase = -1;
+    private int rUniformHasSceneColor = -1;
     private int rUniformVaporColor = -1;
     private int rUniformCoreTint = -1;
 
@@ -644,6 +754,7 @@ public final class IrisWingtipTrailRenderer {
     private int vUniformViewProj = -1;
     private int vUniformSceneDepth = -1;
     private int vUniformFullDepth = -1;
+    private int vUniformSceneColor = -1;
     private int vUniformVoxelTex = -1;
     private int vUniformHasVoxelGrid = -1;
     private int vUniformCamMinusVoxelMin = -1;
@@ -655,6 +766,10 @@ public final class IrisWingtipTrailRenderer {
     private int vUniformReverseZ = -1;
     private int vUniformTime = -1;
     private int vUniformIntensityScale = -1;
+    private int vUniformCloudBottomRelY = -1;
+    private int vUniformCloudTopRelY = -1;
+    private int vUniformSkyPhase = -1;
+    private int vUniformHasSceneColor = -1;
     private int vUniformCamWorldPos = -1;
     private int vUniformSunDir = -1;
     private int vUniformSunColor = -1;
@@ -697,6 +812,7 @@ public final class IrisWingtipTrailRenderer {
             rUniformViewProj = GlStateManager._glGetUniformLocation(ribbonProgram, "uViewProj");
             rUniformSceneDepth = GlStateManager._glGetUniformLocation(ribbonProgram, "uSceneDepth");
             rUniformFullDepth = GlStateManager._glGetUniformLocation(ribbonProgram, "uFullDepth");
+            rUniformSceneColor = GlStateManager._glGetUniformLocation(ribbonProgram, "uSceneColor");
             rUniformVoxelTex = GlStateManager._glGetUniformLocation(ribbonProgram, "uVoxelTex");
             rUniformHasVoxelGrid = GlStateManager._glGetUniformLocation(ribbonProgram, "uHasVoxelGrid");
             rUniformCamMinusVoxelMin = GlStateManager._glGetUniformLocation(ribbonProgram, "uCamMinusVoxelMin");
@@ -708,6 +824,10 @@ public final class IrisWingtipTrailRenderer {
             rUniformReverseZ = GlStateManager._glGetUniformLocation(ribbonProgram, "uReverseZ");
             rUniformTime = GlStateManager._glGetUniformLocation(ribbonProgram, "uTime");
             rUniformIntensityScale = GlStateManager._glGetUniformLocation(ribbonProgram, "uIntensityScale");
+            rUniformCloudBottomRelY = GlStateManager._glGetUniformLocation(ribbonProgram, "uCloudBottomRelY");
+            rUniformCloudTopRelY = GlStateManager._glGetUniformLocation(ribbonProgram, "uCloudTopRelY");
+            rUniformSkyPhase = GlStateManager._glGetUniformLocation(ribbonProgram, "uSkyPhase");
+            rUniformHasSceneColor = GlStateManager._glGetUniformLocation(ribbonProgram, "uHasSceneColor");
             rUniformVaporColor = GlStateManager._glGetUniformLocation(ribbonProgram, "uVaporColor");
             rUniformCoreTint = GlStateManager._glGetUniformLocation(ribbonProgram, "uCoreTint");
 
@@ -731,6 +851,7 @@ public final class IrisWingtipTrailRenderer {
             vUniformViewProj = GlStateManager._glGetUniformLocation(volProgram, "uViewProj");
             vUniformSceneDepth = GlStateManager._glGetUniformLocation(volProgram, "uSceneDepth");
             vUniformFullDepth = GlStateManager._glGetUniformLocation(volProgram, "uFullDepth");
+            vUniformSceneColor = GlStateManager._glGetUniformLocation(volProgram, "uSceneColor");
             vUniformVoxelTex = GlStateManager._glGetUniformLocation(volProgram, "uVoxelTex");
             vUniformHasVoxelGrid = GlStateManager._glGetUniformLocation(volProgram, "uHasVoxelGrid");
             vUniformCamMinusVoxelMin = GlStateManager._glGetUniformLocation(volProgram, "uCamMinusVoxelMin");
@@ -742,6 +863,10 @@ public final class IrisWingtipTrailRenderer {
             vUniformReverseZ = GlStateManager._glGetUniformLocation(volProgram, "uReverseZ");
             vUniformTime = GlStateManager._glGetUniformLocation(volProgram, "uTime");
             vUniformIntensityScale = GlStateManager._glGetUniformLocation(volProgram, "uIntensityScale");
+            vUniformCloudBottomRelY = GlStateManager._glGetUniformLocation(volProgram, "uCloudBottomRelY");
+            vUniformCloudTopRelY = GlStateManager._glGetUniformLocation(volProgram, "uCloudTopRelY");
+            vUniformSkyPhase = GlStateManager._glGetUniformLocation(volProgram, "uSkyPhase");
+            vUniformHasSceneColor = GlStateManager._glGetUniformLocation(volProgram, "uHasSceneColor");
             vUniformCamWorldPos = GlStateManager._glGetUniformLocation(volProgram, "uCamWorldPos");
             vUniformSunDir = GlStateManager._glGetUniformLocation(volProgram, "uSunDir");
             vUniformSunColor = GlStateManager._glGetUniformLocation(volProgram, "uSunColor");
@@ -865,7 +990,12 @@ public final class IrisWingtipTrailRenderer {
         Vector3f sunColor = new Vector3f();
         Vector3f shadowColor = new Vector3f();
         Vector3f sunDir = new Vector3f();
-        computeAtmosphericLighting(minecraft.level, vaporColor, sunColor, shadowColor, sunDir);
+        float[] skyPhase = new float[2]; // [0]=sunset, [1]=night
+        computeAtmosphericLighting(minecraft.level, vaporColor, sunColor, shadowColor, sunDir, skyPhase);
+
+        float cloudY = IrisPipelineAccess.shaderCloudHeight();
+        float cloudBottomRelY = (float) (cloudY - 4.0D - eye.y);
+        float cloudTopRelY = (float) (cloudY + 28.0D - eye.y);
 
         boolean voxelReady = voxelGrid != null && voxelGrid.isReady();
         int previousFramebuffer = GlStateManager._getInteger(GL30.GL_FRAMEBUFFER_BINDING);
@@ -873,6 +1003,10 @@ public final class IrisWingtipTrailRenderer {
             IrisPipelineAccess.forceBindFramebuffer(screenTarget);
             GlStateManager._viewport(0, 0, width, height);
             GlStateManager._disableScissorTest();
+
+            // 拷贝当前光影已画好的最终画面（含光影体积云）到 unit 4，用于云层遮挡判别
+            boolean sceneColorReady = renderTargets.ensureSceneColorCopy(width, height)
+                    && renderTargets.copySceneColor(width, height);
 
             // depthtex1 -> unit 0
             bindDepthUnit(GL13.GL_TEXTURE0, depthId);
@@ -902,6 +1036,11 @@ public final class IrisWingtipTrailRenderer {
                 uploadMat4(rUniformInvView, invView);
                 GL20.glUniform1i(rUniformSceneDepth, 0);
                 GL20.glUniform1i(rUniformFullDepth, 6);
+                GL20.glUniform1i(rUniformSceneColor, 4);
+                GL20.glUniform1i(rUniformHasSceneColor, sceneColorReady ? 1 : 0);
+                GL20.glUniform1f(rUniformCloudBottomRelY, cloudBottomRelY);
+                GL20.glUniform1f(rUniformCloudTopRelY, cloudTopRelY);
+                GL20.glUniform2f(rUniformSkyPhase, skyPhase[0], skyPhase[1]);
                 uploadVoxelUniforms(rUniformVoxelTex, rUniformHasVoxelGrid,
                         rUniformCamMinusVoxelMin, rUniformVoxelSize, rUniformTexelBase,
                         voxelReady, voxelGrid, eye);
@@ -919,9 +1058,9 @@ public final class IrisWingtipTrailRenderer {
 
                 if (!loggedFirstRibbon) {
                     loggedFirstRibbon = true;
-                    LOGGER.info("[mcoo_light_iris_addon] 翼尖扰流丝带 Pass 已激活：ribbons={} verts={} cloudY={} playerOcc={}",
+                    LOGGER.info("[mcoo_light_iris_addon] 翼尖扰流丝带 Pass 已激活：ribbons={} verts={} cloudY={} playerOcc={} cloudOcc={}",
                             IrisWingtipTrailCollector.ribbons().size(), ribbonVerts,
-                            IrisPipelineAccess.shaderCloudHeight(), voxelReady);
+                            cloudY, voxelReady, sceneColorReady);
                 }
             }
 
@@ -939,6 +1078,11 @@ public final class IrisWingtipTrailRenderer {
                 uploadMat4(vUniformInvView, invView);
                 GL20.glUniform1i(vUniformSceneDepth, 0);
                 GL20.glUniform1i(vUniformFullDepth, 6);
+                GL20.glUniform1i(vUniformSceneColor, 4);
+                GL20.glUniform1i(vUniformHasSceneColor, sceneColorReady ? 1 : 0);
+                GL20.glUniform1f(vUniformCloudBottomRelY, cloudBottomRelY);
+                GL20.glUniform1f(vUniformCloudTopRelY, cloudTopRelY);
+                GL20.glUniform2f(vUniformSkyPhase, skyPhase[0], skyPhase[1]);
                 uploadVoxelUniforms(vUniformVoxelTex, vUniformHasVoxelGrid,
                         vUniformCamMinusVoxelMin, vUniformVoxelSize, vUniformTexelBase,
                         voxelReady, voxelGrid, eye);
@@ -980,6 +1124,8 @@ public final class IrisWingtipTrailRenderer {
             GlStateManager._bindTexture(0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE5);
             GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
+            GlStateManager._activeTexture(GL13.GL_TEXTURE4);
+            GlStateManager._bindTexture(0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             GlStateManager._bindTexture(0);
             GlStateManager._colorMask(0, 0xF);
@@ -1418,7 +1564,8 @@ public final class IrisWingtipTrailRenderer {
 
     private static void computeAtmosphericLighting(ClientLevel level,
                                                    Vector3f vaporOut, Vector3f sunColOut,
-                                                   Vector3f shadowOut, Vector3f sunDirOut) {
+                                                   Vector3f shadowOut, Vector3f sunDirOut,
+                                                   float[] skyPhaseOut) {
         long ticks = level != null ? ((level.getOverworldClockTime() % 24000L) + 24000L) % 24000L : 6000L;
         double sunAngle = (ticks / 24000.0D) * Math.PI * 2.0D;
         float rawSunX = (float) Math.cos(sunAngle);
@@ -1427,6 +1574,8 @@ public final class IrisWingtipTrailRenderer {
 
         float night = smoothstep(-0.08F, -0.32F, rawSunY);
         float sunset = smoothstep(0.36F, 0.00F, Math.abs(rawSunY + 0.03F)) * (1.0F - smoothstep(-0.14F, -0.32F, rawSunY));
+        skyPhaseOut[0] = sunset;
+        skyPhaseOut[1] = night;
 
         float sx = rawSunX;
         float sy = rawSunY;

@@ -60,7 +60,8 @@ import java.util.function.Supplier;
  */
 public final class IrisAddonPanelScreen extends Screen {
     private static final float PANEL_W = 420f;
-    private static final float PANEL_H = 336f;
+    // v1.10.0: beam page gained refraction toggle + underwater scatter slider (11 rows = 260px).
+    private static final float PANEL_H = 372f;
     private static final float PADDING = Space.SM.value();
     private static final float CONTENT_W = PANEL_W - 2 * PADDING;
     private static final float ROOT_H = PANEL_H - 2 * PADDING;
@@ -332,6 +333,9 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(toggleRow(context, "实体遮挡射线",
                 IrisAddonConfig::beamEntityOcclusionEnabled,
                 IrisAddonConfig::setBeamEntityOcclusionEnabled));
+        body.addChild(toggleRow(context, "水/玻璃光束折射",
+                IrisAddonConfig::beamRefractionEnabled,
+                IrisAddonConfig::setBeamRefractionEnabled));
         body.addChild(sliderRow(context, "光束强度：", 0.10f, 3.00f,
                 IrisAddonConfig::beamIntensity, IrisAddonConfig::setBeamIntensity,
                 IrisAddonPanelScreen::percent));
@@ -346,6 +350,9 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(sliderRow(context, "光斑照亮强度：", 0.00f, 3.00f,
                 IrisAddonConfig::beamSurfaceLightIntensity, IrisAddonConfig::setBeamSurfaceLightIntensity,
                 IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "水下散射增强：", 1.00f, 5.00f,
+                IrisAddonConfig::beamWaterScatterBoost, IrisAddonConfig::setBeamWaterScatterBoost,
+                IrisAddonPanelScreen::decimal));
         return pageWithFooter(context, body);
     }
 
@@ -392,6 +399,8 @@ public final class IrisAddonPanelScreen extends Screen {
         OreBox body = column(context, CONTENT_W, BODY_H);
         body.addChild(toggleRow(context, "Block Display 光晕开关",
                 IrisAddonConfig::bloomEnabled, IrisAddonConfig::setBloomEnabled));
+        body.addChild(toggleRow(context, "世界/Voxy 方块光晕",
+                IrisAddonConfig::bloomWorldBlockHaloEnabled, IrisAddonConfig::setBloomWorldBlockHaloEnabled));
         body.addChild(sliderRow(context, "最低触发亮度：", 0f, 15f,
                 IrisAddonConfig::bloomMinBrightness, IrisAddonConfig::setBloomMinBrightness,
                 IrisAddonPanelScreen::integer));
@@ -438,7 +447,7 @@ public final class IrisAddonPanelScreen extends Screen {
         OreBox body = column(context, CONTENT_W, BODY_H);
         body.addChild(toggleRow(context, "镜头星芒开关",
                 IrisAddonConfig::starburstEnabled, IrisAddonConfig::setStarburstEnabled));
-        body.addChild(toggleRow(context, "世界/Voxy 远景星芒光晕",
+        body.addChild(toggleRow(context, "世界/Voxy 方块星芒",
                 IrisAddonConfig::starburstWorldBlocksEnabled, IrisAddonConfig::setStarburstWorldBlocksEnabled));
         body.addChild(starburstBladesRow(context));
         OreBox note = row(context, CONTENT_W, NOTE_H);

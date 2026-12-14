@@ -89,6 +89,8 @@ public final class GpuBeamOcclusionPass {
             uniform float uTanHalf;
             uniform float uConeLen;
             uniform float uAxialOrigin;
+            uniform int uRefractionEnabled;
+            uniform int uBeamUnderwater;
             uniform int uEntityCount;
             uniform vec4 uEntityMin[32];
             uniform vec4 uEntityMax[32];
@@ -190,6 +192,10 @@ public final class GpuBeamOcclusionPass {
                     abs(d.z) < 1.0e-8 ? (d.z < 0.0 ? -1.0e-8 : 1.0e-8) : d.z);
             }
 
+            vec3 reflectDir(vec3 incident, vec3 normal) {
+                return incident - 2.0 * dot(incident, normal) * normal;
+            }
+
             void main() {
                 vec2 disk = vUV * 2.0 - 1.0;
                 float radius = length(disk);
@@ -197,9 +203,10 @@ public final class GpuBeamOcclusionPass {
                     disk *= 1.04 / radius;
                 }
 
-                vec3 dir = normalize(uAxis + uTanHalf * (disk.x * uSide + disk.y * uSide2));
-                float axisCos = max(dot(dir, uAxis), 1.0e-4);
-                float maxRayDist = (uConeLen - uAxialOrigin) / axisCos;
+                vec3 initialDir = normalize(uAxis + uTanHalf * (disk.x * uSide + disk.y * uSide2));
+                vec3 dir = initialDir;
+                float initialAxisCos = max(dot(initialDir, uAxis), 1.0e-4);
+                float maxRayDist = (uConeLen - uAxialOrigin) / initialAxisCos;
                 if (maxRayDist <= 1.0e-4) {
                     writeDefault();
                     return;
@@ -222,9 +229,9 @@ public final class GpuBeamOcclusionPass {
 
                 ivec3 boxMin = ivec3(floor(uBoxMin + vec3(1.0e-3)));
                 ivec3 boxMax = ivec3(ceil(uBoxMax - vec3(1.0e-3)));
-                float t = tEnter + 1.0e-4;
-                vec3 entry = uWorldOrigin + dir * t;
-                ivec3 cell = clamp(ivec3(floor(entry)), boxMin, boxMax - ivec3(1));
+                float tStart = tEnter + 1.0e-4;
+                vec3 rayPos = uWorldOrigin + dir * tStart;
+                ivec3 cell = clamp(ivec3(floor(rayPos)), boxMin, boxMax - ivec3(1));
 
                 ivec3 stepDir = ivec3(dir.x >= 0.0 ? 1 : -1, dir.y >= 0.0 ? 1 : -1, dir.z >= 0.0 ? 1 : -1);
                 vec3 delta = abs(invDir);
@@ -233,9 +240,9 @@ public final class GpuBeamOcclusionPass {
                     dir.y >= 0.0 ? float(cell.y + 1) : float(cell.y),
                     dir.z >= 0.0 ? float(cell.z + 1) : float(cell.z));
                 vec3 tMax = vec3(
-                    t + (boundary.x - entry.x) / safeDir.x,
-                    t + (boundary.y - entry.y) / safeDir.y,
-                    t + (boundary.z - entry.z) / safeDir.z);
+                    (boundary.x - rayPos.x) / safeDir.x,
+                    (boundary.y - rayPos.y) / safeDir.y,
+                    (boundary.z - rayPos.z) / safeDir.z);
 
                 float cut = uConeLen;
                 float cross0 = NO_CROSSING;
@@ -246,42 +253,44 @@ public final class GpuBeamOcclusionPass {
                 int glassLayers = 0;
                 int lastGlassCode = -1;
 
-                int maxSteps = min(int(ceil(maxRayDist)) + 2, 260);
-                for (int i = 0; i < maxSteps; i++) {
-                    if (t > tExit) {
-                        break;
-                    }
+                // maxSteps = 260 strictly enforced even when Snell refraction bends rays.
+                for (int i = 0; i < 260; i++) {
                     if (any(lessThan(cell, boxMin)) || any(greaterThanEqual(cell, boxMax))) {
                         break;
                     }
-                    float tNextCell = min(tMax.x, min(tMax.y, tMax.z));
-                    int code = sampleVoxel(cell);
-                    if (code == 1) {
-                        cut = uAxialOrigin + t * axisCos;
+                    vec3 relPos = rayPos - uWorldOrigin;
+                    float axialPos = uAxialOrigin + dot(relPos, uAxis);
+                    if (axialPos > uConeLen + 0.5) {
                         break;
                     }
+                    float dirAxisDot = dot(dir, uAxis);
+                    int code = sampleVoxel(cell);
+                    if (code == 1) {
+                        cut = axialPos;
+                        break;
+                    }
+                    float tNextCell = min(tMax.x, min(tMax.y, tMax.z));
                     if (code >= 20) {
-                        float subHit = intersectSubBlock(code, cell, uWorldOrigin, invDir, t, min(tNextCell, tExit));
+                        float subHit = intersectSubBlock(code, cell, rayPos, invDir, 0.0, tNextCell);
                         if (subHit >= 0.0) {
-                            cut = uAxialOrigin + subHit * axisCos;
+                            cut = axialPos + subHit * dirAxisDot;
                             break;
                         }
                     }
                     if (code >= 3 && code <= 18) {
-                        float axial = uAxialOrigin + t * axisCos;
                         vec3 glassColor = DYE_COLORS[code - 3];
                         if (glassLayers == 0) {
-                            if (axial > 0.05) {
-                                cross0 = axial;
+                            if (axialPos > 0.05) {
+                                cross0 = axialPos;
                                 runningColor = glassColor;
                                 color1 = runningColor;
                                 glassLayers = 1;
                                 lastGlassCode = code;
                             }
-                        } else if (code != lastGlassCode && axial > cross0 + 0.05) {
+                        } else if (code != lastGlassCode && axialPos > cross0 + 0.05) {
                             runningColor = beaconMix(runningColor, glassColor);
                             if (glassLayers == 1) {
-                                cross1 = axial;
+                                cross1 = axialPos;
                             }
                             color2 = runningColor;
                             glassLayers++;
@@ -293,36 +302,132 @@ public final class GpuBeamOcclusionPass {
                             color2 = runningColor;
                         }
                     }
+
+                    int axis = 0;
+                    float tStep;
                     if (tMax.x <= tMax.y && tMax.x <= tMax.z) {
-                        cell.x += stepDir.x;
-                        t = tMax.x;
-                        tMax.x += delta.x;
+                        axis = 0;
+                        tStep = tMax.x;
                     } else if (tMax.y <= tMax.z) {
-                        cell.y += stepDir.y;
-                        t = tMax.y;
-                        tMax.y += delta.y;
+                        axis = 1;
+                        tStep = tMax.y;
                     } else {
-                        cell.z += stepDir.z;
-                        t = tMax.z;
-                        tMax.z += delta.z;
+                        axis = 2;
+                        tStep = tMax.z;
+                    }
+                    ivec3 nextCell = cell;
+                    if (axis == 0) {
+                        nextCell.x += stepDir.x;
+                    } else if (axis == 1) {
+                        nextCell.y += stepDir.y;
+                    } else {
+                        nextCell.z += stepDir.z;
+                    }
+                    if (any(lessThan(nextCell, boxMin)) || any(greaterThanEqual(nextCell, boxMax))) {
+                        break;
+                    }
+                    vec3 boundaryPos = rayPos + dir * tStep;
+                    int nextCode = sampleVoxel(nextCell);
+
+                    // code == 19 (water) is transmissive: never cuts the ray. When refraction is
+                    // enabled, glass (2..18) and water (19) interfaces apply Snell's Law; water
+                    // refraction is skipped for secondary cones that were already refracted on CPU.
+                    bool refracted = false;
+                    bool keepCurrentCell = false;
+                    vec3 newDir = dir;
+                    if (uRefractionEnabled != 0) {
+                        vec3 faceNormal = vec3(
+                            axis == 0 ? -float(stepDir.x) : 0.0,
+                            axis == 1 ? -float(stepDir.y) : 0.0,
+                            axis == 2 ? -float(stepDir.z) : 0.0);
+                        bool curGlass = code >= 2 && code <= 18;
+                        bool nxtGlass = nextCode >= 2 && nextCode <= 18;
+                        bool curWater = code == 19;
+                        bool nxtWater = nextCode == 19;
+                        bool mediumChange = false;
+                        float n1 = 1.0;
+                        float n2 = 1.0;
+                        if (curGlass != nxtGlass) {
+                            mediumChange = true;
+                            n1 = curGlass ? 1.50 : (curWater ? 1.333 : 1.00);
+                            n2 = nxtGlass ? 1.50 : (nxtWater ? 1.333 : 1.00);
+                        } else if (uBeamUnderwater == 0 && !curGlass && !nxtGlass
+                                && curWater != nxtWater) {
+                            mediumChange = true;
+                            n1 = curWater ? 1.333 : 1.00;
+                            n2 = nxtWater ? 1.333 : 1.00;
+                        }
+                        if (mediumChange) {
+                            float eta = n1 / n2;
+                            float cosI = clamp(-dot(faceNormal, dir), 0.0, 1.0);
+                            float kk = 1.0 - eta * eta * (1.0 - cosI * cosI);
+                            if (kk < 0.0) {
+                                // Total internal reflection: bounce back into the incident cell.
+                                newDir = normalize(reflectDir(dir, faceNormal));
+                                keepCurrentCell = true;
+                            } else {
+                                newDir = normalize(eta * dir
+                                        + (eta * cosI - sqrt(kk)) * faceNormal);
+                                if (any(isnan(newDir)) || any(isinf(newDir))) {
+                                    newDir = dir;
+                                }
+                            }
+                            refracted = true;
+                        }
+                    }
+
+                    if (refracted) {
+                        dir = newDir;
+                        if (!keepCurrentCell) {
+                            cell = nextCell;
+                        }
+                        // Nudge slightly along the refracted/reflected direction so rayPos sits
+                        // cleanly inside `cell` and tMax stays strictly positive at grazing angles.
+                        rayPos = boundaryPos + dir * 1.0e-4;
+                        // Rebuild DDA stepping state cleanly from the bent ray's boundary point.
+                        safeDir = safeDirection(dir);
+                        invDir = 1.0 / safeDir;
+                        stepDir = ivec3(dir.x >= 0.0 ? 1 : -1,
+                                        dir.y >= 0.0 ? 1 : -1,
+                                        dir.z >= 0.0 ? 1 : -1);
+                        delta = abs(invDir);
+                        boundary = vec3(
+                            dir.x >= 0.0 ? float(cell.x + 1) : float(cell.x),
+                            dir.y >= 0.0 ? float(cell.y + 1) : float(cell.y),
+                            dir.z >= 0.0 ? float(cell.z + 1) : float(cell.z));
+                        tMax = max(vec3(0.0), vec3(
+                            (boundary.x - rayPos.x) / safeDir.x,
+                            (boundary.y - rayPos.y) / safeDir.y,
+                            (boundary.z - rayPos.z) / safeDir.z));
+                    } else {
+                        cell = nextCell;
+                        rayPos = boundaryPos;
+                        tMax -= vec3(tStep);
+                        if (axis == 0) {
+                            tMax.x += delta.x;
+                        } else if (axis == 1) {
+                            tMax.y += delta.y;
+                        } else {
+                            tMax.z += delta.z;
+                        }
                     }
                 }
 
                 // Round 4: analytic Slab Ray-AABB test against nearby entities. The boxes are
-                // uploaded relative to the lamp mouth, so t is the same ray parameter as the
-                // voxel DDA above (t = 0 at the lamp mouth, dir is normalised).
+                // uploaded relative to the lamp mouth, so t is the same straight-ray parameter
+                // (t = 0 at the lamp mouth, initialDir is normalised).
                 if (uEntityCount > 0) {
-                    vec3 entityInvDir = 1.0 / mix(dir, vec3(1.0e-6),
-                            lessThan(abs(dir), vec3(1.0e-6)));
+                    vec3 entityInvDir = 1.0 / mix(initialDir, vec3(1.0e-6),
+                            lessThan(abs(initialDir), vec3(1.0e-6)));
                     for (int e = 0; e < uEntityCount; e++) {
                         vec3 t0 = uEntityMin[e].xyz * entityInvDir;
                         vec3 t1 = uEntityMax[e].xyz * entityInvDir;
                         vec3 tMin = min(t0, t1);
-                        vec3 tMax = max(t0, t1);
+                        vec3 tMaxEntity = max(t0, t1);
                         float tNear = max(max(tMin.x, tMin.y), tMin.z);
-                        float tFar = min(min(tMax.x, tMax.y), tMax.z);
+                        float tFar = min(min(tMaxEntity.x, tMaxEntity.y), tMaxEntity.z);
                         if (tFar > max(tNear, 0.05) && tNear > 0.05) {
-                            float entityAxial = uAxialOrigin + tNear * axisCos;
+                            float entityAxial = uAxialOrigin + tNear * initialAxisCos;
                             if (entityAxial < cut) {
                                 cut = entityAxial;
                             }
@@ -356,6 +461,8 @@ public final class GpuBeamOcclusionPass {
     private int uniformTanHalf = -1;
     private int uniformConeLen = -1;
     private int uniformAxialOrigin = -1;
+    private int uniformRefractionEnabled = -1;
+    private int uniformBeamUnderwater = -1;
     private int uniformEntityCount = -1;
     private final int[] uniformEntityMin = new int[BeamEntityOccluder.MAX_ENTITIES];
     private final int[] uniformEntityMax = new int[BeamEntityOccluder.MAX_ENTITIES];
@@ -390,6 +497,8 @@ public final class GpuBeamOcclusionPass {
                 uniformTanHalf = GlStateManager._glGetUniformLocation(program, "uTanHalf");
                 uniformConeLen = GlStateManager._glGetUniformLocation(program, "uConeLen");
                 uniformAxialOrigin = GlStateManager._glGetUniformLocation(program, "uAxialOrigin");
+                uniformRefractionEnabled = GlStateManager._glGetUniformLocation(program, "uRefractionEnabled");
+                uniformBeamUnderwater = GlStateManager._glGetUniformLocation(program, "uBeamUnderwater");
                 uniformEntityCount = GlStateManager._glGetUniformLocation(program, "uEntityCount");
                 for (int i = 0; i < BeamEntityOccluder.MAX_ENTITIES; i++) {
                     uniformEntityMin[i] = GlStateManager._glGetUniformLocation(
@@ -400,7 +509,8 @@ public final class GpuBeamOcclusionPass {
                 if (program <= 0 || uniformVoxelTex < 0 || uniformShapePalette < 0 || uniformTexelBase < 0 || uniformBoxMin < 0
                         || uniformBoxMax < 0 || uniformWorldOrigin < 0 || uniformAxis < 0
                         || uniformSide < 0 || uniformSide2 < 0 || uniformTanHalf < 0
-                        || uniformConeLen < 0 || uniformAxialOrigin < 0 || uniformEntityCount < 0
+                        || uniformConeLen < 0 || uniformAxialOrigin < 0 || uniformRefractionEnabled < 0
+                        || uniformBeamUnderwater < 0 || uniformEntityCount < 0
                         || uniformEntityMin[0] < 0 || uniformEntityMax[0] < 0) {
                     throw new IllegalStateException("GPU DDA 程序 / uniform 缺失 program=" + program);
                 }
@@ -543,6 +653,9 @@ public final class GpuBeamOcclusionPass {
                 GL20.glUniform1f(uniformTanHalf, tanHalf);
                 GL20.glUniform1f(uniformConeLen, coneLen);
                 GL20.glUniform1f(uniformAxialOrigin, axialOrigin);
+                GL20.glUniform1i(uniformRefractionEnabled,
+                        IrisAddonConfig.beamRefractionEnabled() ? 1 : 0);
+                GL20.glUniform1i(uniformBeamUnderwater, beam.underwater() ? 1 : 0);
                 GL20.glUniform1i(uniformEntityCount, entityBoxes.size());
                 for (int i = 0; i < entityBoxes.size(); i++) {
                     AABB box = entityBoxes.get(i);
@@ -673,6 +786,8 @@ public final class GpuBeamOcclusionPass {
         uniformTanHalf = -1;
         uniformConeLen = -1;
         uniformAxialOrigin = -1;
+        uniformRefractionEnabled = -1;
+        uniformBeamUnderwater = -1;
         uniformEntityCount = -1;
         java.util.Arrays.fill(uniformEntityMin, -1);
         java.util.Arrays.fill(uniformEntityMax, -1);

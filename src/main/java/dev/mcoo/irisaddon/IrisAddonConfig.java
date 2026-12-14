@@ -44,6 +44,8 @@ public final class IrisAddonConfig {
     private static final String KEY_BEAM_SURFACE_LIGHT_ENABLED = "beam.surfaceLightEnabled";
     private static final String KEY_BEAM_SURFACE_LIGHT_INTENSITY = "beam.surfaceLightIntensity";
     private static final String KEY_BEAM_ENTITY_OCCLUSION = "beam.entityOcclusionEnabled";
+    private static final String KEY_BEAM_REFRACTION_ENABLED = "beam.refractionEnabled";
+    private static final String KEY_BEAM_WATER_SCATTER_BOOST = "beam.waterScatterBoost";
     private static final String KEY_STARBURST_ENABLED = "starburst.enabled";
     private static final String KEY_STARBURST_APERTURE_BLADES = "starburst.apertureBlades";
     private static final String KEY_STARBURST_INTENSITY = "starburst.intensity";
@@ -53,6 +55,7 @@ public final class IrisAddonConfig {
     private static final String KEY_STARBURST_MAX_SCREEN_PX = "starburst.maxScreenPx";
     private static final String KEY_STARBURST_WORLD_BLOCKS = "starburst.worldBlocksEnabled";
     private static final String KEY_BLOOM_ENABLED = "bloom.enabled";
+    private static final String KEY_BLOOM_WORLD_BLOCK_HALO = "bloom.worldBlockHaloEnabled";
     private static final String KEY_BLOOM_MIN_BRIGHTNESS = "bloom.minBrightness";
     private static final String KEY_BLOOM_STRENGTH = "bloom.strength";
     private static final String KEY_BLOOM_RADIUS = "bloom.radius";
@@ -82,6 +85,9 @@ public final class IrisAddonConfig {
     private static volatile float beamSurfaceLightIntensity = 1.0f;
     /** Round 4: analytic entity (player/mob/vehicle) ray occlusion for beams (GPU + CPU). */
     private static volatile boolean beamEntityOcclusionEnabled = true;
+    // ---- v1.10.0: water/glass Snell refraction + underwater volumetric scattering/caustics ----
+    private static volatile boolean beamRefractionEnabled = true;
+    private static volatile float beamWaterScatterBoost = 2.6f;
 
     // ---- Round 4: camera starburst / aperture diffraction ----
     private static volatile boolean starburstEnabled = true;
@@ -99,6 +105,8 @@ public final class IrisAddonConfig {
 
     // ---- Migrated Phase 3: Block Display HDR bloom ----
     private static volatile boolean bloomEnabled = true;
+    /** 是否为世界发光方块与 Voxy 远景小灯启用独立柔和光学光晕（与星芒开关分离）。 */
+    private static volatile boolean bloomWorldBlockHaloEnabled = true;
     private static volatile float bloomMinBrightness = 8.0f;
     private static volatile float bloomStrength = 1.0f;
     private static volatile float bloomRadius = 1.0f;
@@ -267,8 +275,22 @@ public final class IrisAddonConfig {
         return beamEntityOcclusionEnabled;
     }
 
+    /** v1.10.0: 水体 / 玻璃斯涅尔折射与菲涅尔反射是否启用。 */
+    public static boolean beamRefractionEnabled() {
+        return beamRefractionEnabled;
+    }
+
+    /** v1.10.0: 水下体积散射强度倍率（1.0 .. 5.0，默认 2.6）。 */
+    public static float beamWaterScatterBoost() {
+        return beamWaterScatterBoost;
+    }
+
     public static boolean bloomEnabled() {
         return bloomEnabled;
+    }
+
+    public static boolean bloomWorldBlockHaloEnabled() {
+        return bloomWorldBlockHaloEnabled;
     }
 
     public static float bloomMinBrightness() {
@@ -398,6 +420,14 @@ public final class IrisAddonConfig {
         beamEntityOcclusionEnabled = value;
     }
 
+    public static void setBeamRefractionEnabled(boolean value) {
+        beamRefractionEnabled = value;
+    }
+
+    public static void setBeamWaterScatterBoost(float value) {
+        beamWaterScatterBoost = clamp(value, 1.0f, 5.0f, 2.6f);
+    }
+
     public static void setBeamIntensity(float value) {
         beamIntensity = clamp(value, 0.1f, 3.0f, 1.0f);
     }
@@ -412,6 +442,10 @@ public final class IrisAddonConfig {
 
     public static void setBloomEnabled(boolean value) {
         bloomEnabled = value;
+    }
+
+    public static void setBloomWorldBlockHaloEnabled(boolean value) {
+        bloomWorldBlockHaloEnabled = value;
     }
 
     public static void setBloomMinBrightness(float value) {
@@ -533,6 +567,9 @@ public final class IrisAddonConfig {
         beamSurfaceLightIntensity = clamp(
                 parseFloat(values.get(KEY_BEAM_SURFACE_LIGHT_INTENSITY), 1.0f), 0.0f, 3.0f, 1.0f);
         beamEntityOcclusionEnabled = parseBoolean(values.get(KEY_BEAM_ENTITY_OCCLUSION), true);
+        beamRefractionEnabled = parseBoolean(values.get(KEY_BEAM_REFRACTION_ENABLED), true);
+        beamWaterScatterBoost = clamp(
+                parseFloat(values.get(KEY_BEAM_WATER_SCATTER_BOOST), 2.6f), 1.0f, 5.0f, 2.6f);
 
         starburstEnabled = parseBoolean(values.get(KEY_STARBURST_ENABLED), true);
         starburstApertureBlades = sanitizeBlades(
@@ -545,6 +582,7 @@ public final class IrisAddonConfig {
         starburstWorldBlocksEnabled = parseBoolean(values.get(KEY_STARBURST_WORLD_BLOCKS), true);
 
         bloomEnabled = parseBoolean(values.get(KEY_BLOOM_ENABLED), true);
+        bloomWorldBlockHaloEnabled = parseBoolean(values.get(KEY_BLOOM_WORLD_BLOCK_HALO), true);
         bloomMinBrightness = clamp(parseFloat(values.get(KEY_BLOOM_MIN_BRIGHTNESS), 8.0f), 0.0f, 15.0f, 8.0f);
         bloomStrength = clamp(parseFloat(values.get(KEY_BLOOM_STRENGTH), 1.0f), 0.0f, 8.0f, 1.0f);
         bloomRadius = clamp(parseFloat(values.get(KEY_BLOOM_RADIUS), 1.0f), 0.0f, 8.0f, 1.0f);
@@ -572,6 +610,8 @@ public final class IrisAddonConfig {
         beamSurfaceLightEnabled = true;
         beamSurfaceLightIntensity = 1.0f;
         beamEntityOcclusionEnabled = true;
+        beamRefractionEnabled = true;
+        beamWaterScatterBoost = 2.6f;
         starburstEnabled = true;
         starburstApertureBlades = DEFAULT_APERTURE_BLADES;
         starburstIntensity = 0.85f;
@@ -581,6 +621,7 @@ public final class IrisAddonConfig {
         starburstMaxScreenPx = 26.0f;
         starburstWorldBlocksEnabled = true;
         bloomEnabled = true;
+        bloomWorldBlockHaloEnabled = true;
         bloomMinBrightness = 8.0f;
         bloomStrength = 1.0f;
         bloomRadius = 1.0f;
@@ -611,6 +652,8 @@ public final class IrisAddonConfig {
                 .append("# beam.surfaceLightIntensity: spot light strength (0.0 .. 3.0)\n")
                 .append("# beam.entityOcclusionEnabled: analytic entity (player/mob/vehicle) ray occlusion,\n")
                 .append("#   GPU 3D DDA and CPU 2D paths both honour it\n")
+                .append("# beam.refractionEnabled: Snell refraction / Fresnel reflection in water & glass\n")
+                .append("# beam.waterScatterBoost: underwater volumetric scattering multiplier (1.0 .. 5.0)\n")
                 .append("# starburst.enabled: camera aperture-diffraction starburst on point lights\n")
                 .append("# starburst.apertureBlades: 4 / 5 / 6 / 7 / 8 / 9 (even -> N spikes, odd -> 2N spikes)\n")
                 .append("# starburst.intensity: spike radiance (0.10 .. 2.50)\n")
@@ -626,6 +669,8 @@ public final class IrisAddonConfig {
         out.append(KEY_BEAM_SURFACE_LIGHT_ENABLED).append('=').append(beamSurfaceLightEnabled).append('\n');
         out.append(KEY_BEAM_SURFACE_LIGHT_INTENSITY).append('=').append(beamSurfaceLightIntensity).append('\n');
         out.append(KEY_BEAM_ENTITY_OCCLUSION).append('=').append(beamEntityOcclusionEnabled).append('\n');
+        out.append(KEY_BEAM_REFRACTION_ENABLED).append('=').append(beamRefractionEnabled).append('\n');
+        out.append(KEY_BEAM_WATER_SCATTER_BOOST).append('=').append(beamWaterScatterBoost).append('\n');
         out.append(KEY_STARBURST_ENABLED).append('=').append(starburstEnabled).append('\n');
         out.append(KEY_STARBURST_APERTURE_BLADES).append('=').append(starburstApertureBlades).append('\n');
         out.append(KEY_STARBURST_INTENSITY).append('=').append(starburstIntensity).append('\n');
@@ -635,6 +680,7 @@ public final class IrisAddonConfig {
         out.append(KEY_STARBURST_MAX_SCREEN_PX).append('=').append(starburstMaxScreenPx).append('\n');
         out.append(KEY_STARBURST_WORLD_BLOCKS).append('=').append(starburstWorldBlocksEnabled).append('\n');
         out.append(KEY_BLOOM_ENABLED).append('=').append(bloomEnabled).append('\n');
+        out.append(KEY_BLOOM_WORLD_BLOCK_HALO).append('=').append(bloomWorldBlockHaloEnabled).append('\n');
         out.append(KEY_BLOOM_MIN_BRIGHTNESS).append('=').append(bloomMinBrightness).append('\n');
         out.append(KEY_BLOOM_STRENGTH).append('=').append(bloomStrength).append('\n');
         out.append(KEY_BLOOM_RADIUS).append('=').append(bloomRadius).append('\n');

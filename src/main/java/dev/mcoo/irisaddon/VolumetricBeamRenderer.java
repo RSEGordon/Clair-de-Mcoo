@@ -77,6 +77,8 @@ public final class VolumetricBeamRenderer {
     private static final float MIN_RENDER_LENGTH = 0.05F;
     /** 光程积分采样点数。 */
     private static final int SAMPLES = 10;
+    /** Monotonic animation clock origin for underwater caustics / light curtains. */
+    private static final long TIME_ORIGIN_NANOS = System.nanoTime();
 
     private static final String VERTEX_SHADER = """
             #version 330 core
@@ -128,6 +130,12 @@ public final class VolumetricBeamRenderer {
             uniform int uHasOcclusion;
             uniform int uSurfaceLightEnabled;
             uniform float uSurfaceLightIntensity;
+            uniform float uTime;
+            uniform float uWaterScatterBoost;
+            uniform int uBeamUnderwater;
+            uniform int uHasClipPlane;
+            uniform vec4 uClipPlane;
+            uniform vec3 uCamWorld;
 
             uniform vec3 uApex;
             uniform vec3 uAxis;
@@ -154,6 +162,38 @@ public final class VolumetricBeamRenderer {
                 }
                 ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
                 return int(floor(texelFetch(uVoxelTex, texel, 0).r * 255.0 + 0.5));
+            }
+
+            /**
+             * 2-octave animated underwater light-curtain / Tyndall-wave modulation.
+             * Returns 0.78 .. 1.35, world-anchored in XZ so it flows through the beam.
+             */
+            float waterCausticCurtain(vec3 worldPos) {
+                vec2 p = worldPos.xz * 0.55;
+                float t = uTime * 0.85;
+                float a = sin(p.x * 1.7 + sin(p.y * 1.3 + t) * 1.4 + t * 0.9);
+                float b = sin(p.y * 1.9 - sin(p.x * 1.1 - t * 0.7) * 1.2 - t * 1.1);
+                float c = sin((p.x + p.y) * 1.35 + t * 0.6
+                        + sin(p.x * 0.8 - p.y * 0.9 + t) * 1.1);
+                float curtain = 0.5 + 0.5 * (0.48 * a + 0.32 * b + 0.20 * c);
+                return clamp(0.78 + 0.57 * smoothstep(0.15, 0.95, curtain), 0.78, 1.35);
+            }
+
+            /**
+             * Animated underwater caustic web on riverbeds / sea floors (0..1).
+             * Summed sine interference warped in world XZ and time.
+             */
+            float waterCaustics(vec3 worldPos) {
+                vec2 q = worldPos.xz * 0.75;
+                float t = uTime * 0.9;
+                q += 0.45 * vec2(
+                        sin(q.y * 1.6 + t * 0.85 + q.x * 0.3),
+                        sin(q.x * 1.4 - t * 0.7));
+                float a = sin(q.x * 2.6 + sin(q.y * 2.2 + t * 1.1));
+                float b = sin(q.y * 2.9 + sin(q.x * 2.4 - t * 0.9));
+                float c = sin((q.x + q.y) * 2.2 + t * 0.6);
+                float ridge = abs(a + b * 0.85 + c * 0.45) * 0.33;
+                return clamp(pow(1.0 - clamp(ridge, 0.0, 1.0), 2.2), 0.0, 1.0);
             }
 
             /**
@@ -328,8 +368,9 @@ public final class VolumetricBeamRenderer {
                 // Real Euclidean scene distance (exact under wide FOV, no z-delta hack).
                 // Players (and 3D Skin Layers) render in entityTranslucent so they exist ONLY in
                 // depthtex0 (uFullDepth), NOT depthtex1 (uSceneDepth). Compare both depths and
-                // consult the 3D voxel grid: transmissive glass/water (code >= 2) keeps depthtex1,
-                // while translucent entities/players in air (code < 2) promote to depthtex0!
+                // consult the 3D voxel grid: transmissive glass/water (clear glass 2, stained glass
+                // 3..18, water 19 -> all in 2..19) keeps depthtex1, while translucent entities/
+                // players in air (code < 2) promote to depthtex0!
                 float dOpaque = texture(uSceneDepth, screenUv).r;
                 float dFull = texture(uFullDepth, screenUv).r;
                 vec2 ndcXY = screenUv * 2.0 - 1.0;
@@ -353,8 +394,9 @@ public final class VolumetricBeamRenderer {
                         vec3 pFull = (uInvView * vec4(fullViewPos, 1.0)).xyz;
                         vec3 dirToFull = normalize(pFull - camOrigin);
                         int vCode = sampleWorldVoxel(pFull + dirToFull * 0.04);
-                        // code in [2..18] means clear glass, stained glass, or water -> keep depthtex1.
-                        // code < 2 or >= 20 means air (a player / translucent entity!) or solid -> use depthtex0!
+                        // code in [2..19] means clear glass (2), stained glass (3..18), or water (19)
+                        // -> keep depthtex1. code < 2 or >= 20 means air (a player / translucent
+                        // entity!) or solid -> use depthtex0!
                         if (vCode < 2 || vCode >= 20) {
                             sceneViewPos = fullViewPos;
                             tScene = tFull;
@@ -392,6 +434,29 @@ public final class VolumetricBeamRenderer {
                 tExit = min(tExit, tScene);
                 if (tExit <= tEnter) {
                     discard;
+                }
+
+                // ---- analytic clip plane: dot(p, n) + w >= 0 (camera-relative) ----
+                // Primary and refracted/reflected cones join exactly at the water or glass
+                // interface with zero double-bright seam.
+                if (uHasClipPlane != 0) {
+                    float clipF0 = dot(camOrigin, uClipPlane.xyz) + uClipPlane.w;
+                    float clipFd = dot(rayDir, uClipPlane.xyz);
+                    if (abs(clipFd) < 1.0e-6) {
+                        if (clipF0 < 0.0) {
+                            discard;
+                        }
+                    } else {
+                        float clipT = -clipF0 / clipFd;
+                        if (clipFd > 0.0) {
+                            tEnter = max(tEnter, clipT);
+                        } else {
+                            tExit = min(tExit, clipT);
+                        }
+                        if (tExit <= tEnter) {
+                            discard;
+                        }
+                    }
                 }
 
                 // 10-point analytic integration with per-pixel IGN jitter.
@@ -441,6 +506,15 @@ public final class VolumetricBeamRenderer {
                     tint = mix(naturalWhite, tint, isTinted);
                     tint *= uBaseColor;
 
+                    // ---- underwater volumetric scattering + animated caustic curtain ----
+                    bool inWater = (uBeamUnderwater != 0) || (sampleWorldVoxel(p) == 19);
+                    float waterBoost = 1.0;
+                    if (inWater) {
+                        vec3 aquatic = tint * vec3(0.74, 0.96, 1.00);
+                        tint = mix(tint, aquatic, 0.55);
+                        waterBoost = uWaterScatterBoost * waterCausticCurtain(p + uCamWorld);
+                    }
+
                     // ---- crisp spotlight rim: full core, clean feathered edge ----
                     float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
                     float rim = 1.0 - smoothstep(edgeStart, 1.0, rNorm);
@@ -457,7 +531,7 @@ public final class VolumetricBeamRenderer {
                     // and the far end from turning into a bright cloud.
                     float spreadNorm = 1.0 / max(0.85, 0.55 + maxR * 0.55);
 
-                    accum += tint * radial * axialFalloff * depthSoft * occMask * dt * spreadNorm;
+                    accum += tint * radial * axialFalloff * depthSoft * occMask * dt * spreadNorm * waterBoost;
                 }
 
                 float norm = max(0.45, uTanHalf * 2.5 + 0.35);
@@ -476,7 +550,9 @@ public final class VolumetricBeamRenderer {
                 // Reuses the exact same G x G occlusion / stained-glass map that was
                 // just baked for this beam (GPU 3D voxel DDA by default).
                 vec3 litDelta = vec3(0.0);
-                if (uSurfaceLightEnabled != 0 && !isSky) {
+                if (uSurfaceLightEnabled != 0 && !isSky
+                        && (uHasClipPlane == 0
+                            || dot(pSurf, uClipPlane.xyz) + uClipPlane.w >= 0.0)) {
                     vec3 relSurf = pSurf - uApex;
                     float axialSurf = dot(relSurf, uAxis);
                     if (axialSurf > axialMin + 0.08 && axialSurf < uConeLen) {
@@ -512,6 +588,14 @@ public final class VolumetricBeamRenderer {
                             float uSurf = clamp((axialSurf - axialMin) / max(uConeLen - axialMin, 1.0), 0.0, 1.0);
                             float distAtten = (1.0 - uSurf) / (1.0 + 0.0016 * axialSurf * axialSurf);
                             float spotEnergy = ndotl * rimSpot * distAtten * shadowVis * uBrightness;
+                            // ---- animated underwater caustics on riverbeds / sea floors ----
+                            bool surfInWater = (uBeamUnderwater != 0)
+                                    || (sampleWorldVoxel(pSurf + nSurf * 0.15) == 19);
+                            if (surfInWater) {
+                                float causticWeb = 0.68 + 0.62 * waterCaustics(pSurf + uCamWorld);
+                                spotTint = mix(spotTint, spotTint * vec3(0.74, 0.96, 1.00), 0.50);
+                                spotEnergy *= 1.35 * causticWeb;
+                            }
                             vec3 spotLight = spotTint * spotEnergy * uSurfaceLightIntensity;
 
                             // Chromatic albedo illumination: recover the surface's true hue even in
@@ -591,6 +675,12 @@ public final class VolumetricBeamRenderer {
     private int uniformAxialStart = -1;
     private int uniformBrightness = -1;
     private int uniformBaseColor = -1;
+    private int uniformTime = -1;
+    private int uniformWaterScatterBoost = -1;
+    private int uniformBeamUnderwater = -1;
+    private int uniformHasClipPlane = -1;
+    private int uniformClipPlane = -1;
+    private int uniformCamWorld = -1;
 
     private final FloatBuffer matrixBuffer = BufferUtils.createFloatBuffer(16);
     private final FloatBuffer matrix3Buffer = BufferUtils.createFloatBuffer(9);
@@ -652,6 +742,12 @@ public final class VolumetricBeamRenderer {
             uniformAxialStart = GlStateManager._glGetUniformLocation(program, "uAxialStart");
             uniformBrightness = GlStateManager._glGetUniformLocation(program, "uBrightness");
             uniformBaseColor = GlStateManager._glGetUniformLocation(program, "uBaseColor");
+            uniformTime = GlStateManager._glGetUniformLocation(program, "uTime");
+            uniformWaterScatterBoost = GlStateManager._glGetUniformLocation(program, "uWaterScatterBoost");
+            uniformBeamUnderwater = GlStateManager._glGetUniformLocation(program, "uBeamUnderwater");
+            uniformHasClipPlane = GlStateManager._glGetUniformLocation(program, "uHasClipPlane");
+            uniformClipPlane = GlStateManager._glGetUniformLocation(program, "uClipPlane");
+            uniformCamWorld = GlStateManager._glGetUniformLocation(program, "uCamWorld");
 
             if (program <= 0) {
                 throw new IllegalStateException("VolumetricBeamRenderer program creation failed");
@@ -668,6 +764,8 @@ public final class VolumetricBeamRenderer {
                     || uniformHasOcclusion < 0 || uniformAxis < 0 || uniformSide < 0
                     || uniformSide2 < 0 || uniformCosHalf < 0 || uniformTanHalf < 0
                     || uniformConeLen < 0 || uniformAxialStart < 0 || uniformBrightness < 0 || uniformBaseColor < 0
+                    || uniformTime < 0 || uniformWaterScatterBoost < 0 || uniformBeamUnderwater < 0
+                    || uniformHasClipPlane < 0 || uniformClipPlane < 0 || uniformCamWorld < 0
                     || uniformSceneColor < 0 || uniformInvView < 0
                     || uniformSurfaceLightEnabled < 0 || uniformSurfaceLightIntensity < 0
                     || uniformWorldOriginCamRel < 0) {
@@ -987,9 +1085,17 @@ public final class VolumetricBeamRenderer {
             GL20.glUniform1f(uniformIntensity, INTENSITY_BASE * IrisAddonConfig.beamIntensity());
             GL20.glUniform1f(uniformMaxOpacity, IrisAddonConfig.beamMaxOpacity());
             GL20.glUniform1f(uniformEdgeSharpness, IrisAddonConfig.beamEdgeSharpness());
+            GL20.glUniform1f(uniformTime,
+                    (float) ((System.nanoTime() - TIME_ORIGIN_NANOS) * 1.0e-9));
+            GL20.glUniform1f(uniformWaterScatterBoost, IrisAddonConfig.beamWaterScatterBoost());
+            GL20.glUniform3f(uniformCamWorld,
+                    (float) (eye.x - Math.floor(eye.x / 4096.0) * 4096.0),
+                    (float) (eye.y - Math.floor(eye.y / 4096.0) * 4096.0),
+                    (float) (eye.z - Math.floor(eye.z / 4096.0) * 4096.0));
 
+            List<VolumetricBeam> drawBeams = BeamRefractionHelper.expandCandidates(candidates, minecraft.level);
             boolean gpuMode = IrisAddonConfig.beamOcclusionGpu() && voxelGrid.isReady();
-            for (VolumetricBeam beam : candidates) {
+            for (VolumetricBeam beam : drawBeams) {
                 boolean gpuBaked = false;
                 if (gpuMode && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
                     gpuBaked = gpuOcclusion.bake(beam, voxelGrid);
@@ -1103,6 +1209,16 @@ public final class VolumetricBeamRenderer {
         GL20.glUniform3f(uniformBaseColor, beam.baseR(), beam.baseG(), beam.baseB());
         GL20.glUniform3f(uniformWorldOriginCamRel,
                 originCamRel.x, originCamRel.y, originCamRel.z);
+        GL20.glUniform1i(uniformBeamUnderwater, beam.underwater() ? 1 : 0);
+        Vector4f clip = beam.clipPlane();
+        if (clip != null) {
+            float clipW = (float) (clip.x * eye.x + clip.y * eye.y + clip.z * eye.z + clip.w);
+            GL20.glUniform1i(uniformHasClipPlane, 1);
+            GL20.glUniform4f(uniformClipPlane, clip.x, clip.y, clip.z, clipW);
+        } else {
+            GL20.glUniform1i(uniformHasClipPlane, 0);
+            GL20.glUniform4f(uniformClipPlane, 0.0f, 0.0f, 0.0f, 0.0f);
+        }
 
         if (gpuOcclusionBound) {
             // The caller baked + bound this beam's GPU DDA occlusion map already.
@@ -1337,6 +1453,12 @@ public final class VolumetricBeamRenderer {
         uniformAxialStart = -1;
         uniformBrightness = -1;
         uniformBaseColor = -1;
+        uniformTime = -1;
+        uniformWaterScatterBoost = -1;
+        uniformBeamUnderwater = -1;
+        uniformHasClipPlane = -1;
+        uniformClipPlane = -1;
+        uniformCamWorld = -1;
         loggedFirstDraw = false;
         loggedDepthUnavailable = false;
         loggedFallbackProjection = false;

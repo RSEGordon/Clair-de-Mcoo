@@ -16,6 +16,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -45,8 +46,9 @@ import org.slf4j.LoggerFactory;
  * <ul>
  *   <li>{@code 0}：空气 / 无碰撞非实心块（草、花、液体、空气）；</li>
  *   <li>{@code 1}：不透明实心方块（碰撞箱非空且非透光玻璃）或 {@code tinted_glass}；</li>
- *   <li>{@code 2}：透明无色玻璃 / 玻璃板；</li>
- *   <li>{@code 3..18}：16 种染色玻璃 / 玻璃板（{@code 3 + DyeColor.getId()}）。</li>
+ *   <li>{@code 2}：透明无色玻璃 / 玻璃板（非水液体也沿用此透光码）；</li>
+ *   <li>{@code 3..18}：16 种染色玻璃 / 玻璃板（{@code 3 + DyeColor.getId()}）；</li>
+ *   <li>{@code 19}：水体（{@code FluidTags.WATER}，供体积散射增强、动态焦散与折射探测）。</li>
  * </ul>
  *
  * <h2>环形滑窗（Toroidal Clipmap）</h2>
@@ -102,6 +104,8 @@ public final class GpuVoxelGrid {
     private static final int MAX_VISITS_PER_FRAME = 64;
 
     private static final int TEXTURE_UNIT = 5;
+    /** 水体体素编码（与玻璃 2..18、实心 1、空气 0、子方块 20..255 互不冲突）。 */
+    public static final byte CODE_WATER = 19;
     /** 子方块精确 VoxelShape 调色板：code 20..255（236 个独立非满格形状槽，每槽最多 4 个精确子 AABB）。 */
     public static final int FIRST_SHAPE_CODE = 20;
     public static final int MAX_SHAPE_CODE = 255;
@@ -495,12 +499,13 @@ public final class GpuVoxelGrid {
         if (glass != 0) {
             return glass;
         }
-        // Liquids (water/lava) are transmissive to beams & bloom just like clear glass,
-        // distinguishing them from translucent player entities (which stand in air = code 0).
-        if (!state.getFluidState().isEmpty() && state.getCollisionShape(level, mutablePos.set(blockX, blockY, blockZ)).isEmpty()) {
-            return 2;
-        }
+        // Liquids are transmissive to beams & bloom, distinguishing them from translucent
+        // player entities (which stand in air = code 0). Water gets its own code (19) so
+        // volumetric scattering and caustics can tell it apart from clear/stained glass.
         mutablePos.set(blockX, blockY, blockZ);
+        if (!state.getFluidState().isEmpty() && state.getCollisionShape(level, mutablePos).isEmpty()) {
+            return state.getFluidState().is(FluidTags.WATER) ? CODE_WATER : 2;
+        }
         VoxelShape shape = state.getCollisionShape(level, mutablePos);
         if (shape.isEmpty()) {
             return 0;

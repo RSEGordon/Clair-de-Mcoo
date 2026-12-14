@@ -348,7 +348,11 @@ public final class ScreenSpaceStarburstPass {
     }
 
     public void render(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets) {
-        if (!IrisAddonConfig.starburstWorldBlocksEnabled()) {
+        boolean drawHalo = IrisAddonConfig.bloomWorldBlockHaloEnabled();
+        boolean drawStar = IrisAddonConfig.starburstEnabled()
+                && IrisAddonConfig.starburstWorldBlocksEnabled()
+                && IrisAddonConfig.starburstIntensity() > 0.001F;
+        if (!drawHalo && !drawStar) {
             return;
         }
         if (pipeline == null || renderTargets == null || !ensureInitialized()) {
@@ -420,28 +424,30 @@ public final class ScreenSpaceStarburstPass {
             float invHalfW = 1.0F / halfWidth;
             float invHalfH = 1.0F / halfHeight;
 
-            // ---- Step 2: 2 级可分离 9-tap 高斯正圆光学光晕 -> accumFbo ----
-            float haloSpread = 1.85F * Math.max(0.75F, resScale);
-            GlStateManager._glUseProgram(haloBlurProgram);
-            GL20.glUniform1i(hUniformSource, 0);
+            // ---- Step 2: 2 级可分离 9-tap 高斯正圆光学光晕 -> accumFbo（由「光晕」页签独立开关控制）----
+            if (drawHalo) {
+                float haloSpread = 1.85F * Math.max(0.75F, resScale);
+                GlStateManager._glUseProgram(haloBlurProgram);
+                GL20.glUniform1i(hUniformSource, 0);
 
-            bindFbo(pingAFbo, halfWidth, halfHeight);
-            GlStateManager._disableBlend(0);
-            bindTex0(hotspotTex);
-            GL20.glUniform2f(hUniformAxisStep, invHalfW * haloSpread, 0.0F);
-            GL20.glUniform1f(hUniformGain, 1.0F);
-            GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
+                bindFbo(pingAFbo, halfWidth, halfHeight);
+                GlStateManager._disableBlend(0);
+                bindTex0(hotspotTex);
+                GL20.glUniform2f(hUniformAxisStep, invHalfW * haloSpread, 0.0F);
+                GL20.glUniform1f(hUniformGain, 1.0F);
+                GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
 
-            bindFbo(accumFbo, halfWidth, halfHeight);
-            GlStateManager._enableBlend(0);
-            GlStateManager._blendFuncSeparate(GL11.GL_ONE, GL11.GL_ONE, GL11.GL_ZERO, GL11.GL_ONE);
-            bindTex0(pingATex);
-            GL20.glUniform2f(hUniformAxisStep, 0.0F, invHalfH * haloSpread);
-            GL20.glUniform1f(hUniformGain, 0.85F);
-            GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
+                bindFbo(accumFbo, halfWidth, halfHeight);
+                GlStateManager._enableBlend(0);
+                GlStateManager._blendFuncSeparate(GL11.GL_ONE, GL11.GL_ONE, GL11.GL_ZERO, GL11.GL_ONE);
+                bindTex0(pingATex);
+                GL20.glUniform2f(hUniformAxisStep, 0.0F, invHalfH * haloSpread);
+                GL20.glUniform1f(hUniformGain, 0.85F);
+                GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
+            }
 
-            // ---- Step 3: Kawase 3 级连续单向指数星芒拉丝（每根芒 0 断节、0 虚线！）----
-            if (IrisAddonConfig.starburstEnabled() && starIntensity > 0.001F) {
+            // ---- Step 3: Kawase 3 级连续单向指数星芒拉丝（由「星芒」页签独立开关控制）----
+            if (drawStar) {
                 GlStateManager._glUseProgram(streakProgram);
                 GL20.glUniform1i(kUniformSource, 0);
                 // 15° 优雅倾斜角，避免正交呆板十字

@@ -350,7 +350,7 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(sliderRow(context, "光斑照亮强度：", 0.00f, 3.00f,
                 IrisAddonConfig::beamSurfaceLightIntensity, IrisAddonConfig::setBeamSurfaceLightIntensity,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sliderRow(context, "水下散射增强：", 1.00f, 5.00f,
+        body.addChild(sliderRow(context, "水下散射增强：", 1.00f, 3.50f,
                 IrisAddonConfig::beamWaterScatterBoost, IrisAddonConfig::setBeamWaterScatterBoost,
                 IrisAddonPanelScreen::decimal));
         return pageWithFooter(context, body);

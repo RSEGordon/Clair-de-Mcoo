@@ -22,14 +22,28 @@ import org.joml.Vector4f;
  *       水面 / 玻璃界面严丝合缝地拼接。</li>
  * </ul>
  *
- * <p>{@code ux/uy} 归一化坐标基（{@code side, side2}）由 {@link #basis(Vector3f)} 统一提供，
+ * <p>v1.10.1 新增光学连续性 / 椭圆截面元数据（均带合理默认值，主光锥保持旧行为）：</p>
+ * <ul>
+ *   <li>{@code axialPathOffset}：光从原始灯口到达当前次级光锥入口界面已经走过的世界距离；</li>
+ *   <li>{@code totalRange}：原始灯的总射程，用于跨界面连续衰减（亮度零跳变）；</li>
+ *   <li>{@code normOverride}：&gt;0 时覆盖 {@code max(0.45, tanHalf*2.5+0.35)}，防止斯涅尔收束
+ *       导致亮度被人为放大；</li>
+ *   <li>{@code aspectY}：沿 {@code side2}（入射面内）的椭圆拉伸系数，让掠射光束折射后与
+ *       水面/玻璃表面的椭圆足迹严格吻合；</li>
+ *   <li>{@code sideHint}：可选的首选单位 {@code side} 轴（垂直于入射面），{@link #basis()}
+ *       会以 Gram-Schmidt 正交化后使用，确保 CPU 遮挡与 GPU 体积渲染坐标系完全一致。</li>
+ * </ul>
+ *
+ * <p>{@code ux/uy} 归一化坐标基（{@code side, side2}）由 {@link #basis()} 统一提供，
  * CPU 射线方向与 GPU 圆盘采样必须用同一组基，否则遮挡会对不上光束。</p>
  */
 public record VolumetricBeam(double originX, double originY, double originZ,
                              Vector3f axis, float range, float angleDeg, float startOffset,
                              float baseR, float baseG, float baseB, float brightness,
                              ConeOcclusion2D.Grid occlusion, int ignoreRootEntityId,
-                             boolean underwater, Vector4f clipPlane) {
+                             boolean underwater, Vector4f clipPlane,
+                             float axialPathOffset, float totalRange, float normOverride,
+                             float aspectY, Vector3f sideHint) {
     /** 官方探照灯的锥顶后缩量（{@code SearchlightCone.BEAM_START}，原版为 private）。 */
     public static final float SEARCHLIGHT_START_OFFSET = -0.5f;
 
@@ -38,7 +52,8 @@ public record VolumetricBeam(double originX, double originY, double originZ,
                           float baseR, float baseG, float baseB, float brightness,
                           ConeOcclusion2D.Grid occlusion) {
         this(originX, originY, originZ, axis, range, angleDeg, startOffset,
-                baseR, baseG, baseB, brightness, occlusion, -1, false, null);
+                baseR, baseG, baseB, brightness, occlusion, -1, false, null,
+                0.0f, range, 0.0f, 1.0f, null);
     }
 
     public VolumetricBeam(double originX, double originY, double originZ,
@@ -46,12 +61,54 @@ public record VolumetricBeam(double originX, double originY, double originZ,
                           float baseR, float baseG, float baseB, float brightness,
                           ConeOcclusion2D.Grid occlusion, int ignoreRootEntityId) {
         this(originX, originY, originZ, axis, range, angleDeg, startOffset,
-                baseR, baseG, baseB, brightness, occlusion, ignoreRootEntityId, false, null);
+                baseR, baseG, baseB, brightness, occlusion, ignoreRootEntityId, false, null,
+                0.0f, range, 0.0f, 1.0f, null);
     }
 
-    public VolumetricBeam {
-        axis = new Vector3f(axis).normalize();
-        clipPlane = clipPlane == null ? null : new Vector4f(clipPlane);
+    /** 旧版 15 参数构造（v1.10.0 兼容）：光学连续性字段使用默认值。 */
+    public VolumetricBeam(double originX, double originY, double originZ,
+                          Vector3f axis, float range, float angleDeg, float startOffset,
+                          float baseR, float baseG, float baseB, float brightness,
+                          ConeOcclusion2D.Grid occlusion, int ignoreRootEntityId,
+                          boolean underwater, Vector4f clipPlane) {
+        this(originX, originY, originZ, axis, range, angleDeg, startOffset,
+                baseR, baseG, baseB, brightness, occlusion, ignoreRootEntityId, underwater, clipPlane,
+                0.0f, range, 0.0f, 1.0f, null);
+    }
+
+    /** 裸坐标 / 10 参数便利构造（视觉遮挡元数据全部默认）。 */
+    public VolumetricBeam(double originX, double originY, double originZ,
+                          Vector3f axis, float range, float angleDeg, float startOffset,
+                          float baseR, float baseG, float baseB, float brightness,
+                          ConeOcclusion2D.Grid occlusion, int ignoreRootEntityId,
+                          boolean underwater, Vector4f clipPlane,
+                          float axialPathOffset, float totalRange, float normOverride,
+                          float aspectY, Vector3f sideHint) {
+        this.originX = originX;
+        this.originY = originY;
+        this.originZ = originZ;
+        this.axis = new Vector3f(axis).normalize();
+        this.range = range;
+        this.angleDeg = angleDeg;
+        this.startOffset = startOffset;
+        this.baseR = baseR;
+        this.baseG = baseG;
+        this.baseB = baseB;
+        this.brightness = brightness;
+        this.occlusion = occlusion;
+        this.ignoreRootEntityId = ignoreRootEntityId;
+        this.underwater = underwater;
+        this.clipPlane = clipPlane == null ? null : new Vector4f(clipPlane);
+        this.axialPathOffset = Float.isFinite(axialPathOffset) ? Math.max(0.0f, axialPathOffset) : 0.0f;
+        this.totalRange = (Float.isFinite(totalRange) && totalRange > 0.0f)
+                ? totalRange : Math.max(range, 1.0f);
+        this.normOverride = (Float.isFinite(normOverride) && normOverride > 0.0f) ? normOverride : 0.0f;
+        this.aspectY = (Float.isFinite(aspectY) && aspectY > 0.0f) ? aspectY : 1.0f;
+        if (sideHint != null && sideHint.lengthSquared() > 1.0e-10f && finite(sideHint)) {
+            this.sideHint = new Vector3f(sideHint).normalize();
+        } else {
+            this.sideHint = null;
+        }
     }
 
     /** 锥顶到远端的轴向长度。 */
@@ -62,6 +119,29 @@ public record VolumetricBeam(double originX, double originY, double originZ,
     /** 半角正切。 */
     public float tanHalf() {
         return (float) Math.tan(Math.toRadians(angleDeg * 0.5));
+    }
+
+    /**
+     * 本束光的光学正交基：有 {@code sideHint} 时将其 Gram-Schmidt 正交化到 {@code axis}，
+     * 否则退回与官方 {@code SearchlightCone.radials} 一致的默认基。
+     *
+     * @return 长度 2 的数组：{@code [side, side2]}
+     */
+    public Vector3f[] basis() {
+        Vector3f a = new Vector3f(axis).normalize();
+        if (sideHint != null) {
+            Vector3f s = new Vector3f(sideHint);
+            s.fma(-s.dot(a), a);
+            if (s.lengthSquared() > 1.0e-8f && finite(s)) {
+                s.normalize();
+                Vector3f side2 = new Vector3f(a).cross(s);
+                if (side2.lengthSquared() > 1.0e-8f && finite(side2)) {
+                    side2.normalize();
+                    return new Vector3f[]{s, side2};
+                }
+            }
+        }
+        return basis(a);
     }
 
     /**
@@ -78,5 +158,9 @@ public record VolumetricBeam(double originX, double originY, double originZ,
         Vector3f side = new Vector3f(normalized).cross(up).normalize();
         Vector3f side2 = new Vector3f(normalized).cross(side).normalize();
         return new Vector3f[]{side, side2};
+    }
+
+    private static boolean finite(Vector3f v) {
+        return Float.isFinite(v.x) && Float.isFinite(v.y) && Float.isFinite(v.z);
     }
 }

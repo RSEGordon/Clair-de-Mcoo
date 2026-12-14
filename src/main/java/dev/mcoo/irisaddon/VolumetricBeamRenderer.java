@@ -148,6 +148,10 @@ public final class VolumetricBeamRenderer {
             uniform float uBrightness;
             uniform vec3 uBaseColor;
             uniform vec3 uWorldOriginCamRel;
+            uniform float uAxialPathOffset;
+            uniform float uTotalRange;
+            uniform float uNormOverride;
+            uniform float uAspectY;
 
             const float INF = 1.0e6;
             const ivec3 VOXEL_MASK = ivec3(255, 255, 255);
@@ -192,8 +196,10 @@ public final class VolumetricBeamRenderer {
                 float a = sin(q.x * 2.6 + sin(q.y * 2.2 + t * 1.1));
                 float b = sin(q.y * 2.9 + sin(q.x * 2.4 - t * 0.9));
                 float c = sin((q.x + q.y) * 2.2 + t * 0.6);
-                float ridge = abs(a + b * 0.85 + c * 0.45) * 0.33;
-                return clamp(pow(1.0 - clamp(ridge, 0.0, 1.0), 2.2), 0.0, 1.0);
+                float sum = a + b * 0.85 + c * 0.45;
+                // Sharp bright interference ridges (cellular caustic net lines).
+                float ridge = 1.0 - clamp(abs(sum) * 0.55, 0.0, 1.0);
+                return clamp(pow(clamp(ridge, 0.0, 1.0), 3.0), 0.0, 1.0);
             }
 
             /**
@@ -290,10 +296,19 @@ public final class VolumetricBeamRenderer {
              */
             bool intersectCone(vec3 ro, vec3 rd, float axialMin, out float tEnter, out float tExit) {
                 float coneLen = max(uConeLen, axialMin + 0.001);
-                vec3 co = ro - uApex;
-                float dv = dot(rd, uAxis);
+                // Compress only the incidence-plane component into a canonical circular cone,
+                // then recover exact world ray distances by dividing by dScale.
+                float invAY = 1.0 / max(uAspectY, 0.25);
+                vec3 relO = ro - uApex;
+                vec3 oScaled = relO + uSide2 * (dot(relO, uSide2) * (invAY - 1.0));
+                vec3 dRaw = rd + uSide2 * (dot(rd, uSide2) * (invAY - 1.0));
+                float dScale = length(dRaw);
+                float invDScale = 1.0 / max(dScale, 1.0e-6);
+                vec3 dScaled = dRaw * invDScale;
+                vec3 co = oScaled;
+                float dv = dot(dScaled, uAxis);
                 float cov = dot(co, uAxis);
-                float dco = dot(rd, co);
+                float dco = dot(dScaled, co);
                 float coco = dot(co, co);
                 float cos2 = uCosHalf * uCosHalf;
 
@@ -357,8 +372,8 @@ public final class VolumetricBeamRenderer {
                     }
                 }
 
-                tEnter = s0;
-                tExit = s1;
+                tEnter = s0 * invDScale;
+                tExit = s1 * invDScale;
                 return tExit > tEnter + 1.0e-4;
             }
 
@@ -475,7 +490,7 @@ public final class VolumetricBeamRenderer {
                     vec3 perp = rel - uAxis * axial;
                     float maxR = max(uTanHalf * axial, 1.0e-4);
                     float ux = dot(perp, uSide) / maxR;
-                    float uy = dot(perp, uSide2) / maxR;
+                    float uy = dot(perp, uSide2) / (maxR * max(uAspectY, 0.25));
                     float rNorm = length(vec2(ux, uy));
                     if (rNorm >= 1.0) {
                         continue;
@@ -507,12 +522,17 @@ public final class VolumetricBeamRenderer {
                     tint *= uBaseColor;
 
                     // ---- underwater volumetric scattering + animated caustic curtain ----
-                    bool inWater = (uBeamUnderwater != 0) || (sampleWorldVoxel(p) == 19);
+                    bool inWater = (uHasVoxelGrid != 0)
+                            ? (sampleWorldVoxel(p) == 19)
+                            : (uBeamUnderwater != 0);
                     float waterBoost = 1.0;
+                    float distFromStart = max(axial - axialMin, 0.0);
                     if (inWater) {
-                        vec3 aquatic = tint * vec3(0.74, 0.96, 1.00);
-                        tint = mix(tint, aquatic, 0.55);
-                        waterBoost = uWaterScatterBoost * waterCausticCurtain(p + uCamWorld);
+                        float waterDepth = distFromStart;
+                        float waterExtinction = exp(-0.032 * waterDepth);
+                        tint = mix(tint, tint * vec3(0.62, 0.94, 1.00), 0.45);
+                        waterBoost = uWaterScatterBoost * waterExtinction
+                                * waterCausticCurtain(p + uCamWorld);
                     }
 
                     // ---- crisp spotlight rim: full core, clean feathered edge ----
@@ -521,20 +541,24 @@ public final class VolumetricBeamRenderer {
                     float core = 0.76 + 0.24 * (1.0 - rNorm * rNorm);
                     float radial = rim * core;
 
-                    // Axial attenuation normalised by the real cone length ahead of the lamp mouth.
-                    float u = clamp((axial - axialMin) / max(uConeLen - axialMin, 1.0), 0.0, 1.0);
-                    float axialFalloff = smoothstep(0.0, 0.025, u) * pow(1.0 - u, 1.55);
+                    // Seamless axial attenuation across refracted/reflected interfaces:
+                    // continue the ORIGINAL lamp's distance budget with zero brightness jump.
+                    float trueDist = uAxialPathOffset + distFromStart;
+                    float u = clamp(trueDist / max(uTotalRange, 1.0), 0.0, 1.0);
+                    float muzzleFade = (uAxialPathOffset > 0.01) ? 1.0 : smoothstep(0.0, 0.025, u);
+                    float axialFalloff = muzzleFade * pow(1.0 - u, 1.55);
 
                     float depthSoft = smoothstep(0.0, uSoftDepth, tScene - t);
 
-                    // Sectional flux normalisation: keeps the lamp mouth from going dark
-                    // and the far end from turning into a bright cloud.
-                    float spreadNorm = 1.0 / max(0.85, 0.55 + maxR * 0.55);
+                    // Sectional flux normalisation using the effective elliptical radius:
+                    // a grazing stretched cone must not boost its own brightness.
+                    float effR = maxR * sqrt(max(uAspectY, 0.25));
+                    float spreadNorm = 1.0 / max(0.85, 0.55 + effR * 0.55);
 
                     accum += tint * radial * axialFalloff * depthSoft * occMask * dt * spreadNorm * waterBoost;
                 }
 
-                float norm = max(0.45, uTanHalf * 2.5 + 0.35);
+                float norm = (uNormOverride > 0.01) ? uNormOverride : max(0.45, uTanHalf * 2.5 + 0.35);
                 vec3 radiance = accum * (uBrightness / norm) * uIntensity;
 
                 // Fade only the low-saturation haze towards the fog colour.
@@ -544,7 +568,12 @@ public final class VolumetricBeamRenderer {
                 radiance = mix(radiance, uFogColor * peak, 0.10 * (1.0 - saturation));
 
                 // ---- Beer-Lambert transmission cap ----
-                vec3 beamOut = (1.0 - exp(-radiance)) * uMaxOpacity;
+                // Underwater beams stay translucent/crystal-clear so the riverbed and
+                // caustic filaments remain visible through the water column.
+                float beamOpacity = (uBeamUnderwater != 0)
+                        ? min(uMaxOpacity * 0.68, 0.42)
+                        : uMaxOpacity;
+                vec3 beamOut = (1.0 - exp(-radiance)) * beamOpacity;
 
                 // ---- deferred spotlight surface illumination ----
                 // Reuses the exact same G x G occlusion / stained-glass map that was
@@ -559,7 +588,8 @@ public final class VolumetricBeamRenderer {
                         vec3 perpSurf = relSurf - uAxis * axialSurf;
                         float maxRSurf = max(uTanHalf * axialSurf, 1.0e-4);
                         float uxSurf = dot(perpSurf, uSide) / maxRSurf;
-                        float uySurf = dot(perpSurf, uSide2) / maxRSurf;
+                        float uySurf = dot(perpSurf, uSide2)
+                                / (maxRSurf * max(uAspectY, 0.25));
                         float rNormSurf = length(vec2(uxSurf, uySurf));
                         if (rNormSurf < 1.0) {
                             vec2 occUv = vec2(uxSurf, uySurf) * 0.5 + 0.5;
@@ -576,7 +606,11 @@ public final class VolumetricBeamRenderer {
                                 spotTint = rawTint * uBaseColor;
                             }
 
-                            vec3 toLight = normalize(uWorldOriginCamRel - pSurf);
+                            // Refracted/reflected wide-mouth beams illuminate the whole underwater
+                            // footprint evenly using their parallel axis instead of a single point.
+                            vec3 toLight = (uAxialPathOffset > 0.01)
+                                    ? -uAxis
+                                    : normalize(uWorldOriginCamRel - pSurf);
                             // On silhouette edges (e.g. small entities / player limbs) where
                             // 2x2 depth derivatives span a cliff, fall back to a gentle front-lit
                             // factor instead of dropping the whole pixel to black.
@@ -585,14 +619,16 @@ public final class VolumetricBeamRenderer {
                                     : (0.45 * shadowVis);
                             float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
                             float rimSpot = 1.0 - smoothstep(edgeStart, 1.0, rNormSurf);
-                            float uSurf = clamp((axialSurf - axialMin) / max(uConeLen - axialMin, 1.0), 0.0, 1.0);
-                            float distAtten = (1.0 - uSurf) / (1.0 + 0.0016 * axialSurf * axialSurf);
+                            float trueSurfDist = uAxialPathOffset + max(axialSurf - axialMin, 0.0);
+                            float uSurf = clamp(trueSurfDist / max(uTotalRange, 1.0), 0.0, 1.0);
+                            float distAtten = (1.0 - uSurf)
+                                    / (1.0 + 0.0016 * trueSurfDist * trueSurfDist);
                             float spotEnergy = ndotl * rimSpot * distAtten * shadowVis * uBrightness;
                             // ---- animated underwater caustics on riverbeds / sea floors ----
                             bool surfInWater = (uBeamUnderwater != 0)
                                     || (sampleWorldVoxel(pSurf + nSurf * 0.15) == 19);
                             if (surfInWater) {
-                                float causticWeb = 0.68 + 0.62 * waterCaustics(pSurf + uCamWorld);
+                                float causticWeb = 0.55 + 1.15 * waterCaustics(pSurf + uCamWorld);
                                 spotTint = mix(spotTint, spotTint * vec3(0.74, 0.96, 1.00), 0.50);
                                 spotEnergy *= 1.35 * causticWeb;
                             }
@@ -681,6 +717,10 @@ public final class VolumetricBeamRenderer {
     private int uniformHasClipPlane = -1;
     private int uniformClipPlane = -1;
     private int uniformCamWorld = -1;
+    private int uniformAxialPathOffset = -1;
+    private int uniformTotalRange = -1;
+    private int uniformNormOverride = -1;
+    private int uniformAspectY = -1;
 
     private final FloatBuffer matrixBuffer = BufferUtils.createFloatBuffer(16);
     private final FloatBuffer matrix3Buffer = BufferUtils.createFloatBuffer(9);
@@ -748,6 +788,10 @@ public final class VolumetricBeamRenderer {
             uniformHasClipPlane = GlStateManager._glGetUniformLocation(program, "uHasClipPlane");
             uniformClipPlane = GlStateManager._glGetUniformLocation(program, "uClipPlane");
             uniformCamWorld = GlStateManager._glGetUniformLocation(program, "uCamWorld");
+            uniformAxialPathOffset = GlStateManager._glGetUniformLocation(program, "uAxialPathOffset");
+            uniformTotalRange = GlStateManager._glGetUniformLocation(program, "uTotalRange");
+            uniformNormOverride = GlStateManager._glGetUniformLocation(program, "uNormOverride");
+            uniformAspectY = GlStateManager._glGetUniformLocation(program, "uAspectY");
 
             if (program <= 0) {
                 throw new IllegalStateException("VolumetricBeamRenderer program creation failed");
@@ -766,6 +810,8 @@ public final class VolumetricBeamRenderer {
                     || uniformConeLen < 0 || uniformAxialStart < 0 || uniformBrightness < 0 || uniformBaseColor < 0
                     || uniformTime < 0 || uniformWaterScatterBoost < 0 || uniformBeamUnderwater < 0
                     || uniformHasClipPlane < 0 || uniformClipPlane < 0 || uniformCamWorld < 0
+                    || uniformAxialPathOffset < 0 || uniformTotalRange < 0
+                    || uniformNormOverride < 0 || uniformAspectY < 0
                     || uniformSceneColor < 0 || uniformInvView < 0
                     || uniformSurfaceLightEnabled < 0 || uniformSurfaceLightIntensity < 0
                     || uniformWorldOriginCamRel < 0) {
@@ -1168,9 +1214,10 @@ public final class VolumetricBeamRenderer {
             return false;
         }
         Vector3f axis = new Vector3f(beam.axis()).normalize();
-        Vector3f[] basis = VolumetricBeam.basis(axis);
+        Vector3f[] basis = beam.basis();
         Vector3f side = basis[0];
         Vector3f side2 = basis[1];
+        float aspectY = Math.max(0.25F, beam.aspectY());
 
         float tanHalf = beam.tanHalf();
         if (!(tanHalf > 0.0F) || !Float.isFinite(tanHalf)) {
@@ -1190,7 +1237,7 @@ public final class VolumetricBeamRenderer {
 
         float radiusScale = tanHalf * renderLength;
         Vector3f sideScaled = new Vector3f(side).mul(radiusScale);
-        Vector3f side2Scaled = new Vector3f(side2).mul(radiusScale);
+        Vector3f side2Scaled = new Vector3f(side2).mul(radiusScale * aspectY);
         Vector3f axisScaled = new Vector3f(axis).mul(renderLength);
 
         GL20.glUniform3f(uniformApex, apex.x, apex.y, apex.z);
@@ -1209,6 +1256,10 @@ public final class VolumetricBeamRenderer {
         GL20.glUniform3f(uniformBaseColor, beam.baseR(), beam.baseG(), beam.baseB());
         GL20.glUniform3f(uniformWorldOriginCamRel,
                 originCamRel.x, originCamRel.y, originCamRel.z);
+        GL20.glUniform1f(uniformAxialPathOffset, beam.axialPathOffset());
+        GL20.glUniform1f(uniformTotalRange, Math.max(1.0F, beam.totalRange()));
+        GL20.glUniform1f(uniformNormOverride, beam.normOverride());
+        GL20.glUniform1f(uniformAspectY, aspectY);
         GL20.glUniform1i(uniformBeamUnderwater, beam.underwater() ? 1 : 0);
         Vector4f clip = beam.clipPlane();
         if (clip != null) {

@@ -86,6 +86,7 @@ public final class GpuBeamOcclusionPass {
             uniform vec3 uAxis;
             uniform vec3 uSide;
             uniform vec3 uSide2;
+            uniform float uAspectY;
             uniform float uTanHalf;
             uniform float uConeLen;
             uniform float uAxialOrigin;
@@ -203,7 +204,9 @@ public final class GpuBeamOcclusionPass {
                     disk *= 1.04 / radius;
                 }
 
-                vec3 initialDir = normalize(uAxis + uTanHalf * (disk.x * uSide + disk.y * uSide2));
+                vec3 mouthVec = disk.x * uSide + (disk.y * max(uAspectY, 0.25)) * uSide2;
+                vec3 rayOriginWorld = uWorldOrigin + (uTanHalf * uAxialOrigin) * mouthVec;
+                vec3 initialDir = normalize(uAxis + uTanHalf * mouthVec);
                 vec3 dir = initialDir;
                 float initialAxisCos = max(dot(initialDir, uAxis), 1.0e-4);
                 float maxRayDist = (uConeLen - uAxialOrigin) / initialAxisCos;
@@ -214,8 +217,8 @@ public final class GpuBeamOcclusionPass {
 
                 vec3 safeDir = safeDirection(dir);
                 vec3 invDir = 1.0 / safeDir;
-                vec3 near3 = (uBoxMin - uWorldOrigin) * invDir;
-                vec3 far3 = (uBoxMax - uWorldOrigin) * invDir;
+                vec3 near3 = (uBoxMin - rayOriginWorld) * invDir;
+                vec3 far3 = (uBoxMax - rayOriginWorld) * invDir;
                 vec3 tNear = min(near3, far3);
                 vec3 tFar = max(near3, far3);
                 float tEnter = max(max(tNear.x, tNear.y), tNear.z);
@@ -230,7 +233,7 @@ public final class GpuBeamOcclusionPass {
                 ivec3 boxMin = ivec3(floor(uBoxMin + vec3(1.0e-3)));
                 ivec3 boxMax = ivec3(ceil(uBoxMax - vec3(1.0e-3)));
                 float tStart = tEnter + 1.0e-4;
-                vec3 rayPos = uWorldOrigin + dir * tStart;
+                vec3 rayPos = rayOriginWorld + dir * tStart;
                 ivec3 cell = clamp(ivec3(floor(rayPos)), boxMin, boxMax - ivec3(1));
 
                 ivec3 stepDir = ivec3(dir.x >= 0.0 ? 1 : -1, dir.y >= 0.0 ? 1 : -1, dir.z >= 0.0 ? 1 : -1);
@@ -419,9 +422,10 @@ public final class GpuBeamOcclusionPass {
                 if (uEntityCount > 0) {
                     vec3 entityInvDir = 1.0 / mix(initialDir, vec3(1.0e-6),
                             lessThan(abs(initialDir), vec3(1.0e-6)));
+                    vec3 mouthOffset = rayOriginWorld - uWorldOrigin;
                     for (int e = 0; e < uEntityCount; e++) {
-                        vec3 t0 = uEntityMin[e].xyz * entityInvDir;
-                        vec3 t1 = uEntityMax[e].xyz * entityInvDir;
+                        vec3 t0 = (uEntityMin[e].xyz - mouthOffset) * entityInvDir;
+                        vec3 t1 = (uEntityMax[e].xyz - mouthOffset) * entityInvDir;
                         vec3 tMin = min(t0, t1);
                         vec3 tMaxEntity = max(t0, t1);
                         float tNear = max(max(tMin.x, tMin.y), tMin.z);
@@ -458,6 +462,7 @@ public final class GpuBeamOcclusionPass {
     private int uniformAxis = -1;
     private int uniformSide = -1;
     private int uniformSide2 = -1;
+    private int uniformAspectY = -1;
     private int uniformTanHalf = -1;
     private int uniformConeLen = -1;
     private int uniformAxialOrigin = -1;
@@ -494,6 +499,7 @@ public final class GpuBeamOcclusionPass {
                 uniformAxis = GlStateManager._glGetUniformLocation(program, "uAxis");
                 uniformSide = GlStateManager._glGetUniformLocation(program, "uSide");
                 uniformSide2 = GlStateManager._glGetUniformLocation(program, "uSide2");
+                uniformAspectY = GlStateManager._glGetUniformLocation(program, "uAspectY");
                 uniformTanHalf = GlStateManager._glGetUniformLocation(program, "uTanHalf");
                 uniformConeLen = GlStateManager._glGetUniformLocation(program, "uConeLen");
                 uniformAxialOrigin = GlStateManager._glGetUniformLocation(program, "uAxialOrigin");
@@ -508,7 +514,7 @@ public final class GpuBeamOcclusionPass {
                 }
                 if (program <= 0 || uniformVoxelTex < 0 || uniformShapePalette < 0 || uniformTexelBase < 0 || uniformBoxMin < 0
                         || uniformBoxMax < 0 || uniformWorldOrigin < 0 || uniformAxis < 0
-                        || uniformSide < 0 || uniformSide2 < 0 || uniformTanHalf < 0
+                        || uniformSide < 0 || uniformSide2 < 0 || uniformAspectY < 0 || uniformTanHalf < 0
                         || uniformConeLen < 0 || uniformAxialOrigin < 0 || uniformRefractionEnabled < 0
                         || uniformBeamUnderwater < 0 || uniformEntityCount < 0
                         || uniformEntityMin[0] < 0 || uniformEntityMax[0] < 0) {
@@ -604,9 +610,10 @@ public final class GpuBeamOcclusionPass {
         try {
             long started = System.nanoTime();
             Vector3f axis = new Vector3f(beam.axis()).normalize();
-            Vector3f[] basis = VolumetricBeam.basis(axis);
+            Vector3f[] basis = beam.basis();
             Vector3f side = basis[0];
             Vector3f side2 = basis[1];
+            float aspectY = Math.max(0.25F, beam.aspectY());
             float tanHalf = beam.tanHalf();
             if (!(tanHalf > 0.0F) || !Float.isFinite(tanHalf)) {
                 return false;
@@ -650,6 +657,7 @@ public final class GpuBeamOcclusionPass {
                 GL20.glUniform3f(uniformAxis, axis.x, axis.y, axis.z);
                 GL20.glUniform3f(uniformSide, side.x, side.y, side.z);
                 GL20.glUniform3f(uniformSide2, side2.x, side2.y, side2.z);
+                GL20.glUniform1f(uniformAspectY, aspectY);
                 GL20.glUniform1f(uniformTanHalf, tanHalf);
                 GL20.glUniform1f(uniformConeLen, coneLen);
                 GL20.glUniform1f(uniformAxialOrigin, axialOrigin);
@@ -783,6 +791,7 @@ public final class GpuBeamOcclusionPass {
         uniformAxis = -1;
         uniformSide = -1;
         uniformSide2 = -1;
+        uniformAspectY = -1;
         uniformTanHalf = -1;
         uniformConeLen = -1;
         uniformAxialOrigin = -1;

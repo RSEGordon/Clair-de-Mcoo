@@ -87,7 +87,7 @@ public final class IrisAddonConfig {
     private static volatile boolean beamEntityOcclusionEnabled = true;
     // ---- v1.10.0: water/glass Snell refraction + underwater volumetric scattering/caustics ----
     private static volatile boolean beamRefractionEnabled = true;
-    private static volatile float beamWaterScatterBoost = 2.6f;
+    private static volatile float beamWaterScatterBoost = 1.65f;
 
     // ---- Round 4: camera starburst / aperture diffraction ----
     private static volatile boolean starburstEnabled = true;
@@ -425,7 +425,7 @@ public final class IrisAddonConfig {
     }
 
     public static void setBeamWaterScatterBoost(float value) {
-        beamWaterScatterBoost = clamp(value, 1.0f, 5.0f, 2.6f);
+        beamWaterScatterBoost = clamp(value, 1.0f, 3.5f, 1.65f);
     }
 
     public static void setBeamIntensity(float value) {
@@ -569,7 +569,7 @@ public final class IrisAddonConfig {
         beamEntityOcclusionEnabled = parseBoolean(values.get(KEY_BEAM_ENTITY_OCCLUSION), true);
         beamRefractionEnabled = parseBoolean(values.get(KEY_BEAM_REFRACTION_ENABLED), true);
         beamWaterScatterBoost = clamp(
-                parseFloat(values.get(KEY_BEAM_WATER_SCATTER_BOOST), 2.6f), 1.0f, 5.0f, 2.6f);
+                parseFloat(values.get(KEY_BEAM_WATER_SCATTER_BOOST), 1.65f), 1.0f, 3.5f, 1.65f);
 
         starburstEnabled = parseBoolean(values.get(KEY_STARBURST_ENABLED), true);
         starburstApertureBlades = sanitizeBlades(
@@ -611,7 +611,7 @@ public final class IrisAddonConfig {
         beamSurfaceLightIntensity = 1.0f;
         beamEntityOcclusionEnabled = true;
         beamRefractionEnabled = true;
-        beamWaterScatterBoost = 2.6f;
+        beamWaterScatterBoost = 1.65f;
         starburstEnabled = true;
         starburstApertureBlades = DEFAULT_APERTURE_BLADES;
         starburstIntensity = 0.85f;
@@ -653,7 +653,7 @@ public final class IrisAddonConfig {
                 .append("# beam.entityOcclusionEnabled: analytic entity (player/mob/vehicle) ray occlusion,\n")
                 .append("#   GPU 3D DDA and CPU 2D paths both honour it\n")
                 .append("# beam.refractionEnabled: Snell refraction / Fresnel reflection in water & glass\n")
-                .append("# beam.waterScatterBoost: underwater volumetric scattering multiplier (1.0 .. 5.0)\n")
+                .append("# beam.waterScatterBoost: underwater volumetric scattering multiplier (1.0 .. 3.5)\n")
                 .append("# starburst.enabled: camera aperture-diffraction starburst on point lights\n")
                 .append("# starburst.apertureBlades: 4 / 5 / 6 / 7 / 8 / 9 (even -> N spikes, odd -> 2N spikes)\n")
                 .append("# starburst.intensity: spike radiance (0.10 .. 2.50)\n")

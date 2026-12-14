@@ -18,33 +18,40 @@ import org.joml.Vector3f;
 import org.joml.Vector4f;
 
 /**
- * v1.10.0 光束折射扩展器（零 Iris / 零外部模组依赖）。
+ * v1.10.1 光束折射扩展器（零 Iris / 零外部模组依赖）。
  *
  * <p>在 {@link VolumetricBeamRenderer#render} 烘焙前对每个主光锥沿中心轴做一次 voxel DDA
  * （最多 {@value #MAX_AXIS_STEPS} 步），探测首个介质界面并严格按斯涅尔定律拆分：</p>
  * <ul>
- *   <li><b>空气 → 水</b>（n=1.00 → 1.333）：主光锥裁剪在水面空气侧，生成向法线压缩的
- *       水下次级光锥（标记 {@code underwater=true}）；掠射角再生成克制的菲涅尔反射光锥；</li>
+ *   <li><b>空气 → 水</b>（n=1.00 → 1.333）：主光锥裁剪在水面空气侧，生成自然收束、
+ *       在入射面拉伸成椭圆截面的水下次级光锥（标记 {@code underwater=true}），掠射角再生成
+ *       可见的菲涅尔反射光锥；</li>
  *   <li><b>水 → 空气</b>（n=1.333 → 1.00，水下灯）：小于临界角（48.6°）向外折射出水面，
  *       大于临界角发生全内反射（TIR）折回水下；</li>
- *   <li><b>空气 → 棱角玻璃 → 空气</b>（n=1.50）：入射面与出射面不平行时生成双折射偏转的
- *       次级光锥，并以红/蓝两组 IOR（1.488 / 1.512）给出极细腻的棱镜微色散。</li>
+ *   <li><b>空气 → 玻璃 → 空气 / 水</b>（n=1.50）：沿真实斯涅尔折射后的内部光线逐格 DDA
+ *       穿过玻璃（累计染色玻璃 Beacon 混色），平行厚玻璃壁输出横向斯涅尔位移的出射光束、
+ *       玻璃前表面输出菲涅尔反射光锥；非平行棱镜 / 拐角输出真实偏折（含 TIR 弹射）与
+ *       可见的红/蓝棱镜色散。</li>
  * </ul>
  *
  * <p>主光锥与所有次级光锥都用世界空间裁剪平面（{@code dot(pWorld, n) + d >= 0}）在界面处
- * 精确拼接，并留 {@value #SURFACE_OVERLAP} 格重叠羽化避免缝隙；每个主光锥最多扩展为 3 束
- * （主 + 最多 2 个子光锥），总绘制数绝不超过 {@code candidates.size() * 3}。</p>
+ * 精确拼接，并留 {@value #SURFACE_OVERLAP} 格重叠羽化避免缝隙；每个主光锥最多扩展为 4 束，
+ * 总绘制数绝不超过 {@code candidates.size() * 4}。所有次级光锥携带原始灯程
+ * {@code axialPathOffset/totalRange/normOverride/aspectY/sideHint}，跨界面亮度零跳变。</p>
  */
 public final class BeamRefractionHelper {
     private static final int MAX_AXIS_STEPS = 128;
+    private static final int MAX_GLASS_STEPS = 32;
     private static final float IOR_AIR = 1.0f;
     private static final float IOR_WATER = 1.333f;
     private static final float IOR_GLASS = 1.50f;
-    private static final double DISPERSION_RED_IOR = 1.488;
-    private static final double DISPERSION_BLUE_IOR = 1.512;
+    private static final float DISPERSION_RED_IOR = 1.43f;
+    private static final float DISPERSION_BLUE_IOR = 1.58f;
     private static final float SURFACE_OVERLAP = 0.03f;
     private static final double MIN_INCIDENCE_DEG = 20.0;
-    private static final double MIN_FRESNEL = 0.04;
+    private static final double MIN_FRESNEL = 0.035;
+    private static final double GLASS_MIN_INCIDENCE_DEG = 8.0;
+    private static final double GLASS_MIN_REFLECT_INCIDENCE_DEG = 18.0;
     private static final int CODE_AIR = 0;
     private static final int CODE_OPAQUE = 1;
     private static final int CODE_WATER = 19;
@@ -54,7 +61,7 @@ public final class BeamRefractionHelper {
     private enum TraceType {
         AIR_TO_WATER,
         WATER_TO_AIR,
-        GLASS_PRISM
+        GLASS_TRANSITION
     }
 
     private record AxisTrace(TraceType type,
@@ -64,10 +71,18 @@ public final class BeamRefractionHelper {
                              Vector3f exitPoint,
                              Vector3f normalIncident,
                              Vector3f exitNormal,
+                             float tintR, float tintG, float tintB,
+                             int exitCode) {
+    }
+
+    private record GlassPath(float distFromStart,
+                             Vector3f exitPoint,
+                             Vector3f exitNormal,
+                             int nextCode,
                              float tintR, float tintG, float tintB) {
     }
 
-    private record PrismResult(Vector3f direction, float tanHalf, boolean tir) {
+    private record PrismResult(Vector3f direction, float tanHalf, boolean tir, float aspectY) {
     }
 
     private BeamRefractionHelper() {
@@ -82,7 +97,7 @@ public final class BeamRefractionHelper {
                 || candidates == null || candidates.isEmpty()) {
             return candidates;
         }
-        int maxTotal = candidates.size() * 3;
+        int maxTotal = candidates.size() * 4;
         List<VolumetricBeam> expanded = new ArrayList<>(Math.min(maxTotal, candidates.size() + 8));
         for (VolumetricBeam beam : candidates) {
             if (beam == null) {
@@ -105,10 +120,12 @@ public final class BeamRefractionHelper {
             addCapped(out, beam, maxTotal);
             return;
         }
+        float tanHalf = beam.tanHalf();
+        float primaryNorm = Math.max(0.45f, tanHalf * 2.5f + 0.35f);
         switch (trace.type()) {
-            case AIR_TO_WATER -> expandAirToWater(beam, trace, out, maxTotal);
-            case WATER_TO_AIR -> expandWaterToAir(beam, trace, out, maxTotal);
-            case GLASS_PRISM -> expandGlassPrism(beam, trace, out, maxTotal);
+            case AIR_TO_WATER -> expandAirToWater(beam, trace, primaryNorm, out, maxTotal);
+            case WATER_TO_AIR -> expandWaterToAir(beam, trace, primaryNorm, out, maxTotal);
+            case GLASS_TRANSITION -> expandGlassTransition(beam, trace, level, primaryNorm, out, maxTotal);
         }
     }
 
@@ -116,7 +133,7 @@ public final class BeamRefractionHelper {
     // Snell's Law expansion per medium transition
     // ------------------------------------------------------------------
 
-    private static void expandAirToWater(VolumetricBeam beam, AxisTrace trace,
+    private static void expandAirToWater(VolumetricBeam beam, AxisTrace trace, float primaryNorm,
                                          List<VolumetricBeam> out, int maxTotal) {
         Vector3f incident = new Vector3f(beam.axis()).normalize();
         Vector3f normal = trace.normalIncident();
@@ -130,15 +147,16 @@ public final class BeamRefractionHelper {
         double cosT = Math.sqrt(Math.max(0.0, 1.0 - sinT2));
         Vector3f refractedDir = refract(incident, normal, eta, cosI, cosT);
         double fresnel = fresnel(IOR_AIR, IOR_WATER, cosI, cosT);
+        Vector3f sideHint = safeCross(incident, normal, beam);
 
         float tanHalf = beam.tanHalf();
-        float mouthRadius = Math.max(0.001f, tanHalf * (float) (trace.hitDist() - beam.startOffset()));
-        //
-        float remainingRange = Math.max(1.0f, (float) (beam.range() - trace.hitDist()));
-        double compression = cosI / ((double) (IOR_WATER / IOR_AIR) * cosT);
-        float tanHalf2 = (float) clamp(tanHalf * compression, 0.03, 2.5);
+        double hitDist = trace.hitDist();
+        float mouthRadius = Math.max(0.001f, tanHalf * (float) (hitDist - beam.startOffset()));
+        float remainingRange = Math.max(1.0f, (float) (beam.range() - hitDist));
+        float tanHalf2 = clamp(tanHalf / IOR_WATER, 0.04f, 2.0f);
         float startOffset2 = -mouthRadius / tanHalf2;
         float angleDeg2 = angleDegFromTanHalf(tanHalf2);
+        float aspectY = clamp((float) (cosT / Math.max(cosI, 0.22)), 0.45f, 3.2f);
         float baseR = clamp01(beam.baseR() * trace.tintR());
         float baseG = clamp01(beam.baseG() * trace.tintG());
         float baseB = clamp01(beam.baseB() * trace.tintB());
@@ -152,38 +170,40 @@ public final class BeamRefractionHelper {
                 baseR, baseG, baseB,
                 beam.brightness() * (float) Math.max(0.0, 1.0 - fresnel),
                 null, beam.ignoreRootEntityId(), true,
-                clipPlane(trace.point(), new Vector3f(normal).negate(), SURFACE_OVERLAP));
+                clipPlane(trace.point(), new Vector3f(normal).negate(), SURFACE_OVERLAP),
+                (float) hitDist, beam.range(), primaryNorm, aspectY, sideHint);
         addCapped(out, refracted, maxTotal);
 
         double incidenceDeg = Math.toDegrees(Math.acos(clamp(cosI, 0.0, 1.0)));
         if (incidenceDeg > MIN_INCIDENCE_DEG && fresnel > MIN_FRESNEL) {
             Vector3f reflectDir = reflect(incident, normal);
-            float reflectedRange = Math.min(remainingRange, 28.0f);
             float tanHalfRefl = Math.max(0.03f, Math.min(tanHalf, 2.5f));
             float startOffsetRefl = -mouthRadius / tanHalfRefl;
             float reflectedBrightness = beam.brightness()
-                    * clamp((float) (fresnel * 0.85), 0.04f, 0.45f);
+                    * clamp((float) (fresnel * 1.15), 0.08f, 0.55f);
             VolumetricBeam reflected = new VolumetricBeam(
                     trace.point().x, trace.point().y, trace.point().z,
-                    reflectDir, reflectedRange, angleDegFromTanHalf(tanHalfRefl), startOffsetRefl,
+                    reflectDir, remainingRange, angleDegFromTanHalf(tanHalfRefl), startOffsetRefl,
                     baseR, baseG, baseB, reflectedBrightness,
-                    null, beam.ignoreRootEntityId(), false,
-                    clipPlane(trace.point(), normal, SURFACE_OVERLAP));
+                    null, beam.ignoreRootEntityId(), false, airSide,
+                    (float) hitDist, beam.range(), primaryNorm, 1.0f, sideHint);
             addCapped(out, reflected, maxTotal);
         }
     }
 
-    private static void expandWaterToAir(VolumetricBeam beam, AxisTrace trace,
+    private static void expandWaterToAir(VolumetricBeam beam, AxisTrace trace, float primaryNorm,
                                          List<VolumetricBeam> out, int maxTotal) {
         Vector3f incident = new Vector3f(beam.axis()).normalize();
         Vector3f normal = trace.normalIncident();
         double cosI = clamp(-incident.dot(normal), 0.0, 1.0);
         double eta = IOR_WATER / IOR_AIR;
         double sinT2 = eta * eta * (1.0 - cosI * cosI);
+        Vector3f sideHint = safeCross(incident, normal, beam);
 
         float tanHalf = beam.tanHalf();
-        float mouthRadius = Math.max(0.001f, tanHalf * (float) (trace.hitDist() - beam.startOffset()));
-        float remainingRange = Math.max(1.0f, (float) (beam.range() - trace.hitDist()));
+        double hitDist = trace.hitDist();
+        float mouthRadius = Math.max(0.001f, tanHalf * (float) (hitDist - beam.startOffset()));
+        float remainingRange = Math.max(1.0f, (float) (beam.range() - hitDist));
         float baseR = clamp01(beam.baseR() * trace.tintR());
         float baseG = clamp01(beam.baseG() * trace.tintG());
         float baseB = clamp01(beam.baseB() * trace.tintB());
@@ -200,18 +220,19 @@ public final class BeamRefractionHelper {
             VolumetricBeam tir = new VolumetricBeam(
                     trace.point().x, trace.point().y, trace.point().z,
                     reflectDir, remainingRange, angleDegFromTanHalf(tanHalfRefl), startOffsetRefl,
-                    baseR, baseG, baseB, beam.brightness() * 0.82f,
-                    null, beam.ignoreRootEntityId(), true, waterSide);
+                    baseR, baseG, baseB, beam.brightness() * 0.85f,
+                    null, beam.ignoreRootEntityId(), true, waterSide,
+                    (float) hitDist, beam.range(), primaryNorm, 1.0f, sideHint);
             addCapped(out, tir, maxTotal);
             return;
         }
 
         double cosT = Math.sqrt(Math.max(0.0, 1.0 - sinT2));
         Vector3f refractedDir = refract(incident, normal, eta, cosI, cosT);
-        double widening = cosI / ((double) (IOR_AIR / IOR_WATER) * cosT);
-        float tanHalf2 = (float) clamp(tanHalf * widening, 0.03, 2.5);
+        float tanHalf2 = clamp(tanHalf * IOR_WATER, 0.04f, 2.2f);
         float startOffset2 = -mouthRadius / tanHalf2;
         float angleDeg2 = angleDegFromTanHalf(tanHalf2);
+        float aspectY = clamp((float) (cosT / Math.max(cosI, 0.22)), 0.35f, 1.5f);
         double fresnel = fresnel(IOR_WATER, IOR_AIR, cosI, cosT);
         VolumetricBeam airCone = new VolumetricBeam(
                 trace.point().x, trace.point().y, trace.point().z,
@@ -219,49 +240,255 @@ public final class BeamRefractionHelper {
                 baseR, baseG, baseB,
                 beam.brightness() * (float) Math.max(0.0, 1.0 - fresnel),
                 null, beam.ignoreRootEntityId(), false,
-                clipPlane(trace.point(), new Vector3f(normal).negate(), SURFACE_OVERLAP));
+                clipPlane(trace.point(), new Vector3f(normal).negate(), SURFACE_OVERLAP),
+                (float) hitDist, beam.range(), primaryNorm, aspectY, sideHint);
         addCapped(out, airCone, maxTotal);
     }
 
-    private static void expandGlassPrism(VolumetricBeam beam, AxisTrace trace,
-                                         List<VolumetricBeam> out, int maxTotal) {
+    // ------------------------------------------------------------------
+    // Glass (n = 1.50): real internal DDA path, lateral shift, Fresnel & prisms
+    // ------------------------------------------------------------------
+
+    private static void expandGlassTransition(VolumetricBeam beam, AxisTrace trace, ClientLevel level,
+                                              float primaryNorm, List<VolumetricBeam> out, int maxTotal) {
         Vector3f incident = new Vector3f(beam.axis()).normalize();
-        Vector3f normalIn = trace.normalIncident();
-        Vector3f normalOut = trace.exitNormal();
+        Vector3f normalIn = trace.normalIncident();   // points toward entry air side
+        Vector3f normalOut = trace.exitNormal();      // points into medium after exit
         float tanHalf = beam.tanHalf();
-        float mouthRadius = Math.max(0.001f, tanHalf * (float) (trace.exitDist() - beam.startOffset()));
-        float remainingRange = Math.max(1.0f, (float) (beam.range() - trace.exitDist()));
+        double entryDist = trace.hitDist();
+        double exitDist = trace.exitDist();
+        double cosI1 = clamp(-incident.dot(normalIn), 0.0, 1.0);
+        double incidenceDeg = Math.toDegrees(Math.acos(clamp(cosI1, 0.0, 1.0)));
+        boolean parallel = normalIn.dot(normalOut) < -0.5f;
+        if (incidenceDeg < GLASS_MIN_INCIDENCE_DEG && parallel) {
+            // Normal incidence through a flat wall has zero refraction / shift.
+            addCapped(out, beam, maxTotal);
+            return;
+        }
+        double eta1 = IOR_AIR / IOR_GLASS;
+        double sinT1Sq = eta1 * eta1 * (1.0 - cosI1 * cosI1);
+        double cosT1 = Math.sqrt(Math.max(0.0, 1.0 - sinT1Sq));
+        Vector3f insideDir = refract(incident, normalIn, eta1, cosI1, cosT1);
+        double glassFresnel = fresnel(IOR_AIR, IOR_GLASS, cosI1, cosT1);
+
         float baseR = clamp01(beam.baseR() * trace.tintR());
         float baseG = clamp01(beam.baseG() * trace.tintG());
         float baseB = clamp01(beam.baseB() * trace.tintB());
+        Vector3f sideHint = safeCross(incident, normalIn, beam);
+        float remainingFromEntry = Math.max(1.0f, (float) (beam.range() - entryDist));
+        float remainingFromExit = Math.max(1.0f, (float) (beam.range() - exitDist));
+        float mouthRadiusEntry = Math.max(0.001f, tanHalf * (float) (entryDist - beam.startOffset()));
+        float mouthRadiusExit = Math.max(0.001f, tanHalf * (float) (exitDist - beam.startOffset()));
+        Vector4f entryAirSide = clipPlane(trace.point(), normalIn, SURFACE_OVERLAP);
 
-        // Primary stops cleanly at the glass entry face (air side).
-        addCapped(out, withClip(beam, clipPlane(trace.point(), normalIn, SURFACE_OVERLAP)), maxTotal);
+        // 1. Primary stops cleanly at the glass entry face (air side).
+        addCapped(out, withClip(beam, entryAirSide), maxTotal);
 
-        // Two extremely close spectral cones give a fine prism micro-dispersion.
-        addPrismChild(beam, trace, incident, normalIn, normalOut, tanHalf, mouthRadius, remainingRange,
-                baseR, baseG, baseB, DISPERSION_RED_IOR, 1.00f, 0.86f, 0.78f, out, maxTotal);
-        addPrismChild(beam, trace, incident, normalIn, normalOut, tanHalf, mouthRadius, remainingRange,
-                baseR, baseG, baseB, DISPERSION_BLUE_IOR, 0.78f, 0.90f, 1.00f, out, maxTotal);
+        // 2. Glass front-face Fresnel reflection (immediately visible on any oblique glass wall).
+        if (incidenceDeg > GLASS_MIN_REFLECT_INCIDENCE_DEG) {
+            Vector3f reflectDir = reflect(incident, normalIn);
+            float startOffsetRefl = -mouthRadiusEntry / tanHalf;
+            float reflBrightness = beam.brightness()
+                    * clamp((float) (glassFresnel * 1.35), 0.12f, 0.58f);
+            VolumetricBeam reflected = new VolumetricBeam(
+                    trace.point().x, trace.point().y, trace.point().z,
+                    reflectDir, remainingFromEntry, beam.angleDeg(), startOffsetRefl,
+                    beam.baseR(), beam.baseG(), beam.baseB(), reflBrightness,
+                    null, beam.ignoreRootEntityId(), false, entryAirSide,
+                    (float) entryDist, beam.range(), primaryNorm, 1.0f, sideHint);
+            addCapped(out, reflected, maxTotal);
+        }
+
+        int exitCode = trace.exitCode();
+        if (exitCode == CODE_OPAQUE || exitCode >= 20) {
+            return;
+        }
+
+        // 3. Case C — glass directly into water (aquarium).
+        if (exitCode == CODE_WATER) {
+            emitGlassToWater(beam, trace.exitPoint(), insideDir, normalOut, tanHalf, primaryNorm,
+                    baseR, baseG, baseB, glassFresnel, exitDist, remainingFromExit,
+                    mouthRadiusExit, sideHint, out, maxTotal);
+            return;
+        }
+
+        // 4. Case A — parallel exit face (flat / thick glass wall): real lateral Snell shift.
+        if (parallel) {
+            float startOffsetExit = -mouthRadiusExit / tanHalf;
+            Vector4f exitAirSide = clipPlane(trace.exitPoint(), normalOut, SURFACE_OVERLAP);
+            VolumetricBeam exitBeam = new VolumetricBeam(
+                    trace.exitPoint().x, trace.exitPoint().y, trace.exitPoint().z,
+                    incident, remainingFromExit, beam.angleDeg(), startOffsetExit,
+                    baseR, baseG, baseB,
+                    beam.brightness() * (float) Math.max(0.0, 1.0 - glassFresnel),
+                    null, beam.ignoreRootEntityId(), false, exitAirSide,
+                    (float) exitDist, beam.range(), primaryNorm, 1.0f, sideHint);
+            addCapped(out, exitBeam, maxTotal);
+            return;
+        }
+
+        // 5. Case B — non-parallel exit face (glass corner / prism): sharp bend, TIR & dispersion.
+        emitPrismExit(beam, trace, level, incident, insideDir, normalIn, normalOut, tanHalf,
+                primaryNorm, baseR, baseG, baseB, glassFresnel, exitDist, remainingFromExit,
+                mouthRadiusExit, sideHint, out, maxTotal);
     }
 
-    private static void addPrismChild(VolumetricBeam beam, AxisTrace trace,
-                                      Vector3f incident, Vector3f normalIn, Vector3f normalOut,
-                                      float tanHalf, float mouthRadius, float remainingRange,
-                                      float baseR, float baseG, float baseB,
-                                      double ior, float colorR, float colorG, float colorB,
-                                      List<VolumetricBeam> out, int maxTotal) {
-        PrismResult result = traceThroughGlass(incident, normalIn, normalOut, tanHalf, ior);
-        float tanHalf2 = Math.max(0.03f, Math.min(result.tanHalf(), 2.5f));
+    private static void emitPrismExit(VolumetricBeam beam, AxisTrace trace, ClientLevel level,
+                                      Vector3f incident, Vector3f insideDir, Vector3f normalIn,
+                                      Vector3f normalOut, float tanHalf, float primaryNorm,
+                                      float baseR, float baseG, float baseB, double glassFresnel,
+                                      double exitDist, float remaining, float mouthRadius,
+                                      Vector3f sideHint, List<VolumetricBeam> out, int maxTotal) {
+        Vector3f curInside = new Vector3f(insideDir);
+        Vector3f curPoint = new Vector3f(trace.exitPoint());
+        Vector3f curNormalOut = new Vector3f(normalOut);
+        double curDist = exitDist;
+        float curRemaining = remaining;
+        float curMouthRadius = mouthRadius;
+        float tintR = trace.tintR();
+        float tintG = trace.tintG();
+        float tintB = trace.tintB();
+        boolean hadTir = false;
+
+        for (int bounce = 0; bounce <= 3; bounce++) {
+            double cosI2 = clamp(curInside.dot(curNormalOut), 0.0, 1.0);
+            double etaOut = IOR_GLASS / IOR_AIR;
+            double sinT2Sq = etaOut * etaOut * (1.0 - cosI2 * cosI2);
+            if (sinT2Sq >= 1.0) {
+                // Glass TIR: bounce off the exit face and step to the next face inside glass.
+                hadTir = true;
+                Vector3f tirDir = reflect(curInside, curNormalOut);
+                GlassPath next = traceInsideGlass(level, curPoint, tirDir,
+                        Math.max(0.1, beam.range() - curDist));
+                if (next == null) {
+                    emitFallbackTir(beam, curPoint, tirDir, curNormalOut, tanHalf, primaryNorm,
+                            baseR, baseG, baseB, curDist, curRemaining, curMouthRadius,
+                            sideHint, out, maxTotal);
+                    return;
+                }
+                curInside = tirDir;
+                curPoint = next.exitPoint();
+                curNormalOut = next.exitNormal();
+                curDist += next.distFromStart();
+                curRemaining = Math.max(1.0f, (float) (beam.range() - curDist));
+                curMouthRadius = Math.max(0.001f, tanHalf * (float) (curDist - beam.startOffset()));
+                tintR = clamp01(tintR * next.tintR());
+                tintG = clamp01(tintG * next.tintG());
+                tintB = clamp01(tintB * next.tintB());
+                if (next.nextCode() == CODE_OPAQUE || next.nextCode() >= 20) {
+                    return;
+                }
+                if (next.nextCode() == CODE_WATER) {
+                    emitGlassToWater(beam, curPoint, curInside, curNormalOut, tanHalf, primaryNorm,
+                            clamp01(baseR * tintR), clamp01(baseG * tintG), clamp01(baseB * tintB),
+                            glassFresnel, curDist, curRemaining, curMouthRadius,
+                            safeCrossDir(curInside, curNormalOut, sideHint), out, maxTotal);
+                    return;
+                }
+                if (next.nextCode() != CODE_AIR) {
+                    return;
+                }
+                continue;
+            }
+
+            // Refracts out of the prism face: emit two clean spectral dispersion cones.
+            Vector3f exitSideHint = safeCrossDir(curInside, curNormalOut, sideHint);
+            float r = clamp01(baseR * tintR);
+            float g = clamp01(baseG * tintG);
+            float b = clamp01(baseB * tintB);
+            PrismResult red;
+            PrismResult blue;
+            if (!hadTir) {
+                red = traceThroughGlass(incident, normalIn, curNormalOut, tanHalf, DISPERSION_RED_IOR);
+                blue = traceThroughGlass(incident, normalIn, curNormalOut, tanHalf, DISPERSION_BLUE_IOR);
+            } else {
+                red = exitRefractFromInside(curInside, curNormalOut, tanHalf, DISPERSION_RED_IOR);
+                blue = exitRefractFromInside(curInside, curNormalOut, tanHalf, DISPERSION_BLUE_IOR);
+            }
+            emitSpectralCone(beam, curPoint, curNormalOut, red, 1.00f, 0.72f, 0.55f,
+                    r, g, b, primaryNorm, curDist, curRemaining, curMouthRadius,
+                    exitSideHint, out, maxTotal);
+            emitSpectralCone(beam, curPoint, curNormalOut, blue, 0.55f, 0.80f, 1.00f,
+                    r, g, b, primaryNorm, curDist, curRemaining, curMouthRadius,
+                    exitSideHint, out, maxTotal);
+            return;
+        }
+
+        // Too many bounces: emit the current internal direction as a visible deflected beam.
+        emitFallbackTir(beam, curPoint, curInside, curNormalOut, tanHalf, primaryNorm,
+                baseR * tintR, baseG * tintG, baseB * tintB, curDist, curRemaining,
+                curMouthRadius, sideHint, out, maxTotal);
+    }
+
+    private static void emitGlassToWater(VolumetricBeam beam, Vector3f point, Vector3f insideDir,
+                                         Vector3f normalOut, float tanHalf, float primaryNorm,
+                                         float baseR, float baseG, float baseB,
+                                         double glassFresnel, double exitDist, float remaining,
+                                         float mouthRadius, Vector3f sideHint,
+                                         List<VolumetricBeam> out, int maxTotal) {
+        Vector4f waterSide = clipPlane(point, normalOut, SURFACE_OVERLAP);
+        Vector3f exitIncidentNormal = new Vector3f(normalOut).negate();
+        double cosI2 = clamp(-insideDir.dot(exitIncidentNormal), 0.0, 1.0);
+        double eta = IOR_GLASS / IOR_WATER;
+        double sinT2Sq = eta * eta * (1.0 - cosI2 * cosI2);
+        float tanHalf2 = clamp(tanHalf / IOR_WATER, 0.04f, 2.0f);
+        Vector3f refractedDir;
+        double cosT2;
+        if (sinT2Sq >= 1.0) {
+            // Physically unreachable for air-entered glass, but keep a safe fallback.
+            refractedDir = reflect(insideDir, normalOut);
+            cosT2 = cosI2;
+        } else {
+            cosT2 = Math.sqrt(Math.max(0.0, 1.0 - sinT2Sq));
+            refractedDir = refract(insideDir, exitIncidentNormal, eta, cosI2, cosT2);
+        }
+        float aspectY = clamp((float) (cosT2 / Math.max(cosI2, 0.22)), 0.45f, 3.2f);
         float startOffset2 = -mouthRadius / tanHalf2;
-        Vector4f clip = result.tir()
-                ? clipPlane(trace.exitPoint(), new Vector3f(normalOut).negate(), SURFACE_OVERLAP)
-                : clipPlane(trace.exitPoint(), normalOut, SURFACE_OVERLAP);
+        VolumetricBeam underwater = new VolumetricBeam(
+                point.x, point.y, point.z, refractedDir, remaining,
+                angleDegFromTanHalf(tanHalf2), startOffset2,
+                baseR, baseG, baseB,
+                beam.brightness() * (float) Math.max(0.0, 1.0 - glassFresnel),
+                null, beam.ignoreRootEntityId(), true, waterSide,
+                (float) exitDist, beam.range(), primaryNorm, aspectY,
+                safeCrossDir(insideDir, normalOut, sideHint));
+        addCapped(out, underwater, maxTotal);
+    }
+
+    private static void emitSpectralCone(VolumetricBeam beam, Vector3f point, Vector3f normalOut,
+                                         PrismResult res, float colorR, float colorG, float colorB,
+                                         float baseR, float baseG, float baseB, float primaryNorm,
+                                         double exitDist, float remaining, float mouthRadius,
+                                         Vector3f sideHint, List<VolumetricBeam> out, int maxTotal) {
+        float tanHalf2 = clamp(res.tanHalf(), 0.03f, 2.5f);
+        float startOffset2 = -mouthRadius / tanHalf2;
+        Vector4f clip = res.tir()
+                ? clipPlane(point, new Vector3f(normalOut).negate(), SURFACE_OVERLAP)
+                : clipPlane(point, normalOut, SURFACE_OVERLAP);
         VolumetricBeam child = new VolumetricBeam(
-                trace.exitPoint().x, trace.exitPoint().y, trace.exitPoint().z,
-                result.direction(), remainingRange, angleDegFromTanHalf(tanHalf2), startOffset2,
+                point.x, point.y, point.z, res.direction(), remaining,
+                angleDegFromTanHalf(tanHalf2), startOffset2,
                 clamp01(baseR * colorR), clamp01(baseG * colorG), clamp01(baseB * colorB),
-                beam.brightness() * 0.52f, null, beam.ignoreRootEntityId(), false, clip);
+                beam.brightness() * 0.62f, null, beam.ignoreRootEntityId(), false, clip,
+                (float) exitDist, beam.range(), primaryNorm,
+                clamp(res.aspectY(), 0.25f, 3.2f), sideHint);
+        addCapped(out, child, maxTotal);
+    }
+
+    private static void emitFallbackTir(VolumetricBeam beam, Vector3f point, Vector3f dir,
+                                        Vector3f normalOut, float tanHalf, float primaryNorm,
+                                        float baseR, float baseG, float baseB,
+                                        double exitDist, float remaining, float mouthRadius,
+                                        Vector3f sideHint, List<VolumetricBeam> out, int maxTotal) {
+        float tanHalf2 = Math.max(0.03f, Math.min(tanHalf, 2.5f));
+        float startOffset2 = -mouthRadius / tanHalf2;
+        Vector4f clip = clipPlane(point, new Vector3f(normalOut).negate(), SURFACE_OVERLAP);
+        VolumetricBeam child = new VolumetricBeam(
+                point.x, point.y, point.z, dir, remaining,
+                angleDegFromTanHalf(tanHalf2), startOffset2,
+                clamp01(baseR), clamp01(baseG), clamp01(baseB),
+                beam.brightness() * 0.55f, null, beam.ignoreRootEntityId(), false, clip,
+                (float) exitDist, beam.range(), primaryNorm, 1.0f, sideHint);
         addCapped(out, child, maxTotal);
     }
 
@@ -271,7 +498,7 @@ public final class BeamRefractionHelper {
         double eta1 = 1.0 / ior;
         double k1 = 1.0 - eta1 * eta1 * (1.0 - cosI1 * cosI1);
         if (k1 < 0.0) {
-            return new PrismResult(new Vector3f(incident), (float) tanHalf, true);
+            return new PrismResult(new Vector3f(incident), (float) tanHalf, true, 1.0f);
         }
         double cosT1 = Math.sqrt(k1);
         Vector3f inside = refract(incident, normalIn, eta1, cosI1, cosT1);
@@ -284,13 +511,32 @@ public final class BeamRefractionHelper {
         if (k2 < 0.0) {
             Vector3f reflected = reflect(inside, exitIncidentNormal);
             double tanRefl = clamp(tanHalf * factor1, 0.03, 2.5);
-            return new PrismResult(reflected, (float) tanRefl, true);
+            return new PrismResult(reflected, (float) tanRefl, true, 1.0f);
         }
         double cosT2 = Math.sqrt(k2);
         Vector3f exitDir = refract(inside, exitIncidentNormal, eta2, cosI2, cosT2);
         double factor2 = cosI2 / ((1.0 / ior) * cosT2);
         double tanFinal = clamp(tanHalf * factor1 * factor2, 0.03, 2.5);
-        return new PrismResult(exitDir, (float) tanFinal, false);
+        float aspectY = clamp((float) (cosT2 / Math.max(cosI2, 0.22)), 0.45f, 3.2f);
+        return new PrismResult(exitDir, (float) tanFinal, false, aspectY);
+    }
+
+    private static PrismResult exitRefractFromInside(Vector3f insideDir, Vector3f normalOut,
+                                                     double tanHalf, double ior) {
+        Vector3f exitIncidentNormal = new Vector3f(normalOut).negate();
+        double cosI2 = clamp(-insideDir.dot(exitIncidentNormal), 0.0, 1.0);
+        double eta = ior;
+        double k = 1.0 - eta * eta * (1.0 - cosI2 * cosI2);
+        if (k < 0.0) {
+            Vector3f reflected = reflect(insideDir, exitIncidentNormal);
+            return new PrismResult(reflected, (float) tanHalf, true, 1.0f);
+        }
+        double cosT2 = Math.sqrt(k);
+        Vector3f exitDir = refract(insideDir, exitIncidentNormal, eta, cosI2, cosT2);
+        double factor = cosI2 / ((1.0 / ior) * cosT2);
+        double tanFinal = clamp(tanHalf * factor, 0.03, 2.5);
+        float aspectY = clamp((float) (cosT2 / Math.max(cosI2, 0.22)), 0.45f, 3.2f);
+        return new PrismResult(exitDir, (float) tanFinal, false, aspectY);
     }
 
     // ------------------------------------------------------------------
@@ -342,31 +588,8 @@ public final class BeamRefractionHelper {
         float tintR = 1.0f;
         float tintG = 1.0f;
         float tintB = 1.0f;
-        boolean hasTint = false;
-        int lastTintCode = -1;
-        boolean insideGlass = false;
-        double glassEnterDist = 0.0;
-        Vector3f glassEntryPoint = null;
-        Vector3f glassEntryNormal = null;
 
         for (int step = 0; step < MAX_AXIS_STEPS; step++) {
-            if (currentCode >= 3 && currentCode <= 18) {
-                // Beacon-style stained-glass tint accumulation along the axis.
-                float[] dye = dyeRgb(currentCode);
-                if (!hasTint) {
-                    tintR = dye[0];
-                    tintG = dye[1];
-                    tintB = dye[2];
-                    hasTint = true;
-                    lastTintCode = currentCode;
-                } else if (currentCode != lastTintCode) {
-                    tintR = 0.5f * (tintR + dye[0]);
-                    tintG = 0.5f * (tintG + dye[1]);
-                    tintB = 0.5f * (tintB + dye[2]);
-                    lastTintCode = currentCode;
-                }
-            }
-
             double tNext = Math.min(tMaxX, Math.min(tMaxY, tMaxZ));
             if (Double.isNaN(tNext) || tNext > range) {
                 break;
@@ -406,70 +629,175 @@ public final class BeamRefractionHelper {
             } else {
                 normalIncident = new Vector3f(0.0f, 0.0f, (float) -stepSign);
             }
-            Vector3f outwardNormal = new Vector3f(normalIncident).negate();
             Vector3f hitPoint = new Vector3f((float) hx, (float) hy, (float) hz);
 
-            if (!insideGlass) {
-                if (currentCode == CODE_AIR) {
-                    if (nextCode == CODE_WATER) {
-                        return new AxisTrace(TraceType.AIR_TO_WATER, tNext, 0.0,
-                                hitPoint, null, normalIncident, null, tintR, tintG, tintB);
-                    }
-                    if (nextCode == CODE_AIR) {
-                        continue;
-                    }
-                    if (nextCode == CODE_OPAQUE) {
-                        break;
-                    }
-                    if (nextCode >= 2 && nextCode <= 18) {
-                        insideGlass = true;
-                        glassEnterDist = tNext;
-                        glassEntryPoint = hitPoint;
-                        glassEntryNormal = normalIncident;
-                        currentCode = nextCode;
-                        continue;
-                    }
-                    currentCode = nextCode;
-                    continue;
-                }
-                if (currentCode == CODE_WATER) {
-                    if (nextCode == CODE_AIR) {
-                        return new AxisTrace(TraceType.WATER_TO_AIR, tNext, 0.0,
-                                hitPoint, null, normalIncident, null, tintR, tintG, tintB);
-                    }
-                    if (nextCode == CODE_OPAQUE) {
-                        break;
-                    }
-                    if (nextCode >= 2 && nextCode <= 18) {
-                        // Water directly against glass: no clean water->air interface.
-                        break;
-                    }
-                    currentCode = nextCode;
-                    continue;
-                }
-            } else {
-                // Currently inside glass; stay glass, exit into air, or stop.
-                if (nextCode >= 2 && nextCode <= 18) {
-                    currentCode = nextCode;
-                    continue;
+            if (currentCode == CODE_AIR) {
+                if (nextCode == CODE_WATER) {
+                    return new AxisTrace(TraceType.AIR_TO_WATER, tNext, 0.0,
+                            hitPoint, null, normalIncident, null, tintR, tintG, tintB, CODE_WATER);
                 }
                 if (nextCode == CODE_AIR) {
-                    double dot = glassEntryNormal != null ? glassEntryNormal.dot(outwardNormal) : -1.0;
-                    if (dot > -0.5) {
-                        return new AxisTrace(TraceType.GLASS_PRISM, glassEnterDist, tNext,
-                                glassEntryPoint, hitPoint, glassEntryNormal, outwardNormal,
-                                tintR, tintG, tintB);
-                    }
-                    // Parallel faces (thick glass wall): primary continues; GPU DDA handles
-                    // the lateral shift while stained tint stays accumulated for later water.
-                    insideGlass = false;
-                    currentCode = CODE_AIR;
                     continue;
                 }
-                break;
+                if (nextCode == CODE_OPAQUE || nextCode >= 20) {
+                    break;
+                }
+                if (nextCode >= 2 && nextCode <= 18) {
+                    // Air -> glass: trace the ACTUAL Snell-refracted internal ray through the
+                    // glass blocks (max 32 DDA steps) until it exits into air/water/opaque.
+                    double cosI = clamp(-axis.x * normalIncident.x
+                            - axis.y * normalIncident.y - axis.z * normalIncident.z, 0.0, 1.0);
+                    double eta = IOR_AIR / IOR_GLASS;
+                    double k = 1.0 - eta * eta * (1.0 - cosI * cosI);
+                    double cosT = Math.sqrt(Math.max(0.0, k));
+                    Vector3f insideDir = refract(axis, normalIncident, eta, cosI, cosT);
+                    GlassPath glassPath = traceInsideGlass(level, hitPoint, insideDir,
+                            range - tNext);
+                    if (glassPath == null) {
+                        return null;
+                    }
+                    double exitDist = tNext + glassPath.distFromStart();
+                    return new AxisTrace(TraceType.GLASS_TRANSITION, tNext, exitDist,
+                            hitPoint, glassPath.exitPoint(), normalIncident, glassPath.exitNormal(),
+                            glassPath.tintR(), glassPath.tintG(), glassPath.tintB(),
+                            glassPath.nextCode());
+                }
+                currentCode = nextCode;
+                continue;
             }
+            if (currentCode == CODE_WATER) {
+                if (nextCode == CODE_AIR) {
+                    return new AxisTrace(TraceType.WATER_TO_AIR, tNext, 0.0,
+                            hitPoint, null, normalIncident, null, tintR, tintG, tintB, CODE_AIR);
+                }
+                if (nextCode == CODE_OPAQUE || nextCode >= 20) {
+                    break;
+                }
+                if (nextCode >= 2 && nextCode <= 18) {
+                    // Water directly against glass: no clean water->air interface.
+                    break;
+                }
+                currentCode = nextCode;
+                continue;
+            }
+            break;
         }
         return null;
+    }
+
+    /**
+     * Trace a ray already inside glass along {@code dir} with Amanatides & Woo DDA (max
+     * {@value #MAX_GLASS_STEPS} steps). Accumulates stained-glass Beacon color mixing along the
+     * REAL bent path and returns the exit point with the outward face normal into the next medium.
+     */
+    private static GlassPath traceInsideGlass(ClientLevel level, Vector3f startPoint,
+                                              Vector3f dir, double maxDist) {
+        if (!(maxDist > 0.0) || dir == null || !finite(dir) || dir.lengthSquared() < 1.0e-12f) {
+            return null;
+        }
+        Vector3f d = new Vector3f(dir).normalize();
+        double ox = startPoint.x + d.x * 1.0e-3;
+        double oy = startPoint.y + d.y * 1.0e-3;
+        double oz = startPoint.z + d.z * 1.0e-3;
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int cellX = floorInt(ox);
+        int cellY = floorInt(oy);
+        int cellZ = floorInt(oz);
+        int currentCode = cellCode(level, cellX, cellY, cellZ, pos);
+        if (!(currentCode >= 2 && currentCode <= 18)) {
+            return null;
+        }
+        float[] tint = {1.0f, 1.0f, 1.0f};
+        boolean[] hasTint = {false};
+        mixStainedTint(currentCode, tint, hasTint);
+
+        int stepX = d.x > 0.0 ? 1 : (d.x < 0.0 ? -1 : 0);
+        int stepY = d.y > 0.0 ? 1 : (d.y < 0.0 ? -1 : 0);
+        int stepZ = d.z > 0.0 ? 1 : (d.z < 0.0 ? -1 : 0);
+        double tDeltaX = d.x != 0.0 ? Math.abs(1.0 / d.x) : Double.POSITIVE_INFINITY;
+        double tDeltaY = d.y != 0.0 ? Math.abs(1.0 / d.y) : Double.POSITIVE_INFINITY;
+        double tDeltaZ = d.z != 0.0 ? Math.abs(1.0 / d.z) : Double.POSITIVE_INFINITY;
+        double tMaxX = d.x != 0.0
+                ? ((d.x > 0.0 ? cellX + 1.0 : (double) cellX) - ox) / d.x
+                : Double.POSITIVE_INFINITY;
+        double tMaxY = d.y != 0.0
+                ? ((d.y > 0.0 ? cellY + 1.0 : (double) cellY) - oy) / d.y
+                : Double.POSITIVE_INFINITY;
+        double tMaxZ = d.z != 0.0
+                ? ((d.z > 0.0 ? cellZ + 1.0 : (double) cellZ) - oz) / d.z
+                : Double.POSITIVE_INFINITY;
+
+        for (int step = 0; step < MAX_GLASS_STEPS; step++) {
+            double tNext = Math.min(tMaxX, Math.min(tMaxY, tMaxZ));
+            if (Double.isNaN(tNext) || tNext < 0.0) {
+                return null;
+            }
+            double dist = 1.0e-3 + tNext;
+            if (dist > maxDist) {
+                return null;
+            }
+
+            int axisIndex;
+            double stepSign;
+            if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+                axisIndex = 0;
+                cellX += stepX;
+                tMaxX += tDeltaX;
+                stepSign = stepX;
+            } else if (tMaxY <= tMaxZ) {
+                axisIndex = 1;
+                cellY += stepY;
+                tMaxY += tDeltaY;
+                stepSign = stepY;
+            } else {
+                axisIndex = 2;
+                cellZ += stepZ;
+                tMaxZ += tDeltaZ;
+                stepSign = stepZ;
+            }
+
+            int nextCode = cellCode(level, cellX, cellY, cellZ, pos);
+            if (nextCode >= 2 && nextCode <= 18) {
+                mixStainedTint(nextCode, tint, hasTint);
+                currentCode = nextCode;
+                continue;
+            }
+            Vector3f exitNormal;
+            if (axisIndex == 0) {
+                exitNormal = new Vector3f((float) stepSign, 0.0f, 0.0f);
+            } else if (axisIndex == 1) {
+                exitNormal = new Vector3f(0.0f, (float) stepSign, 0.0f);
+            } else {
+                exitNormal = new Vector3f(0.0f, 0.0f, (float) stepSign);
+            }
+            double hx = ox + d.x * tNext;
+            double hy = oy + d.y * tNext;
+            double hz = oz + d.z * tNext;
+            return new GlassPath((float) dist, new Vector3f((float) hx, (float) hy, (float) hz),
+                    exitNormal, nextCode,
+                    hasTint[0] ? tint[0] : 1.0f,
+                    hasTint[0] ? tint[1] : 1.0f,
+                    hasTint[0] ? tint[2] : 1.0f);
+        }
+        return null;
+    }
+
+    private static void mixStainedTint(int code, float[] tint, boolean[] hasTint) {
+        if (code < 3 || code > 18) {
+            return;
+        }
+        float[] dye = dyeRgb(code);
+        if (!hasTint[0]) {
+            tint[0] = dye[0];
+            tint[1] = dye[1];
+            tint[2] = dye[2];
+            hasTint[0] = true;
+        } else {
+            // Beacon-style 50/50 mixing (repeating the same color is a no-op).
+            tint[0] = 0.5f * (tint[0] + dye[0]);
+            tint[1] = 0.5f * (tint[1] + dye[1]);
+            tint[2] = 0.5f * (tint[2] + dye[2]);
+        }
     }
 
     private static int cellCode(ClientLevel level, int x, int y, int z, BlockPos.MutableBlockPos pos) {
@@ -573,6 +901,23 @@ public final class BeamRefractionHelper {
         return Math.max(0.0, Math.min(1.0, 0.5 * (rs * rs + rp * rp)));
     }
 
+    /** Incidence-plane side axis: perpendicular to the incidence plane, fallback to beam basis. */
+    private static Vector3f safeCross(Vector3f a, Vector3f b, VolumetricBeam beam) {
+        Vector3f n = new Vector3f(a).cross(b);
+        if (finite(n) && n.lengthSquared() > 1.0e-8f) {
+            return n.normalize();
+        }
+        return new Vector3f(beam.basis()[0]);
+    }
+
+    private static Vector3f safeCrossDir(Vector3f a, Vector3f b, Vector3f fallback) {
+        Vector3f n = new Vector3f(a).cross(b);
+        if (finite(n) && n.lengthSquared() > 1.0e-8f) {
+            return n.normalize();
+        }
+        return fallback != null ? new Vector3f(fallback) : new Vector3f(1.0f, 0.0f, 0.0f);
+    }
+
     /**
      * 世界空间裁剪平面：{@code dot(pWorld, n) + d >= 0}，即保留法线 {@code n} 指向的一侧，
      * 并向另一侧多留 {@code overlap} 格羽化重叠。
@@ -590,7 +935,9 @@ public final class BeamRefractionHelper {
                 beam.originX(), beam.originY(), beam.originZ(),
                 beam.axis(), beam.range(), beam.angleDeg(), beam.startOffset(),
                 beam.baseR(), beam.baseG(), beam.baseB(), beam.brightness(),
-                beam.occlusion(), beam.ignoreRootEntityId(), beam.underwater(), clip);
+                beam.occlusion(), beam.ignoreRootEntityId(), beam.underwater(), clip,
+                beam.axialPathOffset(), beam.totalRange(), beam.normOverride(),
+                beam.aspectY(), beam.sideHint());
     }
 
     private static boolean addCapped(List<VolumetricBeam> out, VolumetricBeam beam, int maxTotal) {

@@ -423,6 +423,15 @@ public final class GpuBeamOcclusionPass {
                                 cut = uAxialOrigin + dot(boundaryPos - uWorldOrigin, uAxis);
                                 break;
                             }
+                        } else if (curGlass && !nxtGlass) {
+                            // Exiting glass (e.g. side wall of a glass optical fiber / prism corner):
+                            // cut the primary cone whenever exit is oblique (especially TIR > 41.8 deg)
+                            // so light stays guided inside the glass fiber via DynamicOpticalRayPass!
+                            float cosI = clamp(-dot(faceNormal, dir), 0.0, 1.0);
+                            if (cosI < 0.985) {
+                                cut = uAxialOrigin + dot(boundaryPos - uWorldOrigin, uAxis);
+                                break;
+                            }
                         }
                     }
 

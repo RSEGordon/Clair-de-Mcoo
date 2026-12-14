@@ -49,10 +49,10 @@ import org.slf4j.LoggerFactory;
 public final class DynamicOpticalRayPass {
     private static final Logger LOGGER = LoggerFactory.getLogger(McooLightIrisAddon.MOD_ID);
 
-    public static final int MAX_BOUNCES = 8;
+    public static final int MAX_BOUNCES = 12;
     private static final int MAX_SEGMENTS = 8192;
     private static final int MAX_SPLATS = 4096;
-    private static final int MAX_SEGMENTS_PER_RAY = 36;
+    private static final int MAX_SEGMENTS_PER_RAY = 48;
     private static final int MAX_TRACE_STEPS = 160;
     private static final int MAX_MICRO_STEPS = 64;
     private static final int SEG_STRIDE = 16;
@@ -1548,21 +1548,21 @@ public final class DynamicOpticalRayPass {
                 }
                 newTinted = true;
             }
-            // Internal glass ray.
+            // Internal glass ray: nudge strictly into the glass cell along -normal.
             RayState inside = makeState(
-                    pHx + t[0] * 0.015, pHy + t[1] * 0.015, pHz + t[2] * 0.015,
+                    pHx - nx * 0.015, pHy - ny * 0.015, pHz - nz * 0.015,
                     t[0], t[1], t[2], pathNext + 0.015, newRemaining,
                     nr, ng, nb, (float) (energy * (1.0 - fresnel)), nextBounce,
                     false, true, (float) nx, (float) ny, (float) nz,
                     false, newTinted, s.rayIndex, s.weight, false);
             stack.addLast(inside);
-            // Front-face Fresnel reflection (air side only).
+            // Front-face Fresnel reflection (air side only): nudge strictly along +normal.
             double incidenceDeg = Math.toDegrees(Math.acos(clamp(cosI, 0.0, 1.0)));
             if (!inWater && incidenceDeg > 18.0 && energy * fresnel > 0.025) {
                 double[] r = reflect(dx, dy, dz, nx, ny, nz);
                 float reflEnergy = (float) (energy * clamp(fresnel * 1.15, 0.08, 0.55));
                 RayState refl = makeState(
-                        pHx + r[0] * 0.015, pHy + r[1] * 0.015, pHz + r[2] * 0.015,
+                        pHx + nx * 0.015, pHy + ny * 0.015, pHz + nz * 0.015,
                         r[0], r[1], r[2], pathNext + 0.015, newRemaining,
                         cr, cg, cb, reflEnergy, nextBounce,
                         false, false, 0.0f, 0.0f, 0.0f,
@@ -1578,9 +1578,9 @@ public final class DynamicOpticalRayPass {
             if (sinT2 >= 1.0) {
                 double[] r = reflect(dx, dy, dz, nx, ny, nz);
                 RayState tir = makeState(
-                        pHx + r[0] * 0.015, pHy + r[1] * 0.015, pHz + r[2] * 0.015,
+                        pHx + nx * 0.015, pHy + ny * 0.015, pHz + nz * 0.015,
                         r[0], r[1], r[2], pathNext + 0.015, newRemaining,
-                        cr, cg, cb, energy * 0.90f, nextBounce,
+                        cr, cg, cb, energy * 0.95f, nextBounce,
                         inWater, true, glassNx, glassNy, glassNz,
                         true, glassTinted, s.rayIndex, s.weight, false);
                 stack.addLast(tir);
@@ -1607,10 +1607,12 @@ public final class DynamicOpticalRayPass {
             double sinT2 = eta * eta * (1.0 - cosI * cosI);
             if (sinT2 >= 1.0) {
                 double[] r = reflect(dx, dy, dz, nx, ny, nz);
+                // Nudge strictly inward along face normal `n` (never along grazing `r`!) so
+                // 85-89 deg fiber-optic TIR rays NEVER slip out past a glass corner into air!
                 RayState tir = makeState(
-                        pHx + r[0] * 0.015, pHy + r[1] * 0.015, pHz + r[2] * 0.015,
+                        pHx + nx * 0.015, pHy + ny * 0.015, pHz + nz * 0.015,
                         r[0], r[1], r[2], pathNext + 0.015, newRemaining,
-                        cr, cg, cb, energy * 0.90f, nextBounce,
+                        cr, cg, cb, energy * 0.95f, nextBounce,
                         inWater, true, glassNx, glassNy, glassNz,
                         true, glassTinted, s.rayIndex, s.weight, false);
                 stack.addLast(tir);
@@ -1622,13 +1624,15 @@ public final class DynamicOpticalRayPass {
                 return false;
             }
             double dotEntryExit = glassNx * (-nx) + glassNy * (-ny) + glassNz * (-nz);
-            boolean nonParallel = Math.abs(dotEntryExit) < 0.5 || hadGlassTir;
+            // Only disperse into a rainbow when exiting at a real prism angle (non-parallel exit,
+            // or oblique exit cosI < 0.92 after TIR); straight-out optical fiber exits stay clean white!
+            boolean nonParallel = Math.abs(dotEntryExit) < 0.5 || (hadGlassTir && cosI < 0.92);
             if (!nonParallel) {
                 // If we entered straight-on glass at bounce==0, keep bounce==0 on parallel air exit
                 // so straight windows never duplicate the 65,536-ray primary cone!
                 int airBounce = (s.bounce == 0) ? 0 : nextBounce;
                 RayState air = makeState(
-                        pHx + t[0] * 0.015, pHy + t[1] * 0.015, pHz + t[2] * 0.015,
+                        pHx - nx * 0.015, pHy - ny * 0.015, pHz - nz * 0.015,
                         t[0], t[1], t[2], pathNext + 0.015, newRemaining,
                         cr, cg, cb, energy, airBounce,
                         false, false, 0.0f, 0.0f, 0.0f,

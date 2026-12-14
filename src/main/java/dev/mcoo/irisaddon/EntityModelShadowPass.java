@@ -3,6 +3,8 @@ package dev.mcoo.irisaddon;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -148,7 +150,17 @@ public final class EntityModelShadowPass {
     private final float[] combined = new float[MAX_COMBINED_FLOATS];
     private int combinedSize;
     private final Map<Integer, float[]> capturedByEntity = new HashMap<>();
+    /**
+     * v1.12.0: frame's extracted entity models exposed as world-space triangles for the
+     * dynamic per-ray optical tracer. Triangles are packed {@code v0.xyz, v1.xyz, v2.xyz}
+     * (9 floats per triangle) and each record carries an AABB broad-phase bound.
+     */
+    private final Map<Integer, EntityTriangles> entityTriangles = new HashMap<>();
     private float partialTick = 1.0F;
+
+    /** Public read-only view of one frame entity's real animated 3D model triangles. */
+    public record EntityTriangles(AABB worldBounds, float[] triangles, int rootEntityId) {
+    }
     private double captureOriginX;
     private double captureOriginY;
     private double captureOriginZ;
@@ -161,6 +173,7 @@ public final class EntityModelShadowPass {
      */
     public void beginFrame(Minecraft minecraft, ClientLevel level, float currentPartialTick) {
         capturedByEntity.clear();
+        entityTriangles.clear();
         partialTick = currentPartialTick;
         double ox = 0.0;
         double oy = 0.0;
@@ -258,6 +271,233 @@ public final class EntityModelShadowPass {
             }
             return SHADOW_FAILED;
         }
+    }
+
+    /**
+     * v1.12.0: capture the real animated model triangles of every beam-occluding entity
+     * inside {@code bounds} (and not excluded by {@code ignoreRootEntityId}) for CPU ray
+     * intersection. Already-extracted triangles are reused; still zero GL work.
+     */
+    public void captureEntitiesForBounds(ClientLevel level, AABB bounds,
+                                         double originX, double originY, double originZ,
+                                         int ignoreRootEntityId) {
+        if (level == null || bounds == null || !IrisAddonConfig.beamEntityOcclusionEnabled()) {
+            return;
+        }
+        if (!frameActive) {
+            beginFrame(Minecraft.getInstance(), level, BeamEntityOccluder.currentPartialTick());
+        }
+        List<Entity> entities;
+        try {
+            Vec3 origin = new Vec3(originX, originY, originZ);
+            float tick = partialTick;
+            entities = level.getEntities((Entity) null, bounds,
+                    entity -> BeamEntityOccluder.isBeamOccluder(
+                            entity, origin, ignoreRootEntityId, tick));
+        } catch (Throwable throwable) {
+            return;
+        }
+        if (entities == null || entities.isEmpty()) {
+            return;
+        }
+        for (Entity entity : entities) {
+            if (entity == null) {
+                continue;
+            }
+            int id = entity.getId();
+            if (entityTriangles.containsKey(id)) {
+                continue;
+            }
+            float[] local = capturedByEntity.get(id);
+            if (local == null) {
+                local = captureEntity(entity);
+                capturedByEntity.put(id, local);
+            }
+            if (local == null || local.length < 18) {
+                continue;
+            }
+            float[] world = new float[local.length];
+            float ox = (float) captureOriginX;
+            float oy = (float) captureOriginY;
+            float oz = (float) captureOriginZ;
+            float minX = Float.POSITIVE_INFINITY;
+            float minY = Float.POSITIVE_INFINITY;
+            float minZ = Float.POSITIVE_INFINITY;
+            float maxX = Float.NEGATIVE_INFINITY;
+            float maxY = Float.NEGATIVE_INFINITY;
+            float maxZ = Float.NEGATIVE_INFINITY;
+            for (int i = 0; i + 2 < local.length; i += 3) {
+                float x = local[i] + ox;
+                float y = local[i + 1] + oy;
+                float z = local[i + 2] + oz;
+                world[i] = x;
+                world[i + 1] = y;
+                world[i + 2] = z;
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (z < minZ) minZ = z;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+                if (z > maxZ) maxZ = z;
+            }
+            if (!(minX <= maxX) || !(minY <= maxY) || !(minZ <= maxZ)) {
+                continue;
+            }
+            Entity root = entity.getRootVehicle();
+            int rootId = (root != null ? root : entity).getId();
+            AABB box = new AABB(minX - 0.02, minY - 0.02, minZ - 0.02,
+                    maxX + 0.02, maxY + 0.02, maxZ + 0.02);
+            entityTriangles.put(id, new EntityTriangles(box, world, rootId));
+        }
+    }
+
+    /** Read-only access to this frame's captured world-space entity model triangles. */
+    public Collection<EntityTriangles> frameEntityTriangles() {
+        return Collections.unmodifiableCollection(entityTriangles.values());
+    }
+
+    /**
+     * v1.12.0: fast ray vs all captured entity model triangles. Broad-phase ray-AABB slab
+     * test per entity, then narrow-phase Möller–Trumbore against the real animated 3D model.
+     *
+     * @return exact hit distance along the unit ray, or {@link Double#POSITIVE_INFINITY}
+     */
+    public double intersectEntities(double ox, double oy, double oz,
+                                    double dx, double dy, double dz,
+                                    double maxDist, int ignoreRootEntityId) {
+        return intersectEntities(ox, oy, oz, dx, dy, dz, maxDist, ignoreRootEntityId, null);
+    }
+
+    /** Same as {@link #intersectEntities(double, double, double, double, double, double, double, int)}
+     * but also writes the hit triangle normal (oriented against the incoming ray) if {@code outNormal != null}. */
+    public double intersectEntities(double ox, double oy, double oz,
+                                    double dx, double dy, double dz,
+                                    double maxDist, int ignoreRootEntityId,
+                                    Vector3f outNormal) {
+        if (outNormal != null) {
+            outNormal.set(0.0f, 0.0f, 0.0f);
+        }
+        if (entityTriangles.isEmpty() || !(maxDist > 0.0)
+                || !Double.isFinite(ox) || !Double.isFinite(oy) || !Double.isFinite(oz)
+                || !Double.isFinite(dx) || !Double.isFinite(dy) || !Double.isFinite(dz)) {
+            return Double.POSITIVE_INFINITY;
+        }
+        double best = maxDist;
+        boolean found = false;
+        double bestNx = 0.0;
+        double bestNy = 0.0;
+        double bestNz = 0.0;
+        for (EntityTriangles entity : entityTriangles.values()) {
+            if (ignoreRootEntityId >= 0 && entity.rootEntityId() == ignoreRootEntityId) {
+                continue;
+            }
+            if (!rayHitsAabb(entity.worldBounds(), ox, oy, oz, dx, dy, dz, best)) {
+                continue;
+            }
+            float[] tri = entity.triangles();
+            for (int i = 0; i + 8 < tri.length; i += 9) {
+                double v0x = tri[i];
+                double v0y = tri[i + 1];
+                double v0z = tri[i + 2];
+                double e1x = tri[i + 3] - v0x;
+                double e1y = tri[i + 4] - v0y;
+                double e1z = tri[i + 5] - v0z;
+                double e2x = tri[i + 6] - v0x;
+                double e2y = tri[i + 7] - v0y;
+                double e2z = tri[i + 8] - v0z;
+                double px = dy * e2z - dz * e2y;
+                double py = dz * e2x - dx * e2z;
+                double pz = dx * e2y - dy * e2x;
+                double det = e1x * px + e1y * py + e1z * pz;
+                if (Math.abs(det) < 1.0e-9) {
+                    continue;
+                }
+                double invDet = 1.0 / det;
+                double tx = ox - v0x;
+                double ty = oy - v0y;
+                double tz = oz - v0z;
+                double u = (tx * px + ty * py + tz * pz) * invDet;
+                if (u < -1.0e-6 || u > 1.0 + 1.0e-6) {
+                    continue;
+                }
+                double qx = ty * e1z - tz * e1y;
+                double qy = tz * e1x - tx * e1z;
+                double qz = tx * e1y - ty * e1x;
+                double v = (dx * qx + dy * qy + dz * qz) * invDet;
+                if (v < -1.0e-6 || u + v > 1.0 + 1.0e-6) {
+                    continue;
+                }
+                double t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+                if (t > 1.0e-5 && t < best) {
+                    best = t;
+                    found = true;
+                    double nx = e1y * e2z - e1z * e2y;
+                    double ny = e1z * e2x - e1x * e2z;
+                    double nz = e1x * e2y - e1y * e2x;
+                    double len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+                    if (len > 1.0e-12) {
+                        nx /= len;
+                        ny /= len;
+                        nz /= len;
+                        if (nx * dx + ny * dy + nz * dz > 0.0) {
+                            nx = -nx;
+                            ny = -ny;
+                            nz = -nz;
+                        }
+                        bestNx = nx;
+                        bestNy = ny;
+                        bestNz = nz;
+                    }
+                }
+            }
+        }
+        if (!found) {
+            return Double.POSITIVE_INFINITY;
+        }
+        if (outNormal != null) {
+            outNormal.set((float) bestNx, (float) bestNy, (float) bestNz);
+        }
+        return best;
+    }
+
+    private static boolean rayHitsAabb(AABB box, double ox, double oy, double oz,
+                                       double dx, double dy, double dz, double maxDist) {
+        double tMin = 0.0;
+        double tMax = maxDist;
+        if (Math.abs(dx) < 1.0e-12) {
+            if (ox < box.minX || ox > box.maxX) return false;
+        } else {
+            double inv = 1.0 / dx;
+            double t1 = (box.minX - ox) * inv;
+            double t2 = (box.maxX - ox) * inv;
+            if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; }
+            if (t1 > tMin) tMin = t1;
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax) return false;
+        }
+        if (Math.abs(dy) < 1.0e-12) {
+            if (oy < box.minY || oy > box.maxY) return false;
+        } else {
+            double inv = 1.0 / dy;
+            double t1 = (box.minY - oy) * inv;
+            double t2 = (box.maxY - oy) * inv;
+            if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; }
+            if (t1 > tMin) tMin = t1;
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax) return false;
+        }
+        if (Math.abs(dz) < 1.0e-12) {
+            if (oz < box.minZ || oz > box.maxZ) return false;
+        } else {
+            double inv = 1.0 / dz;
+            double t1 = (box.minZ - oz) * inv;
+            double t2 = (box.maxZ - oz) * inv;
+            if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; }
+            if (t1 > tMin) tMin = t1;
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax) return false;
+        }
+        return tMax >= Math.max(tMin, 0.0);
     }
 
     public int textureId() {
@@ -864,6 +1104,7 @@ public final class EntityModelShadowPass {
         uniformNear = -1;
         uniformFar = -1;
         capturedByEntity.clear();
+        entityTriangles.clear();
         combinedSize = 0;
         frameActive = false;
         failed = false;

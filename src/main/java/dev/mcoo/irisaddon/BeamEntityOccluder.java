@@ -210,7 +210,7 @@ public final class BeamEntityOccluder {
         return lateral <= maxRadius;
     }
 
-    private static boolean isBeamOccluder(Entity entity, Vec3 origin, int ignoreRootEntityId, float partialTick) {
+    static boolean isBeamOccluder(Entity entity, Vec3 origin, int ignoreRootEntityId, float partialTick) {
         if (entity == null || entity.isRemoved()) {
             return false;
         }

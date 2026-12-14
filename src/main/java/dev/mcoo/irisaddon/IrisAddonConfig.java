@@ -31,6 +31,9 @@ public final class IrisAddonConfig {
 
     public static final int[] GRID_OPTIONS = {16, 32, 64, 128};
     public static final int DEFAULT_GRID_SIZE = 64;
+    /** v1.12.0: Vogel-spiral per-ray dynamic optical engine ray counts (64 / 144 / 256). */
+    public static final int[] OPTICAL_RAY_OPTIONS = {64, 144, 256};
+    public static final int DEFAULT_OPTICAL_RAYS = 144;
     /** 合法光圈叶片数（星芒页的 6 档分段按钮）。 */
     public static final int[] APERTURE_BLADES = {4, 5, 6, 7, 8, 9};
     public static final int DEFAULT_APERTURE_BLADES = 6;
@@ -46,6 +49,7 @@ public final class IrisAddonConfig {
     private static final String KEY_BEAM_ENTITY_OCCLUSION = "beam.entityOcclusionEnabled";
     private static final String KEY_BEAM_REFRACTION_ENABLED = "beam.refractionEnabled";
     private static final String KEY_BEAM_WATER_SCATTER_BOOST = "beam.waterScatterBoost";
+    private static final String KEY_BEAM_OPTICAL_RAYS = "beam.opticalRays";
     private static final String KEY_STARBURST_ENABLED = "starburst.enabled";
     private static final String KEY_STARBURST_APERTURE_BLADES = "starburst.apertureBlades";
     private static final String KEY_STARBURST_INTENSITY = "starburst.intensity";
@@ -88,6 +92,8 @@ public final class IrisAddonConfig {
     // ---- v1.10.0: water/glass Snell refraction + underwater volumetric scattering/caustics ----
     private static volatile boolean beamRefractionEnabled = true;
     private static volatile float beamWaterScatterBoost = 1.65f;
+    /** v1.12.0: per-ray dynamic optical engine ray count (64 / 144 / 256). */
+    private static volatile int beamOpticalRays = DEFAULT_OPTICAL_RAYS;
 
     // ---- Round 4: camera starburst / aperture diffraction ----
     private static volatile boolean starburstEnabled = true;
@@ -285,6 +291,11 @@ public final class IrisAddonConfig {
         return beamWaterScatterBoost;
     }
 
+    /** v1.12.0: 动态逐射线光学引擎的 Vogel 螺旋射线数（64 / 144 / 256，默认 144）。 */
+    public static int beamOpticalRays() {
+        return beamOpticalRays;
+    }
+
     public static boolean bloomEnabled() {
         return bloomEnabled;
     }
@@ -426,6 +437,11 @@ public final class IrisAddonConfig {
 
     public static void setBeamWaterScatterBoost(float value) {
         beamWaterScatterBoost = clamp(value, 1.0f, 3.5f, 1.65f);
+    }
+
+    /** v1.12.0: 只接受 {@link #OPTICAL_RAY_OPTIONS} 里的值；非法值回退默认 144。 */
+    public static void setBeamOpticalRays(int value) {
+        beamOpticalRays = sanitizeOpticalRays(value);
     }
 
     public static void setBeamIntensity(float value) {
@@ -570,6 +586,8 @@ public final class IrisAddonConfig {
         beamRefractionEnabled = parseBoolean(values.get(KEY_BEAM_REFRACTION_ENABLED), true);
         beamWaterScatterBoost = clamp(
                 parseFloat(values.get(KEY_BEAM_WATER_SCATTER_BOOST), 1.65f), 1.0f, 3.5f, 1.65f);
+        beamOpticalRays = sanitizeOpticalRays(
+                (int) parseFloat(values.get(KEY_BEAM_OPTICAL_RAYS), DEFAULT_OPTICAL_RAYS));
 
         starburstEnabled = parseBoolean(values.get(KEY_STARBURST_ENABLED), true);
         starburstApertureBlades = sanitizeBlades(
@@ -612,6 +630,7 @@ public final class IrisAddonConfig {
         beamEntityOcclusionEnabled = true;
         beamRefractionEnabled = true;
         beamWaterScatterBoost = 1.65f;
+        beamOpticalRays = DEFAULT_OPTICAL_RAYS;
         starburstEnabled = true;
         starburstApertureBlades = DEFAULT_APERTURE_BLADES;
         starburstIntensity = 0.85f;
@@ -654,6 +673,7 @@ public final class IrisAddonConfig {
                 .append("#   GPU 3D DDA and CPU 2D paths both honour it\n")
                 .append("# beam.refractionEnabled: Snell refraction / Fresnel reflection in water & glass\n")
                 .append("# beam.waterScatterBoost: underwater volumetric scattering multiplier (1.0 .. 3.5)\n")
+                .append("# beam.opticalRays: Vogel-spiral per-ray optical engine ray count (64 / 144 / 256)\n")
                 .append("# starburst.enabled: camera aperture-diffraction starburst on point lights\n")
                 .append("# starburst.apertureBlades: 4 / 5 / 6 / 7 / 8 / 9 (even -> N spikes, odd -> 2N spikes)\n")
                 .append("# starburst.intensity: spike radiance (0.10 .. 2.50)\n")
@@ -671,6 +691,7 @@ public final class IrisAddonConfig {
         out.append(KEY_BEAM_ENTITY_OCCLUSION).append('=').append(beamEntityOcclusionEnabled).append('\n');
         out.append(KEY_BEAM_REFRACTION_ENABLED).append('=').append(beamRefractionEnabled).append('\n');
         out.append(KEY_BEAM_WATER_SCATTER_BOOST).append('=').append(beamWaterScatterBoost).append('\n');
+        out.append(KEY_BEAM_OPTICAL_RAYS).append('=').append(beamOpticalRays).append('\n');
         out.append(KEY_STARBURST_ENABLED).append('=').append(starburstEnabled).append('\n');
         out.append(KEY_STARBURST_APERTURE_BLADES).append('=').append(starburstApertureBlades).append('\n');
         out.append(KEY_STARBURST_INTENSITY).append('=').append(starburstIntensity).append('\n');
@@ -705,6 +726,15 @@ public final class IrisAddonConfig {
             }
         }
         return DEFAULT_GRID_SIZE;
+    }
+
+    private static int sanitizeOpticalRays(int value) {
+        for (int option : OPTICAL_RAY_OPTIONS) {
+            if (option == value) {
+                return value;
+            }
+        }
+        return DEFAULT_OPTICAL_RAYS;
     }
 
     private static int sanitizeBlades(int value) {

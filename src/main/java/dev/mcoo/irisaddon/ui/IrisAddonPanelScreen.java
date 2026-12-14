@@ -60,8 +60,8 @@ import java.util.function.Supplier;
  */
 public final class IrisAddonPanelScreen extends Screen {
     private static final float PANEL_W = 420f;
-    // v1.10.0: beam page gained refraction toggle + underwater scatter slider (11 rows = 260px).
-    private static final float PANEL_H = 372f;
+    // v1.12.0: beam page gained the dynamic optical ray-count selector (12 rows).
+    private static final float PANEL_H = 396f;
     private static final float PADDING = Space.SM.value();
     private static final float CONTENT_W = PANEL_W - 2 * PADDING;
     private static final float ROOT_H = PANEL_H - 2 * PADDING;
@@ -105,11 +105,13 @@ public final class IrisAddonPanelScreen extends Screen {
 
     private OreSegmentedControl beamOcclusionControl;
     private OreSegmentedControl beamGridControl;
+    private OreSegmentedControl beamOpticalRaysControl;
     private OreSegmentedControl bloomResolutionControl;
     private OreSegmentedControl starburstBladesControl;
     private OreLabel starburstNoteLabel;
     private int beamOcclusionIndex;
     private int beamGridIndex;
+    private int beamOpticalRaysIndex;
     private int bloomResolutionIndex;
     private int starburstBladesIndex;
 
@@ -175,7 +177,7 @@ public final class IrisAddonPanelScreen extends Screen {
         IrisAddonConfig.save();
     }
 
-    /** 四个分段控件没有 onChanged 回调，每 tick 轮询选中项。 */
+    /** 分段控件没有 onChanged 回调，每 tick 轮询选中项。 */
     private void pollSegments() {
         if (this.beamOcclusionControl != null) {
             int selected = this.beamOcclusionControl.selected();
@@ -189,6 +191,13 @@ public final class IrisAddonPanelScreen extends Screen {
             if (selected != this.beamGridIndex) {
                 this.beamGridIndex = selected;
                 IrisAddonConfig.setBeamGridSize(IrisAddonConfig.GRID_OPTIONS[selected]);
+            }
+        }
+        if (this.beamOpticalRaysControl != null) {
+            int selected = this.beamOpticalRaysControl.selected();
+            if (selected != this.beamOpticalRaysIndex) {
+                this.beamOpticalRaysIndex = selected;
+                IrisAddonConfig.setBeamOpticalRays(IrisAddonConfig.OPTICAL_RAY_OPTIONS[selected]);
             }
         }
         if (this.bloomResolutionControl != null) {
@@ -330,6 +339,7 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::beamEnabled, IrisAddonConfig::setBeamEnabled));
         body.addChild(occlusionRow(context));
         body.addChild(gridRow(context));
+        body.addChild(opticalRaysRow(context));
         body.addChild(toggleRow(context, "实体遮挡射线",
                 IrisAddonConfig::beamEntityOcclusionEnabled,
                 IrisAddonConfig::setBeamEntityOcclusionEnabled));
@@ -386,6 +396,26 @@ public final class IrisAddonPanelScreen extends Screen {
         this.refreshers.add(() -> {
             this.beamGridIndex = gridIndex(IrisAddonConfig.beamGridSize());
             control.select(this.beamGridIndex);
+        });
+        row.addChild(control);
+        return row;
+    }
+
+    private OreBox opticalRaysRow(ComponentContext context) {
+        OreBox row = row(context, CONTENT_W, ROW_H);
+        row.addChild(label(context, "动态光学射线数", TypeRole.BODY, SEG_LABEL_W));
+        this.beamOpticalRaysIndex = opticalRaysIndex(IrisAddonConfig.beamOpticalRays());
+        List<IText> labels = new ArrayList<>();
+        for (int option : IrisAddonConfig.OPTICAL_RAY_OPTIONS) {
+            labels.add(new LiteralText(Integer.toString(option)));
+        }
+        OreSegmentedControl control = new OreSegmentedControl(context, Orientation.HORIZONTAL, labels);
+        control.style().width(SEG_CONTROL_W).height(ROW_H);
+        control.select(this.beamOpticalRaysIndex);
+        this.beamOpticalRaysControl = control;
+        this.refreshers.add(() -> {
+            this.beamOpticalRaysIndex = opticalRaysIndex(IrisAddonConfig.beamOpticalRays());
+            control.select(this.beamOpticalRaysIndex);
         });
         row.addChild(control);
         return row;
@@ -731,6 +761,15 @@ public final class IrisAddonPanelScreen extends Screen {
             }
         }
         return 2;
+    }
+
+    private static int opticalRaysIndex(int value) {
+        for (int i = 0; i < IrisAddonConfig.OPTICAL_RAY_OPTIONS.length; i++) {
+            if (IrisAddonConfig.OPTICAL_RAY_OPTIONS[i] == value) {
+                return i;
+            }
+        }
+        return 1;
     }
 
     private static int bladesIndex(int value) {

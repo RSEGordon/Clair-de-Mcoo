@@ -90,7 +90,7 @@ public final class BeamRefractionHelper {
     }
 
     /** v1.10.4: vanilla-only mirror material (metallic / quartz / smooth-polished blocks). */
-    private record SpecularProps(float reflectivity, float tintR, float tintG, float tintB) {
+    public record SpecularProps(float reflectivity, float tintR, float tintG, float tintB) {
     }
 
     /** Bounding rectangle of the connected exposed specular block face containing the hit cell. */
@@ -452,7 +452,8 @@ public final class BeamRefractionHelper {
         return specularProps(level.getBlockState(pos).getBlock());
     }
 
-    private static SpecularProps specularProps(Block block) {
+    /** v1.12.0: shared public specular material lookup for the dynamic per-ray optical tracer. */
+    public static SpecularProps specularProps(Block block) {
         if (block == null) {
             return SPECULAR_NONE;
         }
@@ -465,7 +466,8 @@ public final class BeamRefractionHelper {
         return props;
     }
 
-    private static SpecularProps classifySpecular(Block block) {
+    /** v1.12.0: shared public specular material classifier (vanilla metallic / quartz / smooth-polished). */
+    public static SpecularProps classifySpecular(Block block) {
         Identifier id = BuiltInRegistries.BLOCK.getKey(block);
         if (id == null || !Identifier.DEFAULT_NAMESPACE.equals(id.getNamespace())) {
             return SPECULAR_NONE;
@@ -1624,7 +1626,8 @@ public final class BeamRefractionHelper {
     }
 
     /** 与 {@link GpuVoxelGrid} 完全一致的玻璃分类：0 非玻璃、2 无色、3..18 染色。 */
-    private static byte glassCode(Block block) {
+    /** v1.12.0: shared glass classifier (0 = not glass, 2 clear, 3..18 stained). */
+    public static byte glassCode(Block block) {
         Byte cached = GLASS_CACHE.get(block);
         if (cached != null) {
             return cached;
@@ -1654,7 +1657,8 @@ public final class BeamRefractionHelper {
         return 0;
     }
 
-    private static float[] dyeRgb(int code) {
+    /** v1.12.0: shared stained-glass DyeColor lookup (code 3..18 -> id code-3). */
+    public static float[] dyeRgb(int code) {
         DyeColor dye = DyeColor.byId(code - 3);
         if (dye == null) {
             return new float[]{1.0f, 1.0f, 1.0f};

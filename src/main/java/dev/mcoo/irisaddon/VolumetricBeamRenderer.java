@@ -728,6 +728,8 @@ public final class VolumetricBeamRenderer {
     private final GpuBeamOcclusionPass gpuOcclusion = new GpuBeamOcclusionPass();
     /** v1.11.0: true 3D articulated entity model light-space shadow map. */
     private final EntityModelShadowPass entityShadowPass = new EntityModelShadowPass();
+    /** v1.12.0: true dynamic per-ray volumetric optical engine (refraction/reflection/dispersion). */
+    private final DynamicOpticalRayPass dynamicOptics = new DynamicOpticalRayPass();
 
     // Vertex shader uniforms
     private int uniformViewProj = -1;
@@ -1208,13 +1210,25 @@ public final class VolumetricBeamRenderer {
                     (float) (eye.y - Math.floor(eye.y / 4096.0) * 4096.0),
                     (float) (eye.z - Math.floor(eye.z / 4096.0) * 4096.0));
 
-            List<VolumetricBeam> drawBeams = BeamRefractionHelper.expandCandidates(candidates, minecraft.level);
             boolean gpuMode = IrisAddonConfig.beamOcclusionGpu() && voxelGrid.isReady();
-            if (gpuMode && IrisAddonConfig.beamEntityOcclusionEnabled()) {
+            if (IrisAddonConfig.beamEntityOcclusionEnabled()) {
                 entityShadowPass.beginFrame(minecraft, minecraft.level,
                         BeamEntityOccluder.currentPartialTick());
             }
-            for (VolumetricBeam beam : drawBeams) {
+            dynamicOptics.beginFrame();
+            boolean dynamicOpticsEnabled = IrisAddonConfig.beamRefractionEnabled();
+            int dynamicBeams = 0;
+            for (VolumetricBeam beam : candidates) {
+                if (beam == null) {
+                    continue;
+                }
+                if (dynamicOpticsEnabled
+                        && DynamicOpticalRayPass.needsDynamicOptics(beam, minecraft.level, voxelGrid)) {
+                    dynamicOptics.traceBeam(beam, minecraft.level, voxelGrid,
+                            entityShadowPass, eye);
+                    dynamicBeams++;
+                    continue;
+                }
                 boolean gpuBaked = false;
                 if (gpuMode && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
                     int entityShadowStatus = EntityModelShadowPass.SHADOW_NONE;
@@ -1249,6 +1263,17 @@ public final class VolumetricBeamRenderer {
                 if (drawBeam(beam, eye, farPlane, gpuBaked)) {
                     drawnBeams++;
                 }
+            }
+            if (dynamicOptics.hasGeometry()) {
+                // Render all dynamic optical capsules + surface splats smoothly onto
+                // mainRenderTarget in one unified composite pass per frame.
+                dynamicOptics.renderAndComposite(width, height, depthId, fullDepthId,
+                        sceneCopied ? renderTargets.sceneColorCopyTexture() : 0,
+                        viewProjection, inverseProjection, invView, reverseZ,
+                        voxelGrid, eye, fogColor, screenTarget, sceneCopied);
+            }
+            if (dynamicBeams > 0) {
+                drawnBeams += dynamicBeams;
             }
 
             if (!loggedFirstDraw && drawnBeams > 0) {
@@ -1553,6 +1578,7 @@ public final class VolumetricBeamRenderer {
         // Round 2A: release the 3D voxel texture and the GPU DDA MRT pass completely.
         gpuOcclusion.destroy();
         entityShadowPass.destroy();
+        dynamicOptics.destroy();
         voxelGrid.destroy();
         if (vbo != -1) {
             try {

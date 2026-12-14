@@ -203,6 +203,20 @@ public final class GpuVoxelGrid {
         }
     }
 
+    /**
+     * v1.12.0: CPU-side block code lookup using the exact same 1-byte encoding that was
+     * uploaded to the GPU 3D texture (air 0, opaque 1, clear glass 2, stained glass 3..18,
+     * water 19, baked 16³ model micro-voxels 20..255). Used by the per-ray dynamic tracer.
+     */
+    public int blockCodeAt(ClientLevel level, int x, int y, int z) {
+        if (level == null) {
+            return 0;
+        }
+        mutablePos.set(x, y, z);
+        BlockState state = level.getBlockState(mutablePos);
+        return encode(level, state, x, y, z) & 0xFF;
+    }
+
     /** v1.11.0 CPU 侧 16×16×16 微体素查询（供 Milestone 2 动态光学射线复用）。 */
     public boolean isMicroVoxelSolid(int code, int mx, int my, int mz) {
         if (mx < 0 || mx >= MICRO_RES || my < 0 || my >= MICRO_RES

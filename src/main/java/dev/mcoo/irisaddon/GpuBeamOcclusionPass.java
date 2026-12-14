@@ -7,6 +7,7 @@ import com.mojang.blaze3d.opengl.GlStateManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.phys.AABB;
 import org.joml.Vector3f;
+import org.joml.Vector4f;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
@@ -92,6 +93,8 @@ public final class GpuBeamOcclusionPass {
             uniform float uAxialOrigin;
             uniform int uRefractionEnabled;
             uniform int uBeamUnderwater;
+            uniform int uHasClipPlane;
+            uniform vec4 uClipPlaneWorld;
             uniform int uEntityCount;
             uniform vec4 uEntityMin[32];
             uniform vec4 uEntityMax[32];
@@ -225,6 +228,14 @@ public final class GpuBeamOcclusionPass {
                 float tExit = min(min(tFar.x, tFar.y), tFar.z);
                 tEnter = max(tEnter, 0.0);
                 tExit = min(tExit, maxRayDist);
+                if (uHasClipPlane != 0) {
+                    float f0 = dot(rayOriginWorld, uClipPlaneWorld.xyz) + uClipPlaneWorld.w;
+                    float fd = dot(dir, uClipPlaneWorld.xyz);
+                    if (f0 < 0.0 && fd > 1.0e-5) {
+                        float tClip = -f0 / fd;
+                        tEnter = max(tEnter, tClip + 0.02);
+                    }
+                }
                 if (tExit <= tEnter + 1.0e-4) {
                     writeDefault();
                     return;
@@ -468,6 +479,8 @@ public final class GpuBeamOcclusionPass {
     private int uniformAxialOrigin = -1;
     private int uniformRefractionEnabled = -1;
     private int uniformBeamUnderwater = -1;
+    private int uniformHasClipPlane = -1;
+    private int uniformClipPlaneWorld = -1;
     private int uniformEntityCount = -1;
     private final int[] uniformEntityMin = new int[BeamEntityOccluder.MAX_ENTITIES];
     private final int[] uniformEntityMax = new int[BeamEntityOccluder.MAX_ENTITIES];
@@ -505,6 +518,8 @@ public final class GpuBeamOcclusionPass {
                 uniformAxialOrigin = GlStateManager._glGetUniformLocation(program, "uAxialOrigin");
                 uniformRefractionEnabled = GlStateManager._glGetUniformLocation(program, "uRefractionEnabled");
                 uniformBeamUnderwater = GlStateManager._glGetUniformLocation(program, "uBeamUnderwater");
+                uniformHasClipPlane = GlStateManager._glGetUniformLocation(program, "uHasClipPlane");
+                uniformClipPlaneWorld = GlStateManager._glGetUniformLocation(program, "uClipPlaneWorld");
                 uniformEntityCount = GlStateManager._glGetUniformLocation(program, "uEntityCount");
                 for (int i = 0; i < BeamEntityOccluder.MAX_ENTITIES; i++) {
                     uniformEntityMin[i] = GlStateManager._glGetUniformLocation(
@@ -516,7 +531,8 @@ public final class GpuBeamOcclusionPass {
                         || uniformBoxMax < 0 || uniformWorldOrigin < 0 || uniformAxis < 0
                         || uniformSide < 0 || uniformSide2 < 0 || uniformAspectY < 0 || uniformTanHalf < 0
                         || uniformConeLen < 0 || uniformAxialOrigin < 0 || uniformRefractionEnabled < 0
-                        || uniformBeamUnderwater < 0 || uniformEntityCount < 0
+                        || uniformBeamUnderwater < 0 || uniformHasClipPlane < 0
+                        || uniformClipPlaneWorld < 0 || uniformEntityCount < 0
                         || uniformEntityMin[0] < 0 || uniformEntityMax[0] < 0) {
                     throw new IllegalStateException("GPU DDA 程序 / uniform 缺失 program=" + program);
                 }
@@ -664,6 +680,20 @@ public final class GpuBeamOcclusionPass {
                 GL20.glUniform1i(uniformRefractionEnabled,
                         IrisAddonConfig.beamRefractionEnabled() ? 1 : 0);
                 GL20.glUniform1i(uniformBeamUnderwater, beam.underwater() ? 1 : 0);
+                Vector4f clipPlane = beam.clipPlane();
+                if (clipPlane != null) {
+                    // Shader ray coordinates are relative to the voxel window's min corner;
+                    // shift the world plane constant into that local frame.
+                    float clipW = (float) (clipPlane.x * grid.minBlockX()
+                            + clipPlane.y * grid.minBlockY()
+                            + clipPlane.z * grid.minBlockZ() + clipPlane.w);
+                    GL20.glUniform1i(uniformHasClipPlane, 1);
+                    GL20.glUniform4f(uniformClipPlaneWorld,
+                            clipPlane.x, clipPlane.y, clipPlane.z, clipW);
+                } else {
+                    GL20.glUniform1i(uniformHasClipPlane, 0);
+                    GL20.glUniform4f(uniformClipPlaneWorld, 0.0F, 0.0F, 0.0F, 0.0F);
+                }
                 GL20.glUniform1i(uniformEntityCount, entityBoxes.size());
                 for (int i = 0; i < entityBoxes.size(); i++) {
                     AABB box = entityBoxes.get(i);
@@ -797,6 +827,8 @@ public final class GpuBeamOcclusionPass {
         uniformAxialOrigin = -1;
         uniformRefractionEnabled = -1;
         uniformBeamUnderwater = -1;
+        uniformHasClipPlane = -1;
+        uniformClipPlaneWorld = -1;
         uniformEntityCount = -1;
         java.util.Arrays.fill(uniformEntityMin, -1);
         java.util.Arrays.fill(uniformEntityMax, -1);

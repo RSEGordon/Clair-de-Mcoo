@@ -35,9 +35,14 @@ import org.joml.Vector4f;
  * </ul>
  *
  * <p>主光锥与所有次级光锥都用世界空间裁剪平面（{@code dot(pWorld, n) + d >= 0}）在界面处
- * 精确拼接，并留 {@value #SURFACE_OVERLAP} 格重叠羽化避免缝隙；每个主光锥最多扩展为 4 束，
- * 总绘制数绝不超过 {@code candidates.size() * 4}。所有次级光锥携带原始灯程
+ * 精确拼接，并留 {@value #SURFACE_OVERLAP} 格重叠羽化避免缝隙；每个主光锥最多扩展为 6 束，
+ * 总绘制数绝不超过 {@code candidates.size() * 6}。所有次级光锥携带原始灯程
  * {@code axialPathOffset/totalRange/normOverride/aspectY/sideHint}，跨界面亮度零跳变。</p>
+ *
+ * <p>v1.10.2：水面交叉点对齐实际渲染液面高度 {@code cellY + fluidState.getOwnHeight()}；
+ * 玻璃内部折射光束（平行厚玻璃壁、棱镜初始段与每次 TIR 弹射段、玻璃→水）都会显式发射
+ * {@code glassInterior=true} 且带第二裁剪平面 {@code clipPlane2} 的内部光锥，使光在玻璃
+ * 内部 100% 连续可见。</p>
  */
 public final class BeamRefractionHelper {
     private static final int MAX_AXIS_STEPS = 128;
@@ -97,7 +102,7 @@ public final class BeamRefractionHelper {
                 || candidates == null || candidates.isEmpty()) {
             return candidates;
         }
-        int maxTotal = candidates.size() * 4;
+        int maxTotal = candidates.size() * 6;
         List<VolumetricBeam> expanded = new ArrayList<>(Math.min(maxTotal, candidates.size() + 8));
         for (VolumetricBeam beam : candidates) {
             if (beam == null) {
@@ -300,12 +305,24 @@ public final class BeamRefractionHelper {
         }
 
         int exitCode = trace.exitCode();
+        // v1.10.2: internal refracted beam parameters shared by all glass paths. The beam
+        // travels continuously inside the glass between its entry and exit faces.
+        float tanHalfIn = clamp(tanHalf / IOR_GLASS, 0.03f, 2.0f);
+        float aspectYIn = clamp((float) (cosT1 / Math.max(cosI1, 0.22)), 0.45f, 3.0f);
+        float internalBrightness = (float) Math.max(0.0, 1.0 - glassFresnel) * 0.88f;
+        float internalLength = (float) Math.max(0.0, exitDist - entryDist);
         if (exitCode == CODE_OPAQUE || exitCode >= 20) {
+            emitGlassInternal(beam, trace.point(), insideDir, normalIn, trace.exitPoint(), normalOut,
+                    tanHalfIn, aspectYIn, primaryNorm, baseR, baseG, baseB, internalBrightness,
+                    internalLength, entryDist, mouthRadiusEntry, sideHint, out, maxTotal);
             return;
         }
 
         // 3. Case C — glass directly into water (aquarium).
         if (exitCode == CODE_WATER) {
+            emitGlassInternal(beam, trace.point(), insideDir, normalIn, trace.exitPoint(), normalOut,
+                    tanHalfIn, aspectYIn, primaryNorm, baseR, baseG, baseB, internalBrightness,
+                    internalLength, entryDist, mouthRadiusEntry, sideHint, out, maxTotal);
             emitGlassToWater(beam, trace.exitPoint(), insideDir, normalOut, tanHalf, primaryNorm,
                     baseR, baseG, baseB, glassFresnel, exitDist, remainingFromExit,
                     mouthRadiusExit, sideHint, out, maxTotal);
@@ -314,6 +331,9 @@ public final class BeamRefractionHelper {
 
         // 4. Case A — parallel exit face (flat / thick glass wall): real lateral Snell shift.
         if (parallel) {
+            emitGlassInternal(beam, trace.point(), insideDir, normalIn, trace.exitPoint(), normalOut,
+                    tanHalfIn, aspectYIn, primaryNorm, baseR, baseG, baseB, internalBrightness,
+                    internalLength, entryDist, mouthRadiusEntry, sideHint, out, maxTotal);
             float startOffsetExit = -mouthRadiusExit / tanHalf;
             Vector4f exitAirSide = clipPlane(trace.exitPoint(), normalOut, SURFACE_OVERLAP);
             VolumetricBeam exitBeam = new VolumetricBeam(
@@ -328,14 +348,22 @@ public final class BeamRefractionHelper {
         }
 
         // 5. Case B — non-parallel exit face (glass corner / prism): sharp bend, TIR & dispersion.
+        // The initial internal segment runs from the entry face to the first exit face; each
+        // internal TIR bounce emits another internal segment from the bounce point to the next face.
+        emitGlassInternal(beam, trace.point(), insideDir, normalIn, trace.exitPoint(), normalOut,
+                tanHalfIn, aspectYIn, primaryNorm, baseR, baseG, baseB, internalBrightness,
+                internalLength, entryDist, mouthRadiusEntry, sideHint, out, maxTotal);
         emitPrismExit(beam, trace, level, incident, insideDir, normalIn, normalOut, tanHalf,
+                tanHalfIn, aspectYIn, internalBrightness,
                 primaryNorm, baseR, baseG, baseB, glassFresnel, exitDist, remainingFromExit,
                 mouthRadiusExit, sideHint, out, maxTotal);
     }
 
     private static void emitPrismExit(VolumetricBeam beam, AxisTrace trace, ClientLevel level,
                                       Vector3f incident, Vector3f insideDir, Vector3f normalIn,
-                                      Vector3f normalOut, float tanHalf, float primaryNorm,
+                                      Vector3f normalOut, float tanHalf,
+                                      float tanHalfIn, float aspectYIn, float internalBrightness,
+                                      float primaryNorm,
                                       float baseR, float baseG, float baseB, double glassFresnel,
                                       double exitDist, float remaining, float mouthRadius,
                                       Vector3f sideHint, List<VolumetricBeam> out, int maxTotal) {
@@ -358,6 +386,10 @@ public final class BeamRefractionHelper {
                 // Glass TIR: bounce off the exit face and step to the next face inside glass.
                 hadTir = true;
                 Vector3f tirDir = reflect(curInside, curNormalOut);
+                Vector3f prevPoint = new Vector3f(curPoint);
+                Vector3f prevNormalOut = new Vector3f(curNormalOut);
+                float prevMouthRadius = curMouthRadius;
+                double prevDist = curDist;
                 GlassPath next = traceInsideGlass(level, curPoint, tirDir,
                         Math.max(0.1, beam.range() - curDist));
                 if (next == null) {
@@ -366,6 +398,15 @@ public final class BeamRefractionHelper {
                             sideHint, out, maxTotal);
                     return;
                 }
+                // v1.10.2: emit the visible internal beam segment for this TIR leg,
+                // clipped between the bounce face and the next exit face (both glass sides).
+                emitGlassInternal(beam, prevPoint, tirDir, prevNormalOut,
+                        next.exitPoint(), next.exitNormal(),
+                        tanHalfIn, aspectYIn, primaryNorm,
+                        clamp01(baseR * next.tintR()), clamp01(baseG * next.tintG()),
+                        clamp01(baseB * next.tintB()), internalBrightness,
+                        next.distFromStart(), prevDist, prevMouthRadius,
+                        safeCrossDir(tirDir, prevNormalOut, sideHint), out, maxTotal);
                 curInside = tirDir;
                 curPoint = next.exitPoint();
                 curNormalOut = next.exitNormal();
@@ -453,6 +494,43 @@ public final class BeamRefractionHelper {
                 (float) exitDist, beam.range(), primaryNorm, aspectY,
                 safeCrossDir(insideDir, normalOut, sideHint));
         addCapped(out, underwater, maxTotal);
+    }
+
+    /**
+     * v1.10.2: Emit one visible refracted beam segment travelling INSIDE glass, clipped
+     * between its start face (glass side of {@code startNormalOut}) and end face (glass
+     * side of {@code endNormalOut}). Both planes keep the glass side of the interface.
+     */
+    private static void emitGlassInternal(VolumetricBeam beam,
+                                          Vector3f startPoint, Vector3f direction,
+                                          Vector3f startNormalOut, Vector3f endPoint,
+                                          Vector3f endNormalOut,
+                                          float tanHalfIn, float aspectYIn, float primaryNorm,
+                                          float baseR, float baseG, float baseB,
+                                          float brightnessScale, float pathLength,
+                                          double pathOffset, float mouthRadius,
+                                          Vector3f sideHint,
+                                          List<VolumetricBeam> out, int maxTotal) {
+        if (!(pathLength > 0.0f) || !(mouthRadius > 0.0f)) {
+            return;
+        }
+        float tanIn = clamp(tanHalfIn, 0.03f, 2.0f);
+        float aspectIn = clamp(aspectYIn, 0.45f, 3.0f);
+        float startOffsetIn = -mouthRadius / tanIn;
+        float range = Math.max(0.5f, pathLength + mouthRadius * aspectIn * 2.5f + 1.0f);
+        Vector4f clipStart = clipPlane(startPoint,
+                new Vector3f(startNormalOut).negate(), SURFACE_OVERLAP);
+        Vector4f clipEnd = clipPlane(endPoint,
+                new Vector3f(endNormalOut).negate(), SURFACE_OVERLAP);
+        VolumetricBeam internal = new VolumetricBeam(
+                startPoint.x, startPoint.y, startPoint.z,
+                direction, range, angleDegFromTanHalf(tanIn), startOffsetIn,
+                clamp01(baseR), clamp01(baseG), clamp01(baseB),
+                beam.brightness() * Math.max(0.0f, brightnessScale),
+                null, beam.ignoreRootEntityId(), false, clipStart,
+                (float) Math.max(0.0, pathOffset), beam.range(), primaryNorm,
+                aspectIn, sideHint, clipEnd, true);
+        addCapped(out, internal, maxTotal);
     }
 
     private static void emitSpectralCone(VolumetricBeam beam, Vector3f point, Vector3f normalOut,
@@ -598,6 +676,9 @@ public final class BeamRefractionHelper {
                 tNext = 0.0;
             }
 
+            int prevCellX = cellX;
+            int prevCellY = cellY;
+            int prevCellZ = cellZ;
             int axisIndex;
             double stepSign;
             if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
@@ -633,7 +714,22 @@ public final class BeamRefractionHelper {
 
             if (currentCode == CODE_AIR) {
                 if (nextCode == CODE_WATER) {
-                    return new AxisTrace(TraceType.AIR_TO_WATER, tNext, 0.0,
+                    double hitT = tNext;
+                    if (normalIncident.y > 0.5f) {
+                        // v1.10.2: a full water source block renders its top surface at
+                        // cellY + fluidState.getOwnHeight() (~cellY + 8/9), not cellY + 1.
+                        // Snap the interface point to that visible surface.
+                        double surfaceT = waterSurfaceT(level, pos, cellX, cellY, cellZ,
+                                oy, dy, Math.min(range, tNext));
+                        if (surfaceT > 0.0) {
+                            hitT = surfaceT;
+                            hitPoint = new Vector3f(
+                                    (float) (ox + dx * hitT),
+                                    (float) (oy + dy * hitT),
+                                    (float) (oz + dz * hitT));
+                        }
+                    }
+                    return new AxisTrace(TraceType.AIR_TO_WATER, hitT, 0.0,
                             hitPoint, null, normalIncident, null, tintR, tintG, tintB, CODE_WATER);
                 }
                 if (nextCode == CODE_AIR) {
@@ -667,7 +763,21 @@ public final class BeamRefractionHelper {
             }
             if (currentCode == CODE_WATER) {
                 if (nextCode == CODE_AIR) {
-                    return new AxisTrace(TraceType.WATER_TO_AIR, tNext, 0.0,
+                    double hitT = tNext;
+                    if (normalIncident.y < -0.5f) {
+                        // v1.10.2: upward crossing out of the water block's rendered top
+                        // surface (previous cell is the water block we just left).
+                        double surfaceT = waterSurfaceT(level, pos, prevCellX, prevCellY, prevCellZ,
+                                oy, dy, Math.min(range, tNext));
+                        if (surfaceT > 0.0) {
+                            hitT = surfaceT;
+                            hitPoint = new Vector3f(
+                                    (float) (ox + dx * hitT),
+                                    (float) (oy + dy * hitT),
+                                    (float) (oz + dz * hitT));
+                        }
+                    }
+                    return new AxisTrace(TraceType.WATER_TO_AIR, hitT, 0.0,
                             hitPoint, null, normalIncident, null, tintR, tintG, tintB, CODE_AIR);
                 }
                 if (nextCode == CODE_OPAQUE || nextCode >= 20) {
@@ -683,6 +793,34 @@ public final class BeamRefractionHelper {
             break;
         }
         return null;
+    }
+
+    /**
+     * v1.10.2: Exact ray distance to the rendered top surface of a water block at cell
+     * {@code (x, y, z)}, i.e. {@code y + fluidState.getOwnHeight()} clamped to 0.125..1.
+     * Returns {@code -1} when there is no usable horizontal intersection within {@code maxT}.
+     */
+    private static double waterSurfaceT(ClientLevel level, BlockPos.MutableBlockPos pos,
+                                        int x, int y, int z,
+                                        double oy, double dy, double maxT) {
+        if (Math.abs(dy) < 1.0e-9) {
+            return -1.0;
+        }
+        BlockState state = level.getBlockState(pos.set(x, y, z));
+        if (state.isAir()) {
+            return -1.0;
+        }
+        float fluidHeight = state.getFluidState().getOwnHeight();
+        if (!(fluidHeight > 0.0f) || !Float.isFinite(fluidHeight)) {
+            return -1.0;
+        }
+        fluidHeight = clamp(fluidHeight, 0.125f, 1.0f);
+        double targetY = y + fluidHeight;
+        double t = (targetY - oy) / dy;
+        if (t > 0.0 && t <= maxT + 1.0e-6) {
+            return t;
+        }
+        return -1.0;
     }
 
     /**
@@ -937,7 +1075,7 @@ public final class BeamRefractionHelper {
                 beam.baseR(), beam.baseG(), beam.baseB(), beam.brightness(),
                 beam.occlusion(), beam.ignoreRootEntityId(), beam.underwater(), clip,
                 beam.axialPathOffset(), beam.totalRange(), beam.normOverride(),
-                beam.aspectY(), beam.sideHint());
+                beam.aspectY(), beam.sideHint(), beam.clipPlane2(), beam.glassInterior());
     }
 
     private static boolean addCapped(List<VolumetricBeam> out, VolumetricBeam beam, int maxTotal) {

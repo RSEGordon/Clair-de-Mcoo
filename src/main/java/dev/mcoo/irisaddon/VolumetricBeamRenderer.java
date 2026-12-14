@@ -135,6 +135,9 @@ public final class VolumetricBeamRenderer {
             uniform int uBeamUnderwater;
             uniform int uHasClipPlane;
             uniform vec4 uClipPlane;
+            uniform int uHasClipPlane2;
+            uniform vec4 uClipPlane2;
+            uniform int uGlassInterior;
             uniform vec3 uCamWorld;
 
             uniform vec3 uApex;
@@ -145,6 +148,7 @@ public final class VolumetricBeamRenderer {
             uniform float uTanHalf;
             uniform float uConeLen;
             uniform float uAxialStart;
+            uniform float uAxialOrigin;
             uniform float uBrightness;
             uniform vec3 uBaseColor;
             uniform vec3 uWorldOriginCamRel;
@@ -439,6 +443,7 @@ public final class VolumetricBeamRenderer {
                         && !any(isnan(nSurf));
 
                 float axialMin = max(0.0, uAxialStart);
+                float axialOrigin = max(0.0, uAxialOrigin);
                 vec3 rayDir = normalize(vCamRelPos - camOrigin);
                 float tEnter;
                 float tExit;
@@ -451,9 +456,10 @@ public final class VolumetricBeamRenderer {
                     discard;
                 }
 
-                // ---- analytic clip plane: dot(p, n) + w >= 0 (camera-relative) ----
+                // ---- analytic clip planes: dot(p, n) + w >= 0 (camera-relative) ----
                 // Primary and refracted/reflected cones join exactly at the water or glass
-                // interface with zero double-bright seam.
+                // interface with zero double-bright seam. The optional second plane bounds
+                // a glass-interior segment between its entry and exit faces.
                 if (uHasClipPlane != 0) {
                     float clipF0 = dot(camOrigin, uClipPlane.xyz) + uClipPlane.w;
                     float clipFd = dot(rayDir, uClipPlane.xyz);
@@ -467,6 +473,25 @@ public final class VolumetricBeamRenderer {
                             tEnter = max(tEnter, clipT);
                         } else {
                             tExit = min(tExit, clipT);
+                        }
+                        if (tExit <= tEnter) {
+                            discard;
+                        }
+                    }
+                }
+                if (uHasClipPlane2 != 0) {
+                    float clipF0b = dot(camOrigin, uClipPlane2.xyz) + uClipPlane2.w;
+                    float clipFdb = dot(rayDir, uClipPlane2.xyz);
+                    if (abs(clipFdb) < 1.0e-6) {
+                        if (clipF0b < 0.0) {
+                            discard;
+                        }
+                    } else {
+                        float clipTb = -clipF0b / clipFdb;
+                        if (clipFdb > 0.0) {
+                            tEnter = max(tEnter, clipTb);
+                        } else {
+                            tExit = min(tExit, clipTb);
                         }
                         if (tExit <= tEnter) {
                             discard;
@@ -526,7 +551,10 @@ public final class VolumetricBeamRenderer {
                             ? (sampleWorldVoxel(p) == 19)
                             : (uBeamUnderwater != 0);
                     float waterBoost = 1.0;
-                    float distFromStart = max(axial - axialMin, 0.0);
+                    // Distance budget is anchored at the lamp mouth plane (uAxialOrigin), NOT
+                    // at the extended cone-tail bound uAxialStart: otherwise the virtual tail
+                    // behind a tilted water/glass mouth would restart the axial falloff.
+                    float distFromStart = max(axial - axialOrigin, 0.0);
                     if (inWater) {
                         float waterDepth = distFromStart;
                         float waterExtinction = exp(-0.032 * waterDepth);
@@ -537,6 +565,11 @@ public final class VolumetricBeamRenderer {
 
                     // ---- crisp spotlight rim: full core, clean feathered edge ----
                     float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
+                    if (uGlassInterior != 0) {
+                        // Optical glass interior: slightly tighter, cool-crystal clarity.
+                        tint = mix(tint, tint * vec3(0.88, 0.97, 1.05), 0.35);
+                        edgeStart = clamp(edgeStart + 0.08, 0.30, 0.94);
+                    }
                     float rim = 1.0 - smoothstep(edgeStart, 1.0, rNorm);
                     float core = 0.76 + 0.24 * (1.0 - rNorm * rNorm);
                     float radial = rim * core;
@@ -573,15 +606,25 @@ public final class VolumetricBeamRenderer {
                 float beamOpacity = (uBeamUnderwater != 0)
                         ? min(uMaxOpacity * 0.68, 0.42)
                         : uMaxOpacity;
+                if (uGlassInterior != 0) {
+                    // Soft cap so the internal refracted beam stays clearly visible while
+                    // glass block edges and the scene behind the glass remain readable.
+                    beamOpacity = min(beamOpacity, 0.38);
+                }
                 vec3 beamOut = (1.0 - exp(-radiance)) * beamOpacity;
+                if (uGlassInterior != 0) {
+                    beamOut = min(beamOut, vec3(0.55));
+                }
 
                 // ---- deferred spotlight surface illumination ----
                 // Reuses the exact same G x G occlusion / stained-glass map that was
                 // just baked for this beam (GPU 3D voxel DDA by default).
                 vec3 litDelta = vec3(0.0);
-                if (uSurfaceLightEnabled != 0 && !isSky
+                if (uGlassInterior == 0 && uSurfaceLightEnabled != 0 && !isSky
                         && (uHasClipPlane == 0
-                            || dot(pSurf, uClipPlane.xyz) + uClipPlane.w >= 0.0)) {
+                            || dot(pSurf, uClipPlane.xyz) + uClipPlane.w >= 0.0)
+                        && (uHasClipPlane2 == 0
+                            || dot(pSurf, uClipPlane2.xyz) + uClipPlane2.w >= 0.0)) {
                     vec3 relSurf = pSurf - uApex;
                     float axialSurf = dot(relSurf, uAxis);
                     if (axialSurf > axialMin + 0.08 && axialSurf < uConeLen) {
@@ -619,7 +662,7 @@ public final class VolumetricBeamRenderer {
                                     : (0.45 * shadowVis);
                             float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
                             float rimSpot = 1.0 - smoothstep(edgeStart, 1.0, rNormSurf);
-                            float trueSurfDist = uAxialPathOffset + max(axialSurf - axialMin, 0.0);
+                            float trueSurfDist = uAxialPathOffset + max(axialSurf - axialOrigin, 0.0);
                             float uSurf = clamp(trueSurfDist / max(uTotalRange, 1.0), 0.0, 1.0);
                             float distAtten = (1.0 - uSurf)
                                     / (1.0 + 0.0016 * trueSurfDist * trueSurfDist);
@@ -709,6 +752,7 @@ public final class VolumetricBeamRenderer {
     private int uniformTanHalf = -1;
     private int uniformConeLen = -1;
     private int uniformAxialStart = -1;
+    private int uniformAxialOrigin = -1;
     private int uniformBrightness = -1;
     private int uniformBaseColor = -1;
     private int uniformTime = -1;
@@ -716,6 +760,9 @@ public final class VolumetricBeamRenderer {
     private int uniformBeamUnderwater = -1;
     private int uniformHasClipPlane = -1;
     private int uniformClipPlane = -1;
+    private int uniformHasClipPlane2 = -1;
+    private int uniformClipPlane2 = -1;
+    private int uniformGlassInterior = -1;
     private int uniformCamWorld = -1;
     private int uniformAxialPathOffset = -1;
     private int uniformTotalRange = -1;
@@ -780,6 +827,7 @@ public final class VolumetricBeamRenderer {
             uniformTanHalf = GlStateManager._glGetUniformLocation(program, "uTanHalf");
             uniformConeLen = GlStateManager._glGetUniformLocation(program, "uConeLen");
             uniformAxialStart = GlStateManager._glGetUniformLocation(program, "uAxialStart");
+            uniformAxialOrigin = GlStateManager._glGetUniformLocation(program, "uAxialOrigin");
             uniformBrightness = GlStateManager._glGetUniformLocation(program, "uBrightness");
             uniformBaseColor = GlStateManager._glGetUniformLocation(program, "uBaseColor");
             uniformTime = GlStateManager._glGetUniformLocation(program, "uTime");
@@ -787,6 +835,9 @@ public final class VolumetricBeamRenderer {
             uniformBeamUnderwater = GlStateManager._glGetUniformLocation(program, "uBeamUnderwater");
             uniformHasClipPlane = GlStateManager._glGetUniformLocation(program, "uHasClipPlane");
             uniformClipPlane = GlStateManager._glGetUniformLocation(program, "uClipPlane");
+            uniformHasClipPlane2 = GlStateManager._glGetUniformLocation(program, "uHasClipPlane2");
+            uniformClipPlane2 = GlStateManager._glGetUniformLocation(program, "uClipPlane2");
+            uniformGlassInterior = GlStateManager._glGetUniformLocation(program, "uGlassInterior");
             uniformCamWorld = GlStateManager._glGetUniformLocation(program, "uCamWorld");
             uniformAxialPathOffset = GlStateManager._glGetUniformLocation(program, "uAxialPathOffset");
             uniformTotalRange = GlStateManager._glGetUniformLocation(program, "uTotalRange");
@@ -807,9 +858,12 @@ public final class VolumetricBeamRenderer {
                     || uniformIntensity < 0 || uniformMaxOpacity < 0 || uniformEdgeSharpness < 0
                     || uniformHasOcclusion < 0 || uniformAxis < 0 || uniformSide < 0
                     || uniformSide2 < 0 || uniformCosHalf < 0 || uniformTanHalf < 0
-                    || uniformConeLen < 0 || uniformAxialStart < 0 || uniformBrightness < 0 || uniformBaseColor < 0
+                    || uniformConeLen < 0 || uniformAxialStart < 0 || uniformAxialOrigin < 0
+                    || uniformBrightness < 0 || uniformBaseColor < 0
                     || uniformTime < 0 || uniformWaterScatterBoost < 0 || uniformBeamUnderwater < 0
-                    || uniformHasClipPlane < 0 || uniformClipPlane < 0 || uniformCamWorld < 0
+                    || uniformHasClipPlane < 0 || uniformClipPlane < 0
+                    || uniformHasClipPlane2 < 0 || uniformClipPlane2 < 0
+                    || uniformGlassInterior < 0 || uniformCamWorld < 0
                     || uniformAxialPathOffset < 0 || uniformTotalRange < 0
                     || uniformNormOverride < 0 || uniformAspectY < 0
                     || uniformSceneColor < 0 || uniformInvView < 0
@@ -1251,7 +1305,18 @@ public final class VolumetricBeamRenderer {
         GL20.glUniform1f(uniformCosHalf, cosHalf);
         GL20.glUniform1f(uniformTanHalf, tanHalf);
         GL20.glUniform1f(uniformConeLen, coneLen);
-        GL20.glUniform1f(uniformAxialStart, Math.max(0.0F, -beam.startOffset()));
+        float axialOrigin = Math.max(0.0F, -beam.startOffset());
+        float axialStart = axialOrigin;
+        if (beam.clipPlane() != null) {
+            // A tilted water/glass interface plane cuts the cone mouth obliquely: the
+            // upstream half of the elliptical mouth lies behind the perpendicular mouth
+            // plane (axial < -startOffset). Extend the geometry bound back toward the
+            // apex so the analytic clip plane - not the axial slab - shapes the mouth.
+            float mouthR = axialOrigin * tanHalf * Math.max(aspectY, 1.0F);
+            axialStart = Math.max(0.0F, axialOrigin - mouthR * 3.5F - 0.5F);
+        }
+        GL20.glUniform1f(uniformAxialStart, axialStart);
+        GL20.glUniform1f(uniformAxialOrigin, axialOrigin);
         GL20.glUniform1f(uniformBrightness, brightness);
         GL20.glUniform3f(uniformBaseColor, beam.baseR(), beam.baseG(), beam.baseB());
         GL20.glUniform3f(uniformWorldOriginCamRel,
@@ -1270,6 +1335,16 @@ public final class VolumetricBeamRenderer {
             GL20.glUniform1i(uniformHasClipPlane, 0);
             GL20.glUniform4f(uniformClipPlane, 0.0f, 0.0f, 0.0f, 0.0f);
         }
+        Vector4f clip2 = beam.clipPlane2();
+        if (clip2 != null) {
+            float clipW2 = (float) (clip2.x * eye.x + clip2.y * eye.y + clip2.z * eye.z + clip2.w);
+            GL20.glUniform1i(uniformHasClipPlane2, 1);
+            GL20.glUniform4f(uniformClipPlane2, clip2.x, clip2.y, clip2.z, clipW2);
+        } else {
+            GL20.glUniform1i(uniformHasClipPlane2, 0);
+            GL20.glUniform4f(uniformClipPlane2, 0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        GL20.glUniform1i(uniformGlassInterior, beam.glassInterior() ? 1 : 0);
 
         if (gpuOcclusionBound) {
             // The caller baked + bound this beam's GPU DDA occlusion map already.
@@ -1502,6 +1577,7 @@ public final class VolumetricBeamRenderer {
         uniformTanHalf = -1;
         uniformConeLen = -1;
         uniformAxialStart = -1;
+        uniformAxialOrigin = -1;
         uniformBrightness = -1;
         uniformBaseColor = -1;
         uniformTime = -1;
@@ -1509,7 +1585,14 @@ public final class VolumetricBeamRenderer {
         uniformBeamUnderwater = -1;
         uniformHasClipPlane = -1;
         uniformClipPlane = -1;
+        uniformHasClipPlane2 = -1;
+        uniformClipPlane2 = -1;
+        uniformGlassInterior = -1;
         uniformCamWorld = -1;
+        uniformAxialPathOffset = -1;
+        uniformTotalRange = -1;
+        uniformNormOverride = -1;
+        uniformAspectY = -1;
         loggedFirstDraw = false;
         loggedDepthUnavailable = false;
         loggedFallbackProjection = false;

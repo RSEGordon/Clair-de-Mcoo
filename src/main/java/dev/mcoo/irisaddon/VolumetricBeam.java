@@ -32,6 +32,10 @@ import org.joml.Vector4f;
  *       水面/玻璃表面的椭圆足迹严格吻合；</li>
  *   <li>{@code sideHint}：可选的首选单位 {@code side} 轴（垂直于入射面），{@link #basis()}
  *       会以 Gram-Schmidt 正交化后使用，确保 CPU 遮挡与 GPU 体积渲染坐标系完全一致。</li>
+ *   <li>{@code clipPlane2}：可选第二世界空间裁剪平面（{@code dot(pWorld, n2) + d2 >= 0}），
+ *       v1.10.2 让玻璃内部光束同时被入射面与出射面两个平面干净裁剪；默认 {@code null}；</li>
+ *   <li>{@code glassInterior}：玻璃内部折射光束标记（默认 {@code false}），用于跳过表面光斑
+ *       并启用克制的光学玻璃内部辉光。</li>
  * </ul>
  *
  * <p>{@code ux/uy} 归一化坐标基（{@code side, side2}）由 {@link #basis()} 统一提供，
@@ -43,9 +47,26 @@ public record VolumetricBeam(double originX, double originY, double originZ,
                              ConeOcclusion2D.Grid occlusion, int ignoreRootEntityId,
                              boolean underwater, Vector4f clipPlane,
                              float axialPathOffset, float totalRange, float normOverride,
-                             float aspectY, Vector3f sideHint) {
+                             float aspectY, Vector3f sideHint,
+                             Vector4f clipPlane2, boolean glassInterior) {
     /** 官方探照灯的锥顶后缩量（{@code SearchlightCone.BEAM_START}，原版为 private）。 */
     public static final float SEARCHLIGHT_START_OFFSET = -0.5f;
+
+    public VolumetricBeam {
+        axis = new Vector3f(axis).normalize();
+        clipPlane = clipPlane == null ? null : new Vector4f(clipPlane);
+        clipPlane2 = clipPlane2 == null ? null : new Vector4f(clipPlane2);
+        axialPathOffset = Float.isFinite(axialPathOffset) ? Math.max(0.0f, axialPathOffset) : 0.0f;
+        totalRange = (Float.isFinite(totalRange) && totalRange > 0.0f)
+                ? totalRange : Math.max(range, 1.0f);
+        normOverride = (Float.isFinite(normOverride) && normOverride > 0.0f) ? normOverride : 0.0f;
+        aspectY = (Float.isFinite(aspectY) && aspectY > 0.0f) ? aspectY : 1.0f;
+        if (sideHint != null && sideHint.lengthSquared() > 1.0e-10f && finite(sideHint)) {
+            sideHint = new Vector3f(sideHint).normalize();
+        } else {
+            sideHint = null;
+        }
+    }
 
     public VolumetricBeam(double originX, double originY, double originZ,
                           Vector3f axis, float range, float angleDeg, float startOffset,
@@ -53,7 +74,7 @@ public record VolumetricBeam(double originX, double originY, double originZ,
                           ConeOcclusion2D.Grid occlusion) {
         this(originX, originY, originZ, axis, range, angleDeg, startOffset,
                 baseR, baseG, baseB, brightness, occlusion, -1, false, null,
-                0.0f, range, 0.0f, 1.0f, null);
+                0.0f, range, 0.0f, 1.0f, null, null, false);
     }
 
     public VolumetricBeam(double originX, double originY, double originZ,
@@ -62,7 +83,7 @@ public record VolumetricBeam(double originX, double originY, double originZ,
                           ConeOcclusion2D.Grid occlusion, int ignoreRootEntityId) {
         this(originX, originY, originZ, axis, range, angleDeg, startOffset,
                 baseR, baseG, baseB, brightness, occlusion, ignoreRootEntityId, false, null,
-                0.0f, range, 0.0f, 1.0f, null);
+                0.0f, range, 0.0f, 1.0f, null, null, false);
     }
 
     /** 旧版 15 参数构造（v1.10.0 兼容）：光学连续性字段使用默认值。 */
@@ -73,7 +94,7 @@ public record VolumetricBeam(double originX, double originY, double originZ,
                           boolean underwater, Vector4f clipPlane) {
         this(originX, originY, originZ, axis, range, angleDeg, startOffset,
                 baseR, baseG, baseB, brightness, occlusion, ignoreRootEntityId, underwater, clipPlane,
-                0.0f, range, 0.0f, 1.0f, null);
+                0.0f, range, 0.0f, 1.0f, null, null, false);
     }
 
     /** 裸坐标 / 10 参数便利构造（视觉遮挡元数据全部默认）。 */
@@ -84,31 +105,9 @@ public record VolumetricBeam(double originX, double originY, double originZ,
                           boolean underwater, Vector4f clipPlane,
                           float axialPathOffset, float totalRange, float normOverride,
                           float aspectY, Vector3f sideHint) {
-        this.originX = originX;
-        this.originY = originY;
-        this.originZ = originZ;
-        this.axis = new Vector3f(axis).normalize();
-        this.range = range;
-        this.angleDeg = angleDeg;
-        this.startOffset = startOffset;
-        this.baseR = baseR;
-        this.baseG = baseG;
-        this.baseB = baseB;
-        this.brightness = brightness;
-        this.occlusion = occlusion;
-        this.ignoreRootEntityId = ignoreRootEntityId;
-        this.underwater = underwater;
-        this.clipPlane = clipPlane == null ? null : new Vector4f(clipPlane);
-        this.axialPathOffset = Float.isFinite(axialPathOffset) ? Math.max(0.0f, axialPathOffset) : 0.0f;
-        this.totalRange = (Float.isFinite(totalRange) && totalRange > 0.0f)
-                ? totalRange : Math.max(range, 1.0f);
-        this.normOverride = (Float.isFinite(normOverride) && normOverride > 0.0f) ? normOverride : 0.0f;
-        this.aspectY = (Float.isFinite(aspectY) && aspectY > 0.0f) ? aspectY : 1.0f;
-        if (sideHint != null && sideHint.lengthSquared() > 1.0e-10f && finite(sideHint)) {
-            this.sideHint = new Vector3f(sideHint).normalize();
-        } else {
-            this.sideHint = null;
-        }
+        this(originX, originY, originZ, axis, range, angleDeg, startOffset,
+                baseR, baseG, baseB, brightness, occlusion, ignoreRootEntityId, underwater, clipPlane,
+                axialPathOffset, totalRange, normOverride, aspectY, sideHint, null, false);
     }
 
     /** 锥顶到远端的轴向长度。 */

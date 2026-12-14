@@ -1,7 +1,6 @@
 package dev.mcoo.irisaddon;
 
 import java.nio.ByteBuffer;
-import java.nio.FloatBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -12,18 +11,20 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.mojang.blaze3d.opengl.GlStateManager;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.block.BlockStateModelSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
@@ -106,13 +107,19 @@ public final class GpuVoxelGrid {
     private static final int TEXTURE_UNIT = 5;
     /** 水体体素编码（与玻璃 2..18、实心 1、空气 0、子方块 20..255 互不冲突）。 */
     public static final byte CODE_WATER = 19;
-    /** 子方块精确 VoxelShape 调色板：code 20..255（236 个独立非满格形状槽，每槽最多 4 个精确子 AABB）。 */
+    /**
+     * v1.11.0 烘焙视觉模型 16×16×16 微体素调色板：code 20..255（235 个独立模型槽 +
+     * 槽 255 作为溢出满格回退）。纹理 256×128 GL_RGBA8，每个纹素 4 字节 = 32 bit =
+     * 两个 mz 行的 16 bit X 轴占据位。
+     */
     public static final int FIRST_SHAPE_CODE = 20;
     public static final int MAX_SHAPE_CODE = 255;
-    public static final int MAX_BOXES_PER_SHAPE = 4;
-    public static final int SHAPE_PALETTE_WIDTH = 256;
-    public static final int SHAPE_PALETTE_HEIGHT = MAX_BOXES_PER_SHAPE * 2;
+    public static final int MICRO_TEX_W = 256;
+    public static final int MICRO_TEX_H = 128;
+    public static final int SHAPE_PALETTE_WIDTH = MICRO_TEX_W;
+    public static final int SHAPE_PALETTE_HEIGHT = MICRO_TEX_H;
     public static final int SHAPE_PALETTE_UNIT = 7;
+    private static final int MICRO_RES = 16;
 
     private int texture = -1;
     private int shapePaletteTexture = -1;
@@ -120,14 +127,18 @@ public final class GpuVoxelGrid {
 
     private final ByteBuffer uploadBuffer = BufferUtils.createByteBuffer(SECTION * SECTION * SECTION);
     private final byte[] staging = new byte[SECTION * SECTION * SECTION];
-    private final FloatBuffer shapePaletteUpload =
-            BufferUtils.createFloatBuffer(SHAPE_PALETTE_WIDTH * SHAPE_PALETTE_HEIGHT * 4);
-    private final float[] shapePaletteData =
-            new float[SHAPE_PALETTE_WIDTH * SHAPE_PALETTE_HEIGHT * 4];
-    private final Map<String, Integer> shapeKeyToCode = new HashMap<>();
+    private final ByteBuffer shapePaletteUpload =
+            BufferUtils.createByteBuffer(MICRO_TEX_W * MICRO_TEX_H * 4);
+    private final byte[] microPaletteData = new byte[MICRO_TEX_W * MICRO_TEX_H * 4];
+    /** CPU 镜像：code -> 16×16 个 short（每个 short 的 bit 0..15 对应 mx 0..15）。 */
+    private final short[] microVoxelRows = new short[256 * MICRO_RES * MICRO_RES];
+    private final Map<MicroShapeKey, Integer> microKeyToCode = new HashMap<>();
+    private final Map<BlockState, Integer> blockStateMicroCode = new HashMap<>();
     private int nextShapeCode = FIRST_SHAPE_CODE;
     private boolean shapePaletteDirty;
     private final Map<Block, Byte> glassCache = new HashMap<>();
+    private BlockStateModelSet blockStateModelSet;
+    private Object lastModelSet;
 
     private final Map<Long, Section> sections = new ConcurrentHashMap<>();
     private final ArrayDeque<Section> queue = new ArrayDeque<>();
@@ -160,6 +171,66 @@ public final class GpuVoxelGrid {
 
     private final BlockPos.MutableBlockPos mutablePos = new BlockPos.MutableBlockPos();
 
+    public GpuVoxelGrid() {
+        resetMicroPalette();
+    }
+
+    /** 清空并重置 16³ 微体素调色板；槽 255 预置为全满格安全回退。 */
+    private void resetMicroPalette() {
+        Arrays.fill(microPaletteData, (byte) 0);
+        Arrays.fill(microVoxelRows, (short) 0);
+        microKeyToCode.clear();
+        nextShapeCode = FIRST_SHAPE_CODE;
+        short[] full = new short[MICRO_RES * MICRO_RES];
+        Arrays.fill(full, (short) 0xFFFF);
+        writeMicroCode(MAX_SHAPE_CODE, full);
+        shapePaletteDirty = true;
+    }
+
+    private void writeMicroCode(int code, short[] rows) {
+        int base = code * MICRO_RES * MICRO_RES;
+        System.arraycopy(rows, 0, microVoxelRows, base, MICRO_RES * MICRO_RES);
+        for (int y = 0; y < MICRO_TEX_H; y++) {
+            int my = y >> 3;
+            int mzEven = (y & 7) << 1;
+            int even = rows[my * MICRO_RES + mzEven] & 0xFFFF;
+            int odd = rows[my * MICRO_RES + mzEven + 1] & 0xFFFF;
+            int o = (y * MICRO_TEX_W + code) * 4;
+            microPaletteData[o] = (byte) (even & 0xFF);
+            microPaletteData[o + 1] = (byte) ((even >>> 8) & 0xFF);
+            microPaletteData[o + 2] = (byte) (odd & 0xFF);
+            microPaletteData[o + 3] = (byte) ((odd >>> 8) & 0xFF);
+        }
+    }
+
+    /** v1.11.0 CPU 侧 16×16×16 微体素查询（供 Milestone 2 动态光学射线复用）。 */
+    public boolean isMicroVoxelSolid(int code, int mx, int my, int mz) {
+        if (mx < 0 || mx >= MICRO_RES || my < 0 || my >= MICRO_RES
+                || mz < 0 || mz >= MICRO_RES) {
+            return false;
+        }
+        if (code == 1) {
+            return true;
+        }
+        if (code < FIRST_SHAPE_CODE || code > MAX_SHAPE_CODE) {
+            return false;
+        }
+        int bits = microVoxelRows[(code << 8) | (my << 4) | mz] & 0xFFFF;
+        return ((bits >>> mx) & 1) != 0;
+    }
+
+    /** 资源重载 / 世界卸载时清空 BlockState→微体素 code 缓存（保留已上传调色板槽有效）。 */
+    public static void invalidateAll() {
+        GpuVoxelGrid grid = activeInstance;
+        if (grid != null) {
+            grid.invalidateModelCache();
+        }
+    }
+
+    private void invalidateModelCache() {
+        blockStateMicroCode.clear();
+    }
+
     /**
      * 建立 / 复用 3D 纹理。必须在渲染线程、GL 上下文可用时调用。
      *
@@ -188,6 +259,7 @@ public final class GpuVoxelGrid {
             GL11.glTexParameteri(GL12.GL_TEXTURE_3D, GL12.GL_TEXTURE_BASE_LEVEL, 0);
             GL11.glTexParameteri(GL12.GL_TEXTURE_3D, GL12.GL_TEXTURE_MAX_LEVEL, 0);
             IrisPipelineAccess.drainGlErrors();
+            resetUnpackState();
             // Start fully zeroed (air): an uninitialised 3D texture would read garbage
             // and fake early occlusion before the first sections are uploaded.
             // Allocate with a null pointer and zero it in 32 KB Z slices: some NVIDIA
@@ -221,21 +293,25 @@ public final class GpuVoxelGrid {
             GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
             GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
             GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
-            Arrays.fill(shapePaletteData, 0.0F);
             shapePaletteUpload.clear();
-            shapePaletteUpload.put(shapePaletteData);
+            shapePaletteUpload.put(microPaletteData);
             shapePaletteUpload.flip();
-            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RGBA32F,
-                    SHAPE_PALETTE_WIDTH, SHAPE_PALETTE_HEIGHT, 0,
-                    GL11.GL_RGBA, GL11.GL_FLOAT, shapePaletteUpload);
+            resetUnpackState();
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RGBA8,
+                    MICRO_TEX_W, MICRO_TEX_H, 0,
+                    GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, shapePaletteUpload);
+            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
             GlStateManager._bindTexture(0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             shapePaletteTexture = paletteTex;
-            LOGGER.info("GPU 3D 体素纹理已分配：{}×{}×{} GL_R8（{} MB，环形滑窗 {}×{}×{} 区块段）+ {}×{} VoxelShape 调色板",
+            shapePaletteDirty = false;
+            LOGGER.info("GPU 3D 体素纹理已分配：{}×{}×{} GL_R8（{} MB，环形滑窗 {}×{}×{} 区块段）+ "
+                            + "{}×{} GL_RGBA8 16³ 微体素模型调色板（{} KB）",
                     SIZE_X, SIZE_Y, SIZE_Z,
                     (SIZE_X * SIZE_Y * SIZE_Z) / (1024 * 1024),
                     SECTIONS_X, SECTIONS_Y, SECTIONS_Z,
-                    SHAPE_PALETTE_WIDTH, SHAPE_PALETTE_HEIGHT);
+                    MICRO_TEX_W, MICRO_TEX_H,
+                    (MICRO_TEX_W * MICRO_TEX_H * 4) / 1024);
             return true;
         } catch (Throwable throwable) {
             LOGGER.error("GPU 3D 体素纹理创建失败，遮挡退回 CPU 路径", throwable);
@@ -257,14 +333,20 @@ public final class GpuVoxelGrid {
         if (texture <= 0 || level == null) {
             return;
         }
+        BlockStateModelSet currentModelSet = resolveBlockStateModelSet();
+        if (currentModelSet != lastModelSet) {
+            if (!blockStateMicroCode.isEmpty()) {
+                invalidateModelCache();
+            }
+            lastModelSet = currentModelSet;
+            blockStateModelSet = currentModelSet;
+        }
         if (level != this.level) {
             resetWindow();
             this.level = level;
             glassCache.clear();
-            shapeKeyToCode.clear();
-            nextShapeCode = FIRST_SHAPE_CODE;
-            Arrays.fill(shapePaletteData, 0.0F);
-            shapePaletteDirty = true;
+            blockStateMicroCode.clear();
+            resetMicroPalette();
             sections.clear();
             queue.clear();
             windowValid = false;
@@ -452,12 +534,7 @@ public final class GpuVoxelGrid {
         uploadBuffer.flip();
         GlStateManager._activeTexture(GL13.GL_TEXTURE0 + TEXTURE_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, texture);
-        GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
-        GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
-        GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
-        GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
-        GL11.glPixelStorei(GL12.GL_UNPACK_IMAGE_HEIGHT, 0);
-        GL11.glPixelStorei(GL12.GL_UNPACK_SKIP_IMAGES, 0);
+        resetUnpackState();
         IrisPipelineAccess.drainGlErrors();
         GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D, 0,
                 section.texelX(this), section.texelY(this), section.texelZ(this),
@@ -476,6 +553,18 @@ public final class GpuVoxelGrid {
         uploadedSections++;
         uploadedBytes += SECTION * SECTION * SECTION;
         return true;
+    }
+
+    private static BlockStateModelSet resolveBlockStateModelSet() {
+        try {
+            Minecraft minecraft = Minecraft.getInstance();
+            if (minecraft != null && minecraft.getModelManager() != null) {
+                return minecraft.getModelManager().getBlockStateModelSet();
+            }
+        } catch (Throwable ignored) {
+            // Model manager not ready yet (resource reload): fall back to VoxelShape.
+        }
+        return null;
     }
 
     private LevelChunkSection sectionOf(ClientLevel level, Section section) {
@@ -506,86 +595,164 @@ public final class GpuVoxelGrid {
         if (!state.getFluidState().isEmpty() && state.getCollisionShape(level, mutablePos).isEmpty()) {
             return state.getFluidState().is(FluidTags.WATER) ? CODE_WATER : 2;
         }
-        VoxelShape shape = state.getCollisionShape(level, mutablePos);
-        if (shape.isEmpty()) {
-            return 0;
-        }
-        if (Block.isShapeFullBlock(shape)) {
+        int code = microCodeFor(level, state);
+        if (code == 1) {
             return 1;
         }
-        return (byte) internSubShape(shape);
+        if (code >= FIRST_SHAPE_CODE && code <= MAX_SHAPE_CODE) {
+            return (byte) code;
+        }
+        return 0;
     }
 
-    /** 把非满格 VoxelShape（半砖、楼梯、铁栏杆、栅栏、石墙、活板门等）去重编进 20..255 调色板槽。 */
-    private int internSubShape(VoxelShape shape) {
-        List<AABB> boxes = shape.toAabbs();
-        if (boxes.isEmpty()) {
+    private int microCodeFor(ClientLevel level, BlockState state) {
+        Integer cached = blockStateMicroCode.get(state);
+        if (cached != null) {
+            return cached;
+        }
+        int computed = computeMicroCode(level, state);
+        blockStateMicroCode.put(state, computed);
+        return computed;
+    }
+
+    private int computeMicroCode(ClientLevel level, BlockState state) {
+        Identifier id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
+        String path = id != null && Identifier.DEFAULT_NAMESPACE.equals(id.getNamespace())
+                ? id.getPath() : "";
+        // Invisible / purely decorative utility blocks never cast a chunky shadow.
+        if (path.equals("light") || path.equals("barrier") || path.equals("structure_void")
+                || path.equals("tripwire")) {
             return 0;
         }
-        // 超过 4 个子盒（极少数 5 向连结块）时保留体积最大的 4 个子盒（或退回总包围盒）。
-        List<AABB> selected = boxes;
-        if (boxes.size() > MAX_BOXES_PER_SHAPE) {
-            selected = new ArrayList<>(boxes);
-            selected.sort((a, b) -> Double.compare(boxVolume(b), boxVolume(a)));
-            selected = selected.subList(0, MAX_BOXES_PER_SHAPE);
+        if (state.getRenderShape() == RenderShape.INVISIBLE) {
+            return 0;
         }
-        StringBuilder key = new StringBuilder(selected.size() * 24);
-        for (AABB box : selected) {
-            key.append(Math.round(box.minX * 64.0)).append(',')
-                    .append(Math.round(box.minY * 64.0)).append(',')
-                    .append(Math.round(box.minZ * 64.0)).append(',')
-                    .append(Math.round(box.maxX * 64.0)).append(',')
-                    .append(Math.round(box.maxY * 64.0)).append(',')
-                    .append(Math.round(box.maxZ * 64.0)).append(';');
+        boolean fullShape = false;
+        try {
+            if (Block.isShapeFullBlock(state.getCollisionShape(level, mutablePos))) {
+                fullShape = true;
+            }
+            if (!fullShape && state.isSolidRender()) {
+                fullShape = true;
+            }
+        } catch (Throwable ignored) {
+            // Fall through to model voxelization.
         }
-        String keyStr = key.toString();
-        Integer existing = shapeKeyToCode.get(keyStr);
+        if (fullShape && !isCutoutFullCube(path)) {
+            return 1;
+        }
+        try {
+            boolean[] grid = BlockModelVoxelizer.voxelize(state, level, mutablePos, blockStateModelSet);
+            return internMicroVoxel(grid);
+        } catch (Throwable throwable) {
+            // Fallback to collision/outline shape voxelization if anything unexpected happens.
+            try {
+                boolean[] fallback = new boolean[BlockModelVoxelizer.CELLS];
+                VoxelShape shape = state.getShape(level, mutablePos);
+                if (shape == null || shape.isEmpty()) {
+                    shape = state.getCollisionShape(level, mutablePos);
+                }
+                BlockModelVoxelizer.rasterizeShape(fallback, shape);
+                return internMicroVoxel(fallback);
+            } catch (Throwable ignored) {
+                return 0;
+            }
+        }
+    }
+
+    /** Full-cube models whose baked texture has cutout holes must not collapse to code 1. */
+    private static boolean isCutoutFullCube(String path) {
+        return path.endsWith("_leaves")
+                || path.contains("grate")
+                || path.equals("spawner")
+                || path.endsWith("_spawner")
+                || path.equals("vault");
+    }
+
+    /** 把 16×16×16 微体素模型去重编进 code 20..254（255 为满格安全回退）。 */
+    private int internMicroVoxel(boolean[] grid) {
+        short[] rows = new short[MICRO_RES * MICRO_RES];
+        boolean any = false;
+        for (int my = 0; my < MICRO_RES; my++) {
+            for (int mz = 0; mz < MICRO_RES; mz++) {
+                int bits = 0;
+                for (int mx = 0; mx < MICRO_RES; mx++) {
+                    if (grid[BlockModelVoxelizer.index(mx, my, mz)]) {
+                        bits |= 1 << mx;
+                    }
+                }
+                rows[my * MICRO_RES + mz] = (short) bits;
+                if (bits != 0) {
+                    any = true;
+                }
+            }
+        }
+        if (!any) {
+            return 0;
+        }
+        MicroShapeKey key = new MicroShapeKey(rows);
+        Integer existing = microKeyToCode.get(key);
         if (existing != null) {
             return existing;
         }
-        if (nextShapeCode > MAX_SHAPE_CODE) {
-            // 极罕见：超过 236 种不同非满格形状时退回整格实心，不崩溃。
-            return 1;
+        if (nextShapeCode >= MAX_SHAPE_CODE) {
+            // Extreme modded palette overflow: conservative full-cube micro fallback (never code 1).
+            return MAX_SHAPE_CODE;
         }
         int code = nextShapeCode++;
-        shapeKeyToCode.put(keyStr, code);
-        int count = selected.size();
-        for (int b = 0; b < count; b++) {
-            AABB box = selected.get(b);
-            int rowMin = (b * 2) * SHAPE_PALETTE_WIDTH + code;
-            int rowMax = (b * 2 + 1) * SHAPE_PALETTE_WIDTH + code;
-            shapePaletteData[rowMin * 4] = (float) box.minX;
-            shapePaletteData[rowMin * 4 + 1] = (float) box.minY;
-            shapePaletteData[rowMin * 4 + 2] = (float) box.minZ;
-            shapePaletteData[rowMin * 4 + 3] = (float) count;
-            shapePaletteData[rowMax * 4] = (float) box.maxX;
-            shapePaletteData[rowMax * 4 + 1] = (float) box.maxY;
-            shapePaletteData[rowMax * 4 + 2] = (float) box.maxZ;
-            shapePaletteData[rowMax * 4 + 3] = 0.0F;
-        }
+        microKeyToCode.put(key, code);
+        writeMicroCode(code, rows);
         shapePaletteDirty = true;
         return code;
     }
 
-    private static double boxVolume(AABB box) {
-        return Math.max(0.0, box.maxX - box.minX)
-                * Math.max(0.0, box.maxY - box.minY)
-                * Math.max(0.0, box.maxZ - box.minZ);
+    /** Clear any stale pixel-unpack state left by engine/mod uploads (row length/skip rows). */
+    private static void resetUnpackState() {
+        GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
+        GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
+        GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
+        GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
+        GL12.glPixelStorei(GL12.GL_UNPACK_IMAGE_HEIGHT, 0);
+        GL12.glPixelStorei(GL12.GL_UNPACK_SKIP_IMAGES, 0);
+        GL11.glPixelStorei(GL11.GL_UNPACK_SWAP_BYTES, GL11.GL_FALSE);
+        GL11.glPixelStorei(GL11.GL_UNPACK_LSB_FIRST, GL11.GL_FALSE);
     }
 
     private void uploadShapePalette() {
         shapePaletteDirty = false;
         shapePaletteUpload.clear();
-        shapePaletteUpload.put(shapePaletteData);
+        shapePaletteUpload.put(microPaletteData);
         shapePaletteUpload.flip();
         GlStateManager._activeTexture(GL13.GL_TEXTURE0 + SHAPE_PALETTE_UNIT);
         GlStateManager._bindTexture(0);
         GlStateManager._bindTexture(shapePaletteTexture);
+        resetUnpackState();
         GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0,
-                SHAPE_PALETTE_WIDTH, SHAPE_PALETTE_HEIGHT,
-                GL11.GL_RGBA, GL11.GL_FLOAT, shapePaletteUpload);
+                MICRO_TEX_W, MICRO_TEX_H,
+                GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, shapePaletteUpload);
+        GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
         GlStateManager._bindTexture(0);
         GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+    }
+
+    private static final class MicroShapeKey {
+        private final short[] rows;
+        private final int hash;
+
+        private MicroShapeKey(short[] rows) {
+            this.rows = rows;
+            this.hash = Arrays.hashCode(rows);
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof MicroShapeKey key && Arrays.equals(rows, key.rows);
+        }
     }
 
     /** 0 = 非玻璃；2 = 无色玻璃 / 玻璃板；3..18 = 染色玻璃 / 玻璃板。 */
@@ -779,9 +946,11 @@ public final class GpuVoxelGrid {
         queue.clear();
         sortScratch.clear();
         glassCache.clear();
-        shapeKeyToCode.clear();
-        nextShapeCode = FIRST_SHAPE_CODE;
+        blockStateMicroCode.clear();
+        resetMicroPalette();
         shapePaletteDirty = false;
+        blockStateModelSet = null;
+        lastModelSet = null;
         level = null;
         windowValid = false;
         if (activeInstance == this) {

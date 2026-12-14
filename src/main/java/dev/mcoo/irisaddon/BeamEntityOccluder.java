@@ -133,6 +133,83 @@ public final class BeamEntityOccluder {
         return boxes;
     }
 
+    /**
+     * v1.11.0: query and filter the actual entities intersecting a beam cone (same rules as
+     * {@link #collect}) for true 3D articulated entity model shadow capture. Entities outside
+     * the cone's conservative bounding sphere test are skipped so no model extraction happens
+     * for entities that do not intersect any active searchlight.
+     */
+    public static List<Entity> collectEntities(ClientLevel level, VolumetricBeam beam) {
+        if (level == null || beam == null || !IrisAddonConfig.beamEntityOcclusionEnabled()) {
+            return List.of();
+        }
+        float partialTick = currentPartialTick();
+        AABB bounds = coneBounds(beam).inflate(2.0D);
+        Vec3 origin = new Vec3(beam.originX(), beam.originY(), beam.originZ());
+        List<Entity> entities;
+        try {
+            entities = level.getEntities((Entity) null, bounds,
+                    entity -> isBeamOccluder(entity, origin, beam.ignoreRootEntityId(), partialTick));
+        } catch (Throwable throwable) {
+            return List.of();
+        }
+        if (entities.isEmpty()) {
+            return List.of();
+        }
+        List<Entity> filtered = new ArrayList<>(Math.min(entities.size(), MAX_ENTITIES));
+        for (Entity entity : entities) {
+            AABB box = interpolatedBox(entity, partialTick);
+            if (box == null) {
+                continue;
+            }
+            if (!boxIntersectsCone(box, beam)) {
+                continue;
+            }
+            filtered.add(entity);
+        }
+        if (filtered.size() > 1) {
+            filtered.sort(Comparator.comparingDouble(entity -> {
+                AABB box = interpolatedBox(entity, partialTick);
+                return box == null ? Double.MAX_VALUE : box.getCenter().distanceToSqr(origin);
+            }));
+        }
+        if (filtered.size() > MAX_ENTITIES) {
+            return new ArrayList<>(filtered.subList(0, MAX_ENTITIES));
+        }
+        return filtered;
+    }
+
+    /** Conservative bounding-sphere test of an entity box against the beam cone. */
+    private static boolean boxIntersectsCone(AABB box, VolumetricBeam beam) {
+        Vector3f axis = new Vector3f(beam.axis()).normalize();
+        Vector3f[] basis = beam.basis();
+        Vector3f side = basis[0];
+        Vector3f side2 = basis[1];
+        double apexX = beam.originX() + axis.x * beam.startOffset();
+        double apexY = beam.originY() + axis.y * beam.startOffset();
+        double apexZ = beam.originZ() + axis.z * beam.startOffset();
+        double cx = (box.minX + box.maxX) * 0.5 - apexX;
+        double cy = (box.minY + box.maxY) * 0.5 - apexY;
+        double cz = (box.minZ + box.maxZ) * 0.5 - apexZ;
+        double sx = box.maxX - box.minX;
+        double sy = box.maxY - box.minY;
+        double sz = box.maxZ - box.minZ;
+        double radius = 0.5 * Math.sqrt(sx * sx + sy * sy + sz * sz);
+        double axial = cx * axis.x + cy * axis.y + cz * axis.z;
+        double coneLen = beam.coneLength();
+        if (axial + radius < 0.05 || axial - radius > coneLen) {
+            return false;
+        }
+        double u = cx * side.x + cy * side.y + cz * side.z;
+        double v = cx * side2.x + cy * side2.y + cz * side2.z;
+        double lateral = Math.sqrt(u * u + v * v);
+        double tanHalf = beam.tanHalf();
+        double aspect = Math.max(beam.aspectY(), 0.25);
+        double maxAxial = Math.max(axial + radius, 0.05);
+        double maxRadius = tanHalf * maxAxial * Math.max(1.0, aspect) + radius * Math.max(1.0, aspect);
+        return lateral <= maxRadius;
+    }
+
     private static boolean isBeamOccluder(Entity entity, Vec3 origin, int ignoreRootEntityId, float partialTick) {
         if (entity == null || entity.isRemoved()) {
             return false;
@@ -165,7 +242,7 @@ public final class BeamEntityOccluder {
     }
 
     /** 把实体的 tick 碰撞箱平移到当前渲染帧的平滑插值位置，消除 20Hz 实体影子抖动与穿模。 */
-    private static AABB interpolatedBox(Entity entity, float partialTick) {
+    static AABB interpolatedBox(Entity entity, float partialTick) {
         AABB box = entity.getBoundingBox();
         if (box == null) {
             return null;
@@ -180,7 +257,7 @@ public final class BeamEntityOccluder {
         return box.move(dx, dy, dz);
     }
 
-    private static float currentPartialTick() {
+    static float currentPartialTick() {
         try {
             Minecraft minecraft = Minecraft.getInstance();
             if (minecraft != null && minecraft.getDeltaTracker() != null) {

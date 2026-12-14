@@ -290,6 +290,7 @@ public final class IrisStageHooks {
     }
 
     private static void releaseAll() {
+        GpuVoxelGrid.invalidateAll();
         BEAM.destroy();
         WINGTIP_TRAIL.destroy();
         SCREEN_STARBURST.destroy();

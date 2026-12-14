@@ -471,6 +471,10 @@ public final class BeamRefractionHelper {
             return SPECULAR_NONE;
         }
         String path = id.getPath();
+        // Raw ore blocks stay rough.
+        if (path.startsWith("raw_")) {
+            return SPECULAR_NONE;
+        }
         // 1. Metallic blocks (raw / weathered / oxidized are rough -> 0.0).
         switch (path) {
             case "iron_block":
@@ -483,6 +487,17 @@ public final class BeamRefractionHelper {
                 return new SpecularProps(0.82f, 0.68f, 1.00f, 0.78f);
             case "netherite_block":
                 return new SpecularProps(0.62f, 0.78f, 0.76f, 0.80f);
+            default:
+                break;
+        }
+        // Copper family including cut/chiseled slabs & stairs (unoxidized & exposed only).
+        String base = path;
+        if (base.endsWith("_slab")) {
+            base = base.substring(0, base.length() - "_slab".length());
+        } else if (base.endsWith("_stairs")) {
+            base = base.substring(0, base.length() - "_stairs".length());
+        }
+        switch (base) {
             case "copper_block":
             case "waxed_copper_block":
             case "cut_copper":
@@ -500,36 +515,30 @@ public final class BeamRefractionHelper {
             default:
                 break;
         }
-        // 2. Quartz blocks.
-        switch (path) {
-            case "quartz_block":
-            case "quartz_pillar":
-            case "chiseled_quartz_block":
-            case "quartz_bricks":
-                return new SpecularProps(0.68f, 1.00f, 0.99f, 0.96f);
-            case "smooth_quartz":
-                return new SpecularProps(0.74f, 1.00f, 0.99f, 0.96f);
-            default:
-                break;
+        // 2. Quartz family (blocks + slabs + stairs) and smooth quartz.
+        if (path.startsWith("smooth_quartz")) {
+            return new SpecularProps(0.74f, 1.00f, 0.99f, 0.96f);
         }
-        // 3. Smooth & polished blocks.
-        switch (path) {
-            case "smooth_stone":
-            case "smooth_sandstone":
-            case "smooth_red_sandstone":
-            case "smooth_basalt":
-                return new SpecularProps(0.60f, 0.98f, 0.98f, 0.98f);
-            case "polished_granite":
-            case "polished_diorite":
-            case "polished_andesite":
-            case "polished_deepslate":
-            case "polished_blackstone":
-            case "polished_blackstone_bricks":
-            case "polished_basalt":
-            case "polished_tuff":
-                return new SpecularProps(0.58f, 0.96f, 0.97f, 0.98f);
-            default:
-                break;
+        if (path.startsWith("quartz")) {
+            return new SpecularProps(0.68f, 1.00f, 0.99f, 0.96f);
+        }
+        // 3. Smooth family (smooth_stone / sandstone / basalt / quartz slabs & stairs, ...).
+        if (path.startsWith("smooth_")) {
+            return new SpecularProps(0.60f, 0.98f, 0.98f, 0.98f);
+        }
+        // 4. Polished family (auto prefix; excludes buttons / pressure plates / cracked variants).
+        if (path.startsWith("polished_")) {
+            if (path.contains("button") || path.contains("pressure_plate")
+                    || path.contains("cracked")) {
+                return SPECULAR_NONE;
+            }
+            if (path.startsWith("polished_sulfur")) {
+                return new SpecularProps(0.62f, 1.00f, 0.96f, 0.78f);
+            }
+            if (path.startsWith("polished_cinnabar")) {
+                return new SpecularProps(0.62f, 1.00f, 0.78f, 0.72f);
+            }
+            return new SpecularProps(0.58f, 0.96f, 0.97f, 0.98f);
         }
         return SPECULAR_NONE;
     }

@@ -98,6 +98,8 @@ public final class GpuBeamOcclusionPass {
             uniform int uEntityCount;
             uniform vec4 uEntityMin[32];
             uniform vec4 uEntityMax[32];
+            uniform sampler2D uEntityShadowTex;
+            uniform int uHasEntityShadow;
 
             const float NO_CROSSING = 1.0e6;
             const ivec3 VOXEL_MASK = ivec3(255, 255, 255);
@@ -133,35 +135,79 @@ public final class GpuBeamOcclusionPass {
             }
 
             /**
-             * Exact sub-block VoxelShape slab Ray-AABB test (code 20..255).
-             * Each palette slot holds up to 4 local [0,1]^3 collision boxes from
-             * BlockState#getCollisionShape().toAabbs(). Returns exact ray distance tHit
-             * inside [tMinCell, tMaxCell], or -1.0 if the ray passes through the air gap!
+             * v1.11.0: sample one bit of the 16×16×16 micro-voxel model palette.
+             * Texture layout (256×128 GL_RGBA8): column x = block model code,
+             * row y = my * 8 + (mz >> 1); each RGBA8 texel stores two 16-bit X rows
+             * (R,G = even mz; B,A = odd mz). Pure GL 3.3 normalized sampling, no
+             * integer samplers.
              */
-            float intersectSubBlock(int code, ivec3 cell, vec3 ro, vec3 invDir, float tMinCell, float tMaxCell) {
-                vec4 firstMin = texelFetch(uShapePalette, ivec2(code, 0), 0);
-                int count = clamp(int(firstMin.w + 0.5), 1, 4);
-                vec3 cellMin = vec3(cell);
-                float bestT = 1.0e9;
-                bool hit = false;
-                for (int b = 0; b < 4; b++) {
-                    if (b >= count) {
+            bool sampleMicroVoxel(int code, ivec3 m) {
+                int row = m.y * 8 + (m.z >> 1);
+                vec4 tex = texelFetch(uShapePalette, ivec2(code, row), 0);
+                bool oddZ = ((m.z & 1) != 0);
+                bool hiX = (m.x >= 8);
+                float ch = oddZ ? (hiX ? tex.a : tex.b) : (hiX ? tex.g : tex.r);
+                int byteVal = int(floor(ch * 255.0 + 0.5));
+                int bit = m.x & 7;
+                return ((byteVal >> bit) & 1) != 0;
+            }
+
+            /**
+             * Exact 16×16×16 local micro-DDA inside a single non-full block cell.
+             * Returns ray distance from ro to the first solid micro-voxel, or -1.0 if
+             * the ray passes through the model's hollow gaps / window holes.
+             */
+            float intersectMicroVoxels(int code, ivec3 cell, vec3 ro, vec3 dir,
+                                       vec3 invDir, float tMaxCell) {
+                vec3 local = clamp((ro - vec3(cell)) * 16.0, vec3(0.001), vec3(15.999));
+                ivec3 m = clamp(ivec3(floor(local)), ivec3(0), ivec3(15));
+                ivec3 mStep = ivec3(dir.x >= 0.0 ? 1 : -1, dir.y >= 0.0 ? 1 : -1,
+                                    dir.z >= 0.0 ? 1 : -1);
+                vec3 microInv = invDir / 16.0;
+                vec3 microDelta = abs(microInv);
+                vec3 boundary = vec3(
+                    dir.x >= 0.0 ? float(m.x + 1) : float(m.x),
+                    dir.y >= 0.0 ? float(m.y + 1) : float(m.y),
+                    dir.z >= 0.0 ? float(m.z + 1) : float(m.z));
+                vec3 tMaxMicro = (boundary - local) * microInv;
+                float t = 0.0;
+                for (int s = 0; s < 48; s++) {
+                    if (any(lessThan(m, ivec3(0))) || any(greaterThan(m, ivec3(15)))) {
                         break;
                     }
-                    vec3 bMin = cellMin + ((b == 0) ? firstMin.xyz : texelFetch(uShapePalette, ivec2(code, b * 2), 0).xyz);
-                    vec3 bMax = cellMin + texelFetch(uShapePalette, ivec2(code, b * 2 + 1), 0).xyz;
-                    vec3 t0 = (bMin - ro) * invDir;
-                    vec3 t1 = (bMax - ro) * invDir;
-                    vec3 tLo = min(t0, t1);
-                    vec3 tHi = max(t0, t1);
-                    float nearT = max(max(tLo.x, tLo.y), max(tLo.z, tMinCell));
-                    float farT = min(min(tHi.x, tHi.y), min(tHi.z, tMaxCell));
-                    if (farT > nearT + 1.0e-5 && nearT < bestT) {
-                        bestT = nearT;
-                        hit = true;
+                    if (sampleMicroVoxel(code, m)) {
+                        return t;
+                    }
+                    float tHit = min(tMaxMicro.x, min(tMaxMicro.y, tMaxMicro.z));
+                    if (t + tHit >= tMaxCell - 1.0e-5) {
+                        break;
+                    }
+                    int axis;
+                    if (tMaxMicro.x <= tMaxMicro.y && tMaxMicro.x <= tMaxMicro.z) {
+                        axis = 0;
+                    } else if (tMaxMicro.y <= tMaxMicro.z) {
+                        axis = 1;
+                    } else {
+                        axis = 2;
+                    }
+                    if (axis == 0) {
+                        m.x += mStep.x;
+                    } else if (axis == 1) {
+                        m.y += mStep.y;
+                    } else {
+                        m.z += mStep.z;
+                    }
+                    t += tHit;
+                    tMaxMicro -= vec3(tHit);
+                    if (axis == 0) {
+                        tMaxMicro.x += microDelta.x;
+                    } else if (axis == 1) {
+                        tMaxMicro.y += microDelta.y;
+                    } else {
+                        tMaxMicro.z += microDelta.z;
                     }
                 }
-                return hit ? bestT : -1.0;
+                return -1.0;
             }
 
             /**
@@ -285,7 +331,7 @@ public final class GpuBeamOcclusionPass {
                     }
                     float tNextCell = min(tMax.x, min(tMax.y, tMax.z));
                     if (code >= 20) {
-                        float subHit = intersectSubBlock(code, cell, rayPos, invDir, 0.0, tNextCell);
+                        float subHit = intersectMicroVoxels(code, cell, rayPos, dir, invDir, tNextCell);
                         if (subHit >= 0.0) {
                             cut = axialPos + subHit * dirAxisDot;
                             break;
@@ -427,9 +473,18 @@ public final class GpuBeamOcclusionPass {
                     }
                 }
 
-                // Round 4: analytic Slab Ray-AABB test against nearby entities. The boxes are
-                // uploaded relative to the lamp mouth, so t is the same straight-ray parameter
-                // (t = 0 at the lamp mouth, initialDir is normalised).
+                // v1.11.0: true 3D articulated entity model light-space shadow map.
+                // The shadow map stores the exact axial distance from the beam apex to the
+                // nearest entity model triangle along this ray (same normalized disk UV).
+                if (uHasEntityShadow != 0) {
+                    float entCut = texture(uEntityShadowTex, vUV).r;
+                    if (entCut > uAxialOrigin + 0.05 && entCut < cut) {
+                        cut = entCut;
+                    }
+                }
+
+                // Fallback only when the entity model shadow map could not be baked:
+                // analytic Slab Ray-AABB test against nearby entity boxes.
                 if (uEntityCount > 0) {
                     vec3 entityInvDir = 1.0 / mix(initialDir, vec3(1.0e-6),
                             lessThan(abs(initialDir), vec3(1.0e-6)));
@@ -484,6 +539,8 @@ public final class GpuBeamOcclusionPass {
     private int uniformEntityCount = -1;
     private final int[] uniformEntityMin = new int[BeamEntityOccluder.MAX_ENTITIES];
     private final int[] uniformEntityMax = new int[BeamEntityOccluder.MAX_ENTITIES];
+    private int uniformEntityShadowTex = -1;
+    private int uniformHasEntityShadow = -1;
 
     /**
      * 确保程序 / FBO / 3 张 RGBA32F 附件就绪；{@code gridSize} 变化时重建附件。
@@ -521,6 +578,8 @@ public final class GpuBeamOcclusionPass {
                 uniformHasClipPlane = GlStateManager._glGetUniformLocation(program, "uHasClipPlane");
                 uniformClipPlaneWorld = GlStateManager._glGetUniformLocation(program, "uClipPlaneWorld");
                 uniformEntityCount = GlStateManager._glGetUniformLocation(program, "uEntityCount");
+                uniformEntityShadowTex = GlStateManager._glGetUniformLocation(program, "uEntityShadowTex");
+                uniformHasEntityShadow = GlStateManager._glGetUniformLocation(program, "uHasEntityShadow");
                 for (int i = 0; i < BeamEntityOccluder.MAX_ENTITIES; i++) {
                     uniformEntityMin[i] = GlStateManager._glGetUniformLocation(
                             program, "uEntityMin[" + i + "]");
@@ -533,6 +592,7 @@ public final class GpuBeamOcclusionPass {
                         || uniformConeLen < 0 || uniformAxialOrigin < 0 || uniformRefractionEnabled < 0
                         || uniformBeamUnderwater < 0 || uniformHasClipPlane < 0
                         || uniformClipPlaneWorld < 0 || uniformEntityCount < 0
+                        || uniformEntityShadowTex < 0 || uniformHasEntityShadow < 0
                         || uniformEntityMin[0] < 0 || uniformEntityMax[0] < 0) {
                     throw new IllegalStateException("GPU DDA 程序 / uniform 缺失 program=" + program);
                 }
@@ -612,6 +672,16 @@ public final class GpuBeamOcclusionPass {
      * {@link #cutTexture()} / {@link #color1Texture()} / {@link #color2Texture()} 可直接绑定采样。
      */
     public boolean bake(VolumetricBeam beam, GpuVoxelGrid grid) {
+        return bake(beam, grid, 0, true);
+    }
+
+    /**
+     * @param entityShadowTexture    v1.11.0 entity model light-space shadow map texture id, or 0
+     * @param allowEntityBoxFallback when no model shadow map is supplied, use the legacy 32-AABB
+     *                               test (only after a failed bake; no entities = skip)
+     */
+    public boolean bake(VolumetricBeam beam, GpuVoxelGrid grid,
+                        int entityShadowTexture, boolean allowEntityBoxFallback) {
         if (beam == null || grid == null || !grid.isReady()) {
             return false;
         }
@@ -649,8 +719,9 @@ public final class GpuBeamOcclusionPass {
             int previousProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
             int previousVao = GlStateManager._getInteger(GL30.GL_VERTEX_ARRAY_BINDING);
             Minecraft minecraft = Minecraft.getInstance();
-            List<AABB> entityBoxes = minecraft == null ? List.of()
-                    : BeamEntityOccluder.collect(minecraft.level, beam);
+            boolean hasEntityShadow = entityShadowTexture > 0;
+            List<AABB> entityBoxes = (!hasEntityShadow && allowEntityBoxFallback && minecraft != null)
+                    ? BeamEntityOccluder.collect(minecraft.level, beam) : List.of();
             try {
                 GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
                 GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
@@ -694,6 +765,8 @@ public final class GpuBeamOcclusionPass {
                     GL20.glUniform1i(uniformHasClipPlane, 0);
                     GL20.glUniform4f(uniformClipPlaneWorld, 0.0F, 0.0F, 0.0F, 0.0F);
                 }
+                GL20.glUniform1i(uniformEntityShadowTex, EntityModelShadowPass.TEXTURE_UNIT);
+                GL20.glUniform1i(uniformHasEntityShadow, hasEntityShadow ? 1 : 0);
                 GL20.glUniform1i(uniformEntityCount, entityBoxes.size());
                 for (int i = 0; i < entityBoxes.size(); i++) {
                     AABB box = entityBoxes.get(i);
@@ -709,12 +782,19 @@ public final class GpuBeamOcclusionPass {
 
                 GlStateManager._activeTexture(GL13.GL_TEXTURE0 + grid.textureUnit());
                 GL11.glBindTexture(GL12.GL_TEXTURE_3D, grid.textureId());
+                if (hasEntityShadow) {
+                    GlStateManager._activeTexture(GL13.GL_TEXTURE0 + EntityModelShadowPass.TEXTURE_UNIT);
+                    GlStateManager._bindTexture(0);
+                    GlStateManager._bindTexture(entityShadowTexture);
+                }
                 GlStateManager._activeTexture(GL13.GL_TEXTURE0 + grid.shapePaletteUnit());
                 GlStateManager._bindTexture(0);
                 GlStateManager._bindTexture(grid.shapePaletteTextureId());
                 GlStateManager._glBindVertexArray(vao);
                 GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
             } finally {
+                GlStateManager._activeTexture(GL13.GL_TEXTURE0 + EntityModelShadowPass.TEXTURE_UNIT);
+                GlStateManager._bindTexture(0);
                 GlStateManager._activeTexture(GL13.GL_TEXTURE0 + grid.shapePaletteUnit());
                 GlStateManager._bindTexture(0);
                 GlStateManager._activeTexture(GL13.GL_TEXTURE0 + grid.textureUnit());
@@ -830,6 +910,8 @@ public final class GpuBeamOcclusionPass {
         uniformHasClipPlane = -1;
         uniformClipPlaneWorld = -1;
         uniformEntityCount = -1;
+        uniformEntityShadowTex = -1;
+        uniformHasEntityShadow = -1;
         java.util.Arrays.fill(uniformEntityMin, -1);
         java.util.Arrays.fill(uniformEntityMax, -1);
         loggedBake = false;

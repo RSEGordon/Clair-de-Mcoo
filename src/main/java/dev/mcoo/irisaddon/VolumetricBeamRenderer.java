@@ -726,6 +726,8 @@ public final class VolumetricBeamRenderer {
     /** Round 2A：GPU 3D 体素滑窗 + GPU DDA 遮挡烘焙 Pass。 */
     private final GpuVoxelGrid voxelGrid = new GpuVoxelGrid();
     private final GpuBeamOcclusionPass gpuOcclusion = new GpuBeamOcclusionPass();
+    /** v1.11.0: true 3D articulated entity model light-space shadow map. */
+    private final EntityModelShadowPass entityShadowPass = new EntityModelShadowPass();
 
     // Vertex shader uniforms
     private int uniformViewProj = -1;
@@ -1208,10 +1210,23 @@ public final class VolumetricBeamRenderer {
 
             List<VolumetricBeam> drawBeams = BeamRefractionHelper.expandCandidates(candidates, minecraft.level);
             boolean gpuMode = IrisAddonConfig.beamOcclusionGpu() && voxelGrid.isReady();
+            if (gpuMode && IrisAddonConfig.beamEntityOcclusionEnabled()) {
+                entityShadowPass.beginFrame(minecraft, minecraft.level,
+                        BeamEntityOccluder.currentPartialTick());
+            }
             for (VolumetricBeam beam : drawBeams) {
                 boolean gpuBaked = false;
                 if (gpuMode && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
-                    gpuBaked = gpuOcclusion.bake(beam, voxelGrid);
+                    int entityShadowStatus = EntityModelShadowPass.SHADOW_NONE;
+                    if (IrisAddonConfig.beamEntityOcclusionEnabled()) {
+                        entityShadowStatus = entityShadowPass.bakeForBeam(beam, minecraft.level);
+                    }
+                    int entityShadowTexture = entityShadowStatus == EntityModelShadowPass.SHADOW_TEXTURE
+                            ? entityShadowPass.textureId() : 0;
+                    boolean allowEntityBoxFallback =
+                            entityShadowStatus == EntityModelShadowPass.SHADOW_FAILED;
+                    gpuBaked = gpuOcclusion.bake(beam, voxelGrid, entityShadowTexture,
+                            allowEntityBoxFallback);
                     // The bake pass rebinds FBO / program / VAO and disables cull, blend
                     // and depth: restore everything the cone draw relies on (also after a
                     // failed bake, which may have touched GL state already).
@@ -1537,6 +1552,7 @@ public final class VolumetricBeamRenderer {
         destroyOcclusionTextures();
         // Round 2A: release the 3D voxel texture and the GPU DDA MRT pass completely.
         gpuOcclusion.destroy();
+        entityShadowPass.destroy();
         voxelGrid.destroy();
         if (vbo != -1) {
             try {

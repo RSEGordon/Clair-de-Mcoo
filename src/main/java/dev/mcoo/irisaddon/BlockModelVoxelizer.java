@@ -14,6 +14,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.block.piston.PistonBaseBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.joml.Vector3f;
@@ -100,6 +101,7 @@ public final class BlockModelVoxelizer {
         }
         if (anyQuad) {
             fillEnclosedInterior(grid, faceMask);
+            stampExtendedPistonShaft(grid, state);
             if (hasAny(grid)) {
                 return grid;
             }
@@ -410,13 +412,58 @@ public final class BlockModelVoxelizer {
         }
     }
 
+    /**
+     * Minecraft's extended {@code piston_head} model pokes its 4×4 shaft 4 pixels (-4..0)
+     * back into the adjacent {@code piston[extended=true]} base block (pixels 12..15 along
+     * FACING). Stamp that exact 4×4×4 shaft into the extended base so the piston rod never
+     * disconnects by 4 pixels!
+     */
+    private static void stampExtendedPistonShaft(boolean[] grid, BlockState state) {
+        if (!(state.getBlock() instanceof PistonBaseBlock)) {
+            return;
+        }
+        try {
+            if (!state.hasProperty(PistonBaseBlock.EXTENDED)
+                    || !state.getValue(PistonBaseBlock.EXTENDED)
+                    || !state.hasProperty(PistonBaseBlock.FACING)) {
+                return;
+            }
+            Direction facing = state.getValue(PistonBaseBlock.FACING);
+            int x0 = 6;
+            int x1 = 9;
+            int y0 = 6;
+            int y1 = 9;
+            int z0 = 6;
+            int z1 = 9;
+            switch (facing) {
+                case EAST -> { x0 = 12; x1 = 15; }
+                case WEST -> { x0 = 0; x1 = 3; }
+                case UP -> { y0 = 12; y1 = 15; }
+                case DOWN -> { y0 = 0; y1 = 3; }
+                case SOUTH -> { z0 = 12; z1 = 15; }
+                case NORTH -> { z0 = 0; z1 = 3; }
+            }
+            for (int y = y0; y <= y1; y++) {
+                for (int z = z0; z <= z1; z++) {
+                    for (int x = x0; x <= x1; x++) {
+                        grid[index(x, y, z)] = true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Defensive: ignore unexpected custom piston properties.
+        }
+    }
+
     // ------------------------------------------------------------------
-    // Interior fill: fill strictly between paired outward faces along X / Y / Z.
-    // This fills cuboid interiors (slabs, stairs, walls, posts) while leaving every
-    // cutout window hole and every hollow gap between separate bars completely open.
+    // Interior fill: require enclosure along AT LEAST 2 independent axes (X/Y/Z).
+    // Real 3D cuboids (slabs, stairs, walls, posts, piston bases) are enclosed on
+    // all 3 axes, while open walkways (open fence gates) and window cutouts
+    // (oak trapdoors / oak doors) are only bracketed along 1 axis -> stay 100% open!
     // ------------------------------------------------------------------
 
     private static void fillEnclosedInterior(boolean[] grid, byte[] faceMask) {
+        byte[] enclosedCount = new byte[CELLS];
         // Axis 0 (X), 1 (Y), 2 (Z).
         for (int axis = 0; axis < 3; axis++) {
             int negBit = 1 << (axis * 2);
@@ -431,22 +478,18 @@ public final class BlockModelVoxelizer {
                             start = i;
                         }
                         if ((mask & posBit) != 0 && start >= 0) {
-                            // Only fill spans that do NOT cross the full 0..15 block extent.
-                            // A full-extent interval along an axis is an edge/side shell pair
-                            // (e.g. the left/right edges of an open trapdoor) and must not
-                            // seal cutout window holes that run along another axis.
-                            if (i - start < RES - 1) {
-                                for (int k = start + 1; k < i; k++) {
-                                    int fillIdx = lineIndex(axis, u, v, k);
-                                    if (!grid[fillIdx]) {
-                                        grid[fillIdx] = true;
-                                    }
-                                }
+                            for (int k = start + 1; k < i; k++) {
+                                enclosedCount[lineIndex(axis, u, v, k)]++;
                             }
                             start = -1;
                         }
                     }
                 }
+            }
+        }
+        for (int idx = 0; idx < CELLS; idx++) {
+            if (!grid[idx] && enclosedCount[idx] >= 2) {
+                grid[idx] = true;
             }
         }
     }

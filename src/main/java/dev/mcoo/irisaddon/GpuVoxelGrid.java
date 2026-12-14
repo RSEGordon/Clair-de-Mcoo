@@ -108,13 +108,14 @@ public final class GpuVoxelGrid {
     /** 水体体素编码（与玻璃 2..18、实心 1、空气 0、子方块 20..255 互不冲突）。 */
     public static final byte CODE_WATER = 19;
     /**
-     * v1.11.0 烘焙视觉模型 16×16×16 微体素调色板：code 20..255（235 个独立模型槽 +
-     * 槽 255 作为溢出满格回退）。纹理 256×128 GL_RGBA8，每个纹素 4 字节 = 32 bit =
-     * 两个 mz 行的 16 bit X 轴占据位。
+     * v1.12.4 烘焙视觉模型 16×16×16 微体素调色板：code 20..4095（4075 个独立模型槽 +
+     * 槽 4095 作为溢出满格回退），彻底消除大型多人服 236 槽溢出退回整格大方块的问题！
+     * 纹理 4096×128 GL_RGBA8（仅 2 MB 显存），每个纹素 4 字节 = 32 bit =
+     * 两个 mz 行的 16 bit X 轴占据位；体素 3D 纹理升级为 16 位 GL_RG8（R=低8位, G=高8位）。
      */
     public static final int FIRST_SHAPE_CODE = 20;
-    public static final int MAX_SHAPE_CODE = 255;
-    public static final int MICRO_TEX_W = 256;
+    public static final int MAX_SHAPE_CODE = 4095;
+    public static final int MICRO_TEX_W = 4096;
     public static final int MICRO_TEX_H = 128;
     public static final int SHAPE_PALETTE_WIDTH = MICRO_TEX_W;
     public static final int SHAPE_PALETTE_HEIGHT = MICRO_TEX_H;
@@ -125,17 +126,18 @@ public final class GpuVoxelGrid {
     private int shapePaletteTexture = -1;
     private boolean failed;
 
-    private final ByteBuffer uploadBuffer = BufferUtils.createByteBuffer(SECTION * SECTION * SECTION);
-    private final byte[] staging = new byte[SECTION * SECTION * SECTION];
+    private final ByteBuffer uploadBuffer = BufferUtils.createByteBuffer(SECTION * SECTION * SECTION * 2);
+    private final byte[] staging = new byte[SECTION * SECTION * SECTION * 2];
     private final ByteBuffer shapePaletteUpload =
             BufferUtils.createByteBuffer(MICRO_TEX_W * MICRO_TEX_H * 4);
     private final byte[] microPaletteData = new byte[MICRO_TEX_W * MICRO_TEX_H * 4];
     /** CPU 镜像：code -> 16×16 个 short（每个 short 的 bit 0..15 对应 mx 0..15）。 */
-    private final short[] microVoxelRows = new short[256 * MICRO_RES * MICRO_RES];
+    private final short[] microVoxelRows = new short[MICRO_TEX_W * MICRO_RES * MICRO_RES];
     private final Map<MicroShapeKey, Integer> microKeyToCode = new HashMap<>();
     private final Map<BlockState, Integer> blockStateMicroCode = new HashMap<>();
     private int nextShapeCode = FIRST_SHAPE_CODE;
     private boolean shapePaletteDirty;
+    private long modificationGeneration = 1L;
     private final Map<Block, Byte> glassCache = new HashMap<>();
     private BlockStateModelSet blockStateModelSet;
     private Object lastModelSet;
@@ -203,10 +205,15 @@ public final class GpuVoxelGrid {
         }
     }
 
+    /** Monotonic counter incremented whenever any chunk section changes or window shifts. */
+    public long modificationGeneration() {
+        return modificationGeneration;
+    }
+
     /**
-     * v1.12.0: CPU-side block code lookup using the exact same 1-byte encoding that was
+     * v1.12.4: CPU-side block code lookup using the exact same 16-bit encoding that was
      * uploaded to the GPU 3D texture (air 0, opaque 1, clear glass 2, stained glass 3..18,
-     * water 19, baked 16³ model micro-voxels 20..255). Used by the per-ray dynamic tracer.
+     * water 19, baked 16³ model micro-voxels 20..4095). Used by the per-ray dynamic tracer.
      */
     public int blockCodeAt(ClientLevel level, int x, int y, int z) {
         if (level == null) {
@@ -214,7 +221,7 @@ public final class GpuVoxelGrid {
         }
         mutablePos.set(x, y, z);
         BlockState state = level.getBlockState(mutablePos);
-        return encode(level, state, x, y, z) & 0xFF;
+        return encode(level, state, x, y, z);
     }
 
     /** v1.11.0 CPU 侧 16×16×16 微体素查询（供 Milestone 2 动态光学射线复用）。 */
@@ -278,22 +285,22 @@ public final class GpuVoxelGrid {
             // and fake early occlusion before the first sections are uploaded.
             // Allocate with a null pointer and zero it in 32 KB Z slices: some NVIDIA
             // drivers fault in glTexImage3D when handed one 8 MB direct ByteBuffer.
-            GL12.glTexImage3D(GL12.GL_TEXTURE_3D, 0, GL30.GL_R8,
-                    SIZE_X, SIZE_Y, SIZE_Z, 0, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE,
+            GL12.glTexImage3D(GL12.GL_TEXTURE_3D, 0, GL30.GL_RG8,
+                    SIZE_X, SIZE_Y, SIZE_Z, 0, GL30.GL_RG, GL11.GL_UNSIGNED_BYTE,
                     (ByteBuffer) null);
             int error = GL11.glGetError();
             if (error == 0) {
-                ByteBuffer zeroSlice = BufferUtils.createByteBuffer(SIZE_X * SIZE_Y);
+                ByteBuffer zeroSlice = BufferUtils.createByteBuffer(SIZE_X * SIZE_Y * 2);
                 for (int z = 0; z < SIZE_Z; z++) {
                     GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D, 0, 0, 0, z,
-                            SIZE_X, SIZE_Y, 1, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, zeroSlice);
+                            SIZE_X, SIZE_Y, 1, GL30.GL_RG, GL11.GL_UNSIGNED_BYTE, zeroSlice);
                 }
                 error = GL11.glGetError();
             }
             GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             if (error != 0) {
-                throw new IllegalStateException("glTexImage3D GL_R8 失败，glError=0x" + Integer.toHexString(error));
+                throw new IllegalStateException("glTexImage3D GL_RG8 失败，glError=0x" + Integer.toHexString(error));
             }
             texture = created;
             int paletteTex = GlStateManager._genTexture();
@@ -319,13 +326,14 @@ public final class GpuVoxelGrid {
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             shapePaletteTexture = paletteTex;
             shapePaletteDirty = false;
-            LOGGER.info("GPU 3D 体素纹理已分配：{}×{}×{} GL_R8（{} MB，环形滑窗 {}×{}×{} 区块段）+ "
-                            + "{}×{} GL_RGBA8 16³ 微体素模型调色板（{} KB）",
+            LOGGER.info("GPU 3D 体素纹理已分配：{}×{}×{} GL_RG8（{} MB，环形滑窗 {}×{}×{} 区块段）+ "
+                            + "{}×{} GL_RGBA8 16³ 微体素模型调色板（{} KB，支持 {} 种独立模型）",
                     SIZE_X, SIZE_Y, SIZE_Z,
-                    (SIZE_X * SIZE_Y * SIZE_Z) / (1024 * 1024),
+                    (SIZE_X * SIZE_Y * SIZE_Z * 2) / (1024 * 1024),
                     SECTIONS_X, SECTIONS_Y, SECTIONS_Z,
                     MICRO_TEX_W, MICRO_TEX_H,
-                    (MICRO_TEX_W * MICRO_TEX_H * 4) / 1024);
+                    (MICRO_TEX_W * MICRO_TEX_H * 4) / 1024,
+                    MAX_SHAPE_CODE - FIRST_SHAPE_CODE);
             return true;
         } catch (Throwable throwable) {
             LOGGER.error("GPU 3D 体素纹理创建失败，遮挡退回 CPU 路径", throwable);
@@ -406,6 +414,7 @@ public final class GpuVoxelGrid {
         maxBlockX = minBlockX + SECTIONS_X * SECTION - 1;
         maxBlockY = minBlockY + windowSections * SECTION - 1;
         maxBlockZ = minBlockZ + SECTIONS_Z * SECTION - 1;
+        modificationGeneration++;
         activeInstance = this;
         texelBaseX = minBlockX & (SIZE_X - 1);
         texelBaseY = minBlockY & (SIZE_Y - 1);
@@ -538,7 +547,10 @@ public final class GpuVoxelGrid {
                     int row = SECTION * (y + SECTION * z);
                     for (int x = 0; x < SECTION; x++) {
                         BlockState state = states.get(x, y, z);
-                        staging[row + x] = encode(level, state, baseX + x, baseY + y, baseZ + z);
+                        int code = encode(level, state, baseX + x, baseY + y, baseZ + z);
+                        int dst = (row + x) << 1;
+                        staging[dst] = (byte) (code & 0xFF);
+                        staging[dst + 1] = (byte) ((code >>> 8) & 0xFF);
                     }
                 }
             }
@@ -552,7 +564,7 @@ public final class GpuVoxelGrid {
         IrisPipelineAccess.drainGlErrors();
         GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D, 0,
                 section.texelX(this), section.texelY(this), section.texelZ(this),
-                SECTION, SECTION, SECTION, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, uploadBuffer);
+                SECTION, SECTION, SECTION, GL30.GL_RG, GL11.GL_UNSIGNED_BYTE, uploadBuffer);
         GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
         int error = GL11.glGetError();
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
@@ -565,7 +577,8 @@ public final class GpuVoxelGrid {
             return false;
         }
         uploadedSections++;
-        uploadedBytes += SECTION * SECTION * SECTION;
+        uploadedBytes += SECTION * SECTION * SECTION * 2L;
+        modificationGeneration++;
         return true;
     }
 
@@ -593,28 +606,28 @@ public final class GpuVoxelGrid {
         return chunk.getSection(index);
     }
 
-    /** 单方块编码（1 字节）。 */
-    private byte encode(ClientLevel level, BlockState state, int blockX, int blockY, int blockZ) {
+    /** 单方块编码（16 位：0..4095）。 */
+    private int encode(ClientLevel level, BlockState state, int blockX, int blockY, int blockZ) {
         if (state.isAir()) {
             return 0;
         }
         byte glass = glassCode(state.getBlock());
         if (glass != 0) {
-            return glass;
+            return glass & 0xFF;
         }
         // Liquids are transmissive to beams & bloom, distinguishing them from translucent
         // player entities (which stand in air = code 0). Water gets its own code (19) so
         // volumetric scattering and caustics can tell it apart from clear/stained glass.
         mutablePos.set(blockX, blockY, blockZ);
         if (!state.getFluidState().isEmpty() && state.getCollisionShape(level, mutablePos).isEmpty()) {
-            return state.getFluidState().is(FluidTags.WATER) ? CODE_WATER : 2;
+            return state.getFluidState().is(FluidTags.WATER) ? (CODE_WATER & 0xFF) : 2;
         }
         int code = microCodeFor(level, state);
         if (code == 1) {
             return 1;
         }
         if (code >= FIRST_SHAPE_CODE && code <= MAX_SHAPE_CODE) {
-            return (byte) code;
+            return code;
         }
         return 0;
     }
@@ -633,9 +646,18 @@ public final class GpuVoxelGrid {
         Identifier id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
         String path = id != null && Identifier.DEFAULT_NAMESPACE.equals(id.getNamespace())
                 ? id.getPath() : "";
-        // Invisible / purely decorative utility blocks never cast a chunky shadow.
+        // Invisible / purely decorative flat foliage never wastes palette slots or casts boxy shadows.
         if (path.equals("light") || path.equals("barrier") || path.equals("structure_void")
-                || path.equals("tripwire")) {
+                || path.equals("tripwire") || path.equals("short_grass") || path.equals("tall_grass")
+                || path.equals("fern") || path.equals("large_fern") || path.equals("dead_bush")
+                || path.equals("seagrass") || path.equals("tall_seagrass") || path.equals("kelp")
+                || path.equals("kelp_plant") || path.equals("vine") || path.equals("glow_lichen")
+                || path.equals("pink_petals") || path.equals("wildflowers") || path.equals("leaf_litter")
+                || path.equals("dandelion") || path.equals("poppy") || path.equals("blue_orchid")
+                || path.equals("allium") || path.equals("azure_bluet") || path.equals("oxeye_daisy")
+                || path.equals("cornflower") || path.equals("lily_of_the_valley")
+                || path.endsWith("_tulip") || path.equals("bush") || path.equals("short_dry_grass")
+                || path.equals("tall_dry_grass")) {
             return 0;
         }
         if (state.getRenderShape() == RenderShape.INVISIBLE) {

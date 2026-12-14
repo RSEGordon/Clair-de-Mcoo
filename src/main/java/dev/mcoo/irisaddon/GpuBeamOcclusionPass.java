@@ -129,8 +129,8 @@ public final class GpuBeamOcclusionPass {
             /** 1 字节体素编码取回（R8 存储，不用整型采样器）。 */
             int sampleVoxel(ivec3 local) {
                 ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
-                float raw = texelFetch(uVoxelTex, texel, 0).r;
-                return int(floor(raw * 255.0 + 0.5));
+                vec2 rg = texelFetch(uVoxelTex, texel, 0).rg;
+                return int(floor(rg.r * 255.0 + 0.5)) + (int(floor(rg.g * 255.0 + 0.5)) << 8);
             }
 
             /**

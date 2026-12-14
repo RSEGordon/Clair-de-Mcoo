@@ -3,12 +3,21 @@ package dev.mcoo.irisaddon;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
 
 import com.mojang.blaze3d.opengl.GlStateManager;
 import net.irisshaders.iris.gl.framebuffer.GlFramebuffer;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.world.entity.Display;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Interaction;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -171,11 +180,30 @@ public final class DynamicOpticalRayPass {
     private int uCompRadianceTex = -1;
     private int uCompSurfaceLitTex = -1;
     private int uCompSceneColor = -1;
+    private int uCompSceneDepth = -1;
+    private int uCompInvProj = -1;
+    private int uCompReverseZ = -1;
     private int uCompResolution = -1;
+    private int uCompHalfRes = -1;
     private int uCompMaxOpacity = -1;
     private int uCompFogColor = -1;
     private int uCompSurfaceLightEnabled = -1;
     private int uCompSurfaceLightIntensity = -1;
+
+    // Stationary per-beam ray-trace cache (v1.12.4)
+    private static final int MAX_CACHED_BEAMS = 64;
+    private static final int CACHE_REFRESH_INTERVAL = 40;
+    private static final int CACHE_EVICT_AGE = 60;
+    private static final boolean BENCH_LOG = Boolean.getBoolean("mcoo.irisaddon.benchLog");
+    private final Map<Long, CachedBeamTrace> beamCache = new HashMap<>();
+    private ClientLevel cachedLevel;
+    private int frameCounter;
+    private int cacheHitsFrame;
+    private int cacheMissesFrame;
+    private long benchStartNanos;
+    private int benchFrames;
+    private long benchFrameTimeAccumNanos;
+    private long lastFrameNanos;
 
     private final FloatBuffer matrixBuffer = BufferUtils.createFloatBuffer(16);
     private final FloatBuffer segUpload = BufferUtils.createFloatBuffer(SEG_TEX_W * SEG_TEX_H * 4);
@@ -253,7 +281,8 @@ public final class DynamicOpticalRayPass {
                     return 0;
                 }
                 ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
-                return int(floor(texelFetch(uVoxelTex, texel, 0).r * 255.0 + 0.5));
+                vec2 rg = texelFetch(uVoxelTex, texel, 0).rg;
+                return int(floor(rg.r * 255.0 + 0.5)) + (int(floor(rg.g * 255.0 + 0.5)) << 8);
             }
 
             bool isTransmissiveCode(int c) {
@@ -261,11 +290,11 @@ public final class DynamicOpticalRayPass {
             }
 
             bool nearTransmissiveBlock(vec3 p, vec3 rd) {
-                if (isTransmissiveCode(sampleWorldVoxel(p + rd * 0.04))
-                        || isTransmissiveCode(sampleWorldVoxel(p - rd * 0.04))) {
+                if (isTransmissiveCode(sampleWorldVoxel(p + rd * 0.06))
+                        || isTransmissiveCode(sampleWorldVoxel(p - rd * 0.06))) {
                     return true;
                 }
-                const float eps = 0.07;
+                const float eps = 0.13;
                 return isTransmissiveCode(sampleWorldVoxel(p + vec3(eps, 0.0, 0.0)))
                         || isTransmissiveCode(sampleWorldVoxel(p - vec3(eps, 0.0, 0.0)))
                         || isTransmissiveCode(sampleWorldVoxel(p + vec3(0.0, 0.0, eps)))
@@ -406,10 +435,18 @@ public final class DynamicOpticalRayPass {
                 if (tWin1 <= tWin0 + 1.0e-5) discard;
 
                 float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-                float dt = (tWin1 - tWin0) / 8.0;
+                // Adaptive quadrature: thin capsules (< 1.8 blocks) use 4 samples (2x faster),
+                // grazing/parallel sky chords use 8 samples -> zero rings & zero circles!
+                float winLen = tWin1 - tWin0;
+                int steps = (winLen < 1.8) ? 4 : 8;
+                float invSteps = 1.0 / float(steps);
+                float dt = winLen * invSteps;
                 vec3 accum = vec3(0.0);
                 for (int i = 0; i < 8; i++) {
-                    float t = mix(tWin0, tWin1, (float(i) + ign) / 8.0);
+                    if (i >= steps) {
+                        break;
+                    }
+                    float t = mix(tWin0, tWin1, (float(i) + ign) * invSteps);
                     vec3 p = camOrigin + rayDir * t;
                     float s = segLen > 1.0e-5 ? clamp(dot(p - p0, segDir) / segLen, 0.0, 1.0) : 0.0;
                     vec3 closest = p0 + segDir * (s * segLen);
@@ -504,7 +541,8 @@ public final class DynamicOpticalRayPass {
                     return 0;
                 }
                 ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
-                return int(floor(texelFetch(uVoxelTex, texel, 0).r * 255.0 + 0.5));
+                vec2 rg = texelFetch(uVoxelTex, texel, 0).rg;
+                return int(floor(rg.r * 255.0 + 0.5)) + (int(floor(rg.g * 255.0 + 0.5)) << 8);
             }
 
             bool isTransmissiveCode(int c) {
@@ -512,11 +550,11 @@ public final class DynamicOpticalRayPass {
             }
 
             bool nearTransmissiveBlock(vec3 p, vec3 rd) {
-                if (isTransmissiveCode(sampleWorldVoxel(p + rd * 0.04))
-                        || isTransmissiveCode(sampleWorldVoxel(p - rd * 0.04))) {
+                if (isTransmissiveCode(sampleWorldVoxel(p + rd * 0.06))
+                        || isTransmissiveCode(sampleWorldVoxel(p - rd * 0.06))) {
                     return true;
                 }
-                const float eps = 0.07;
+                const float eps = 0.13;
                 return isTransmissiveCode(sampleWorldVoxel(p + vec3(eps, 0.0, 0.0)))
                         || isTransmissiveCode(sampleWorldVoxel(p - vec3(eps, 0.0, 0.0)))
                         || isTransmissiveCode(sampleWorldVoxel(p + vec3(0.0, 0.0, eps)))
@@ -642,15 +680,72 @@ public final class DynamicOpticalRayPass {
             uniform sampler2D uRadianceTex;
             uniform sampler2D uSurfaceLitTex;
             uniform sampler2D uSceneColor;
+            uniform sampler2D uSceneDepth;
+            uniform mat4 uInvProj;
+            uniform int uReverseZ;
             uniform vec2 uResolution;
+            uniform vec2 uHalfRes;
             uniform float uMaxOpacity;
             uniform vec3 uFogColor;
             uniform int uSurfaceLightEnabled;
             uniform float uSurfaceLightIntensity;
 
+            float linearSceneDepth(vec2 uv) {
+                float d = texture(uSceneDepth, clamp(uv, vec2(0.0005), vec2(0.9995))).r;
+                float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
+                if (abs(d - farValue) <= 1.0e-7) {
+                    return 512.0;
+                }
+                float ndcZ = (uReverseZ != 0) ? (1.0 - d) * 2.0 - 1.0 : d * 2.0 - 1.0;
+                vec4 viewPos = uInvProj * vec4(uv * 2.0 - 1.0, ndcZ, 1.0);
+                if (viewPos.w <= 1.0e-6) {
+                    return 512.0;
+                }
+                return min(length(viewPos.xyz / viewPos.w), 512.0);
+            }
+
             void main() {
                 vec2 uv = gl_FragCoord.xy / uResolution;
-                vec3 radiance = texture(uRadianceTex, uv).rgb;
+                // 4-tap depth-aware bilateral upsample from half-res radiance & surface buffers:
+                // cuts GPU fillrate by 75% while preserving crisp full-res foreground block edges!
+                vec2 halfCoord = uv * uHalfRes - vec2(0.5);
+                vec2 baseCell = floor(halfCoord);
+                vec2 f = clamp(halfCoord - baseCell, vec2(0.0), vec2(1.0));
+                vec2 invHalf = 1.0 / max(uHalfRes, vec2(1.0));
+                vec2 uv00 = (baseCell + vec2(0.5, 0.5)) * invHalf;
+                vec2 uv10 = (baseCell + vec2(1.5, 0.5)) * invHalf;
+                vec2 uv01 = (baseCell + vec2(0.5, 1.5)) * invHalf;
+                vec2 uv11 = (baseCell + vec2(1.5, 1.5)) * invHalf;
+
+                float zCenter = linearSceneDepth(uv);
+                float depthScale = max(0.08 * zCenter, 0.25);
+                float w00 = (1.0 - f.x) * (1.0 - f.y)
+                        * exp(-abs(linearSceneDepth(uv00) - zCenter) / depthScale);
+                float w10 = f.x * (1.0 - f.y)
+                        * exp(-abs(linearSceneDepth(uv10) - zCenter) / depthScale);
+                float w01 = (1.0 - f.x) * f.y
+                        * exp(-abs(linearSceneDepth(uv01) - zCenter) / depthScale);
+                float w11 = f.x * f.y
+                        * exp(-abs(linearSceneDepth(uv11) - zCenter) / depthScale);
+                float wSum = w00 + w10 + w01 + w11;
+
+                vec3 radiance;
+                vec3 rawSpot;
+                if (wSum > 1.0e-4) {
+                    float invW = 1.0 / wSum;
+                    radiance = (texture(uRadianceTex, uv00).rgb * w00
+                            + texture(uRadianceTex, uv10).rgb * w10
+                            + texture(uRadianceTex, uv01).rgb * w01
+                            + texture(uRadianceTex, uv11).rgb * w11) * invW;
+                    rawSpot = (texture(uSurfaceLitTex, uv00).rgb * w00
+                            + texture(uSurfaceLitTex, uv10).rgb * w10
+                            + texture(uSurfaceLitTex, uv01).rgb * w01
+                            + texture(uSurfaceLitTex, uv11).rgb * w11) * invW;
+                } else {
+                    radiance = texture(uRadianceTex, uv).rgb;
+                    rawSpot = texture(uSurfaceLitTex, uv).rgb;
+                }
+
                 float peak = max(max(radiance.r, radiance.g), radiance.b);
                 float minc = min(min(radiance.r, radiance.g), radiance.b);
                 float saturation = (peak - minc) / max(peak, 1.0e-4);
@@ -659,7 +754,7 @@ public final class DynamicOpticalRayPass {
 
                 vec3 litDelta = vec3(0.0);
                 if (uSurfaceLightEnabled != 0) {
-                    vec3 spotLight = texture(uSurfaceLitTex, uv).rgb * uSurfaceLightIntensity;
+                    vec3 spotLight = rawSpot * uSurfaceLightIntensity;
                     vec3 sceneCol = texture(uSceneColor, uv).rgb;
                     float sceneLuma = max(dot(sceneCol, vec3(0.2126, 0.7152, 0.0722)), 1.0e-4);
                     vec3 surfaceTint = clamp(sceneCol / max(sceneLuma, 0.045),
@@ -689,6 +784,116 @@ public final class DynamicOpticalRayPass {
         splatCount = 0;
         debugWaterSplats = 0;
         debugAllSplats = 0;
+        cacheHitsFrame = 0;
+        cacheMissesFrame = 0;
+        frameCounter++;
+        if ((frameCounter & 31) == 0 && !beamCache.isEmpty()) {
+            Iterator<Map.Entry<Long, CachedBeamTrace>> it = beamCache.entrySet().iterator();
+            while (it.hasNext()) {
+                if (frameCounter - it.next().getValue().lastUsedFrame > CACHE_EVICT_AGE) {
+                    it.remove();
+                }
+            }
+        }
+    }
+
+    private static final class CachedBeamTrace {
+        long voxelGen;
+        long entityHash;
+        int lastTracedFrame;
+        int lastUsedFrame;
+        int segCount;
+        int splatCount;
+        float[] worldSegs;
+        float[] worldSplats;
+    }
+
+    private static long computeBeamKey(VolumetricBeam beam, int rayCount, float edgeSharpness,
+                                       boolean surfaceLightEnabled) {
+        long h = 0xCBF29CE484222325L;
+        h = mixHash(h, Math.round(beam.originX() * 1000.0));
+        h = mixHash(h, Math.round(beam.originY() * 1000.0));
+        h = mixHash(h, Math.round(beam.originZ() * 1000.0));
+        Vector3f ax = beam.axis();
+        h = mixHash(h, Math.round(ax.x * 10000.0f));
+        h = mixHash(h, Math.round(ax.y * 10000.0f));
+        h = mixHash(h, Math.round(ax.z * 10000.0f));
+        h = mixHash(h, Math.round(beam.range() * 100.0f));
+        h = mixHash(h, Math.round(beam.angleDeg() * 100.0f));
+        h = mixHash(h, Math.round(beam.startOffset() * 1000.0f));
+        h = mixHash(h, Math.round(beam.baseR() * 1000.0f));
+        h = mixHash(h, Math.round(beam.baseG() * 1000.0f));
+        h = mixHash(h, Math.round(beam.baseB() * 1000.0f));
+        h = mixHash(h, Math.round(beam.brightness() * 1000.0f));
+        h = mixHash(h, Math.round(IrisAddonConfig.beamIntensity() * 1000.0f));
+        h = mixHash(h, rayCount);
+        h = mixHash(h, Math.round(edgeSharpness * 1000.0f));
+        h = mixHash(h, surfaceLightEnabled ? 1L : 0L);
+        h = mixHash(h, beam.ignoreRootEntityId());
+        return h;
+    }
+
+    private static long mixHash(long h, long v) {
+        return (h ^ v) * 0x100000001B3L;
+    }
+
+    private static long computeEntityPoseHash(ClientLevel level, AABB bounds, int ignoreRoot) {
+        if (!IrisAddonConfig.beamEntityOcclusionEnabled() || level == null) {
+            return 0L;
+        }
+        List<Entity> list = level.getEntities((Entity) null, bounds, e -> {
+            if (e == null || e.isRemoved() || e.isSpectator() || e.isInvisible()) {
+                return false;
+            }
+            if (e instanceof Display || e instanceof Interaction) {
+                return false;
+            }
+            return ignoreRoot < 0 || e.getRootVehicle().getId() != ignoreRoot;
+        });
+        if (list.isEmpty()) {
+            return 0L;
+        }
+        long h = 0x9E3779B97F4A7C15L;
+        for (Entity e : list) {
+            h = mixHash(h, e.getId());
+            h = mixHash(h, Math.round(e.getX() * 100.0));
+            h = mixHash(h, Math.round(e.getY() * 100.0));
+            h = mixHash(h, Math.round(e.getZ() * 100.0));
+            h = mixHash(h, Math.round(e.getYRot() * 10.0f));
+            h = mixHash(h, Math.round(e.getXRot() * 10.0f));
+            if (e instanceof LivingEntity living) {
+                h = mixHash(h, Math.round(living.yBodyRot * 10.0f));
+                h = mixHash(h, Math.round(living.walkAnimation.position() * 100.0f));
+                h = mixHash(h, Math.round(living.attackAnim * 100.0f));
+            }
+        }
+        return h;
+    }
+
+    private void replayCached(CachedBeamTrace cached) {
+        int copySegs = Math.min(cached.segCount, MAX_SEGMENTS - segmentCount);
+        for (int i = 0; i < copySegs; i++) {
+            int src = i * SEG_STRIDE;
+            int dst = segmentCount * SEG_STRIDE;
+            System.arraycopy(cached.worldSegs, src, segments, dst, SEG_STRIDE);
+            segments[dst] -= eyeX;
+            segments[dst + 1] -= eyeY;
+            segments[dst + 2] -= eyeZ;
+            segments[dst + 4] -= eyeX;
+            segments[dst + 5] -= eyeY;
+            segments[dst + 6] -= eyeZ;
+            segmentCount++;
+        }
+        int copySplats = Math.min(cached.splatCount, MAX_SPLATS - splatCount);
+        for (int i = 0; i < copySplats; i++) {
+            int src = i * SPLAT_STRIDE;
+            int dst = splatCount * SPLAT_STRIDE;
+            System.arraycopy(cached.worldSplats, src, splats, dst, SPLAT_STRIDE);
+            splats[dst] -= eyeX;
+            splats[dst + 1] -= eyeY;
+            splats[dst + 2] -= eyeZ;
+            splatCount++;
+        }
     }
 
     public boolean hasGeometry() {
@@ -984,6 +1189,31 @@ public final class DynamicOpticalRayPass {
         eyeY = (float) eye.y;
         eyeZ = (float) eye.z;
 
+        if (level != cachedLevel) {
+            beamCache.clear();
+            cachedLevel = level;
+        }
+        int rayCountCfg = IrisAddonConfig.beamOpticalRays();
+        float edgeSharpCfg = Math.max(0.30f, Math.min(0.92f, IrisAddonConfig.beamEdgeSharpness()));
+        boolean surfEnabledCfg = IrisAddonConfig.beamSurfaceLightEnabled();
+        long voxelGen = voxelGrid.modificationGeneration();
+        AABB entityBounds = BeamEntityOccluder.coneBounds(beam).inflate(8.0);
+        long entityHash = computeEntityPoseHash(level, entityBounds, beam.ignoreRootEntityId());
+        long beamKey = computeBeamKey(beam, rayCountCfg, edgeSharpCfg, surfEnabledCfg);
+        CachedBeamTrace cached = beamCache.get(beamKey);
+        if (cached != null
+                && cached.voxelGen == voxelGen
+                && cached.entityHash == entityHash
+                && (frameCounter - cached.lastTracedFrame) < CACHE_REFRESH_INTERVAL) {
+            cached.lastUsedFrame = frameCounter;
+            replayCached(cached);
+            cacheHitsFrame++;
+            return;
+        }
+        cacheMissesFrame++;
+        int segStartIdx = segmentCount;
+        int splatStartIdx = splatCount;
+
         TraceContext c = ctx;
         c.beam = beam;
         c.level = level;
@@ -1094,6 +1324,48 @@ public final class DynamicOpticalRayPass {
             c.currentRaySegments = 0;
             traceInitialState(c, st);
         }
+
+        // Snapshot traced segments/splats in world-space for stationary beam reuse.
+        int addedSegs = segmentCount - segStartIdx;
+        int addedSplats = splatCount - splatStartIdx;
+        if (beamCache.size() >= MAX_CACHED_BEAMS && !beamCache.containsKey(beamKey)) {
+            beamCache.clear();
+        }
+        CachedBeamTrace store = cached != null ? cached : new CachedBeamTrace();
+        store.voxelGen = voxelGen;
+        store.entityHash = entityHash;
+        store.lastTracedFrame = frameCounter;
+        store.lastUsedFrame = frameCounter;
+        store.segCount = addedSegs;
+        store.splatCount = addedSplats;
+        int segFloats = addedSegs * SEG_STRIDE;
+        if (store.worldSegs == null || store.worldSegs.length < segFloats) {
+            store.worldSegs = new float[Math.max(segFloats, 1)];
+        }
+        for (int i = 0; i < addedSegs; i++) {
+            int src = (segStartIdx + i) * SEG_STRIDE;
+            int dst = i * SEG_STRIDE;
+            System.arraycopy(segments, src, store.worldSegs, dst, SEG_STRIDE);
+            store.worldSegs[dst] += eyeX;
+            store.worldSegs[dst + 1] += eyeY;
+            store.worldSegs[dst + 2] += eyeZ;
+            store.worldSegs[dst + 4] += eyeX;
+            store.worldSegs[dst + 5] += eyeY;
+            store.worldSegs[dst + 6] += eyeZ;
+        }
+        int splatFloats = addedSplats * SPLAT_STRIDE;
+        if (store.worldSplats == null || store.worldSplats.length < splatFloats) {
+            store.worldSplats = new float[Math.max(splatFloats, 1)];
+        }
+        for (int i = 0; i < addedSplats; i++) {
+            int src = (splatStartIdx + i) * SPLAT_STRIDE;
+            int dst = i * SPLAT_STRIDE;
+            System.arraycopy(splats, src, store.worldSplats, dst, SPLAT_STRIDE);
+            store.worldSplats[dst] += eyeX;
+            store.worldSplats[dst + 1] += eyeY;
+            store.worldSplats[dst + 2] += eyeZ;
+        }
+        beamCache.put(beamKey, store);
     }
 
     // ==================================================================
@@ -1647,7 +1919,7 @@ public final class DynamicOpticalRayPass {
             // - wider beams assign every ray a unique golden-ratio continuous wavelength in [0, 1].
             boolean narrow = c.tanHalf < 0.12f || c.rayCount <= 64;
             if (narrow) {
-                final int bandCount = 11;
+                final int bandCount = 7;
                 boolean any = false;
                 for (int band = 0; band < bandCount; band++) {
                     double tSpec = (band + 0.5) / bandCount;
@@ -2240,7 +2512,11 @@ public final class DynamicOpticalRayPass {
             uCompRadianceTex = GlStateManager._glGetUniformLocation(programComposite, "uRadianceTex");
             uCompSurfaceLitTex = GlStateManager._glGetUniformLocation(programComposite, "uSurfaceLitTex");
             uCompSceneColor = GlStateManager._glGetUniformLocation(programComposite, "uSceneColor");
+            uCompSceneDepth = GlStateManager._glGetUniformLocation(programComposite, "uSceneDepth");
+            uCompInvProj = GlStateManager._glGetUniformLocation(programComposite, "uInvProj");
+            uCompReverseZ = GlStateManager._glGetUniformLocation(programComposite, "uReverseZ");
             uCompResolution = GlStateManager._glGetUniformLocation(programComposite, "uResolution");
+            uCompHalfRes = GlStateManager._glGetUniformLocation(programComposite, "uHalfRes");
             uCompMaxOpacity = GlStateManager._glGetUniformLocation(programComposite, "uMaxOpacity");
             uCompFogColor = GlStateManager._glGetUniformLocation(programComposite, "uFogColor");
             uCompSurfaceLightEnabled = GlStateManager._glGetUniformLocation(programComposite, "uSurfaceLightEnabled");
@@ -2259,8 +2535,10 @@ public final class DynamicOpticalRayPass {
                     || uSurfResolution < 0 || uSurfReverseZ < 0 || uSurfInvProj < 0
                     || uSurfInvView < 0 || uSurfTime < 0 || uSurfCamWorld < 0
                     || uCompRadianceTex < 0 || uCompSurfaceLitTex < 0 || uCompSceneColor < 0
-                    || uCompResolution < 0 || uCompMaxOpacity < 0 || uCompFogColor < 0
-                    || uCompSurfaceLightEnabled < 0 || uCompSurfaceLightIntensity < 0) {
+                    || uCompSceneDepth < 0 || uCompInvProj < 0 || uCompReverseZ < 0
+                    || uCompResolution < 0 || uCompHalfRes < 0 || uCompMaxOpacity < 0
+                    || uCompFogColor < 0 || uCompSurfaceLightEnabled < 0
+                    || uCompSurfaceLightIntensity < 0) {
                 throw new IllegalStateException("dynamic optical shader uniform missing");
             }
 
@@ -2476,10 +2754,11 @@ public final class DynamicOpticalRayPass {
         if (!ensureInitialized()) {
             return;
         }
-        // Full resolution for secondary bounced/refracted beams so foreground blocks standing
-        // inside reflected/refracted beams have ZERO 2x2 blocky edge jaggies!
-        int halfW = width;
-        int halfH = height;
+        // Half-resolution for secondary bounced/refracted beams (75% less GPU fillrate!),
+        // paired with a 4-tap depth-aware bilateral upsample in Pass 3 so foreground blocks
+        // keep razor-sharp full-res edges with zero 2x2 jaggies!
+        int halfW = Math.max(1, (width + 1) / 2);
+        int halfH = Math.max(1, (height + 1) / 2);
         try {
             ensureTargets(halfW, halfH);
         } catch (Throwable throwable) {
@@ -2634,16 +2913,45 @@ public final class DynamicOpticalRayPass {
             GL20.glUniform1i(uCompRadianceTex, 3);
             GL20.glUniform1i(uCompSurfaceLitTex, 7);
             GL20.glUniform1i(uCompSceneColor, 4);
+            GL20.glUniform1i(uCompSceneDepth, 0);
+            matrixBuffer.clear();
+            inverseProjection.get(matrixBuffer);
+            GL20.glUniformMatrix4fv(uCompInvProj, false, matrixBuffer);
+            GL20.glUniform1i(uCompReverseZ, reverseZ ? 1 : 0);
             GL20.glUniform2f(uCompResolution, (float) width, (float) height);
+            GL20.glUniform2f(uCompHalfRes, (float) halfW, (float) halfH);
             GL20.glUniform1f(uCompMaxOpacity, IrisAddonConfig.beamMaxOpacity());
             GL20.glUniform3f(uCompFogColor, fogColor.x, fogColor.y, fogColor.z);
             boolean surfaceOn = sceneColorAvailable && IrisAddonConfig.beamSurfaceLightEnabled();
             if (!loggedFirstComposite) {
                 loggedFirstComposite = true;
                 LOGGER.info("DynamicOpticalRayPass 首次合成：segments={} splats={} (waterSplats={}) "
-                                + "sceneColorAvailable={} surfaceOn={} halfTarget={}x{}",
+                                + "sceneColorAvailable={} surfaceOn={} halfTarget={}x{} full={}x{}",
                         segmentCount, splatCount, debugWaterSplats, sceneColorAvailable,
-                        surfaceOn, halfW, halfH);
+                        surfaceOn, halfW, halfH, width, height);
+            }
+            if (BENCH_LOG) {
+                long now = System.nanoTime();
+                if (lastFrameNanos > 0L) {
+                    benchFrameTimeAccumNanos += (now - lastFrameNanos);
+                    benchFrames++;
+                }
+                lastFrameNanos = now;
+                if (benchStartNanos == 0L) {
+                    benchStartNanos = now;
+                } else if (now - benchStartNanos >= 2_000_000_000L && benchFrames > 0) {
+                    double avgMs = (benchFrameTimeAccumNanos / (double) benchFrames) * 1.0e-6;
+                    Minecraft mc = Minecraft.getInstance();
+                    int mcFps = mc != null ? mc.getFps() : (int) Math.round(1000.0 / Math.max(0.1, avgMs));
+                    LOGGER.info("[BENCH] fps={} avgFrameMs={} dynSegs={} dynSplats={} "
+                                    + "cacheHits={} cacheMisses={} halfTarget={}x{} full={}x{}",
+                            mcFps, String.format(java.util.Locale.ROOT, "%.2f", avgMs),
+                            segmentCount, splatCount, cacheHitsFrame, cacheMissesFrame,
+                            halfW, halfH, width, height);
+                    benchStartNanos = now;
+                    benchFrames = 0;
+                    benchFrameTimeAccumNanos = 0L;
+                }
             }
             GL20.glUniform1i(uCompSurfaceLightEnabled, surfaceOn ? 1 : 0);
             GL20.glUniform1f(uCompSurfaceLightIntensity,

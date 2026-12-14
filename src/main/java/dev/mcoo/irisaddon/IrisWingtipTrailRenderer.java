@@ -138,7 +138,8 @@ public final class IrisWingtipTrailRenderer {
                     return 0;
                 }
                 ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
-                return int(floor(texelFetch(uVoxelTex, texel, 0).r * 255.0 + 0.5));
+                vec2 rg = texelFetch(uVoxelTex, texel, 0).rg;
+                return int(floor(rg.r * 255.0 + 0.5)) + (int(floor(rg.g * 255.0 + 0.5)) << 8);
             }
 
             float effectiveSceneDist(vec2 screenUv, vec3 camOrigin) {
@@ -393,7 +394,8 @@ public final class IrisWingtipTrailRenderer {
                     return 0;
                 }
                 ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
-                return int(floor(texelFetch(uVoxelTex, texel, 0).r * 255.0 + 0.5));
+                vec2 rg = texelFetch(uVoxelTex, texel, 0).rg;
+                return int(floor(rg.r * 255.0 + 0.5)) + (int(floor(rg.g * 255.0 + 0.5)) << 8);
             }
 
             float effectiveSceneDist(vec2 screenUv, vec3 camOrigin) {

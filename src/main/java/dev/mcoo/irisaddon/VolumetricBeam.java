@@ -34,8 +34,9 @@ import org.joml.Vector4f;
  *       会以 Gram-Schmidt 正交化后使用，确保 CPU 遮挡与 GPU 体积渲染坐标系完全一致。</li>
  *   <li>{@code clipPlane2}：可选第二世界空间裁剪平面（{@code dot(pWorld, n2) + d2 >= 0}），
  *       v1.10.2 让玻璃内部光束同时被入射面与出射面两个平面干净裁剪；默认 {@code null}；</li>
- *   <li>{@code glassInterior}：玻璃内部折射光束标记（默认 {@code false}），用于跳过表面光斑
- *       并启用克制的光学玻璃内部辉光。</li>
+ *   <li>{@code glassInterior}：玻璃内部折射光束标记（默认 {@code false}），启用克制的
+ *       光学玻璃内部辉光，并允许其 deferred {@code surfaceLight} 照亮紧贴玻璃背后的墙面
+ *       （v1.10.4；不再因 {@code uClipPlane2} 误差裁掉贴墙光斑）。</li>
  * </ul>
  *
  * <p>{@code ux/uy} 归一化坐标基（{@code side, side2}）由 {@link #basis()} 统一提供，

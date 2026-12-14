@@ -47,6 +47,11 @@ import org.joml.Vector4f;
  * <p>v1.10.3：按真实斜截椭圆（入射面中心偏移 {@code P_center = P_hit + tHat*(dFar-dNear)/2}）
  * 对齐每一次折射/反射/TIR 与玻璃内部段；有限大小玻璃块不再被无限平面切割主光束，玻璃子束
  * 严格限制在实际暴露玻璃面内；棱镜出射升级为 5 条连续物理色散光谱带。</p>
+ *
+ * <p>v1.10.4：原版镜面方块白名单（金属块 / 石英方块 / 平滑与磨制方块，其余方块反射率为 0）。
+ * 空气→镜面方块输出真实镜像反射光锥（最多 2 次镜面弹射）；紧贴玻璃背后的非反射墙不再产生
+ * 墙面反射，而由玻璃内部段的 surfaceLight 直接照亮（支持染色玻璃色调）；镜面墙则形成真实
+ * 镀银玻璃镜：精确镜像光锥反射回玻璃内部并按斯涅尔定律再次折射出射。</p>
  */
 public final class BeamRefractionHelper {
     private static final int MAX_AXIS_STEPS = 128;
@@ -73,11 +78,25 @@ public final class BeamRefractionHelper {
     private static final int CODE_WATER = 19;
 
     private static final Map<Block, Byte> GLASS_CACHE = new ConcurrentHashMap<>();
+    private static final Map<Block, SpecularProps> SPECULAR_CACHE = new ConcurrentHashMap<>();
+    private static final SpecularProps SPECULAR_NONE =
+            new SpecularProps(0.0f, 1.0f, 1.0f, 1.0f);
 
     private enum TraceType {
         AIR_TO_WATER,
         WATER_TO_AIR,
-        GLASS_TRANSITION
+        GLASS_TRANSITION,
+        AIR_TO_MIRROR
+    }
+
+    /** v1.10.4: vanilla-only mirror material (metallic / quartz / smooth-polished blocks). */
+    private record SpecularProps(float reflectivity, float tintR, float tintG, float tintB) {
+    }
+
+    /** Bounding rectangle of the connected exposed specular block face containing the hit cell. */
+    private record SpecularFace(float uMin, float uMax, float vMin, float vMax,
+                                float halfU, float halfV, Vector3f center,
+                                Vector3f uAxis, Vector3f vAxis) {
     }
 
     private record AxisTrace(TraceType type,
@@ -89,7 +108,9 @@ public final class BeamRefractionHelper {
                              Vector3f exitNormal,
                              float tintR, float tintG, float tintB,
                              int exitCode,
-                             int entryCellX, int entryCellY, int entryCellZ) {
+                             int entryCellX, int entryCellY, int entryCellZ,
+                             int exitCellX, int exitCellY, int exitCellZ,
+                             SpecularProps specular) {
     }
 
     /** Exact ellipse where a cone cuts an interface plane, plus the incidence-plane axes. */
@@ -129,7 +150,8 @@ public final class BeamRefractionHelper {
                              Vector3f exitPoint,
                              Vector3f exitNormal,
                              int nextCode,
-                             float tintR, float tintG, float tintB) {
+                             float tintR, float tintG, float tintB,
+                             int exitCellX, int exitCellY, int exitCellZ) {
     }
 
     private record PrismResult(Vector3f direction, float tanHalf, boolean tir, float aspectY) {
@@ -176,6 +198,7 @@ public final class BeamRefractionHelper {
             case AIR_TO_WATER -> expandAirToWater(beam, trace, primaryNorm, out, maxTotal);
             case WATER_TO_AIR -> expandWaterToAir(beam, trace, primaryNorm, out, maxTotal);
             case GLASS_TRANSITION -> expandGlassTransition(beam, trace, level, primaryNorm, out, maxTotal);
+            case AIR_TO_MIRROR -> expandAirToMirror(beam, trace, level, primaryNorm, out, maxTotal);
         }
     }
 
@@ -300,6 +323,325 @@ public final class BeamRefractionHelper {
     }
 
     // ------------------------------------------------------------------
+    // Air -> vanilla specular block mirror (metallic / quartz / smooth-polished)
+    // ------------------------------------------------------------------
+
+    private static void expandAirToMirror(VolumetricBeam beam, AxisTrace trace, ClientLevel level,
+                                          float primaryNorm, List<VolumetricBeam> out,
+                                          int maxTotal) {
+        // Keep the primary beam unclipped: GPU occlusion cuts it cleanly at the opaque
+        // face and casts surfaceLight onto the metal / quartz wall, and finite 1x1
+        // blocks never slice an infinite plane through surrounding air.
+        addCapped(out, beam, maxTotal);
+        VolumetricBeam first = emitMirrorReflection(beam, trace, level, primaryNorm, out, maxTotal);
+        if (first != null) {
+            followMirrorBounces(first, level, primaryNorm, out, maxTotal, 1);
+        }
+    }
+
+    private static VolumetricBeam emitMirrorReflection(VolumetricBeam beam, AxisTrace trace,
+                                                        ClientLevel level, float primaryNorm,
+                                                        List<VolumetricBeam> out, int maxTotal) {
+        SpecularProps spec = trace.specular();
+        if (spec == null || !(spec.reflectivity() > 0.0f)) {
+            return null;
+        }
+        Vector3f incident = new Vector3f(beam.axis()).normalize();
+        Vector3f normal = new Vector3f(trace.normalIncident()).normalize();
+        Vector3f sideHint = safeCross(incident, normal, beam);
+        float tanHalf = beam.tanHalf();
+        double hitDist = trace.hitDist();
+        float remainingRange = Math.max(1.0f, (float) (beam.range() - hitDist));
+        float baseR = clamp01(beam.baseR() * spec.tintR());
+        float baseG = clamp01(beam.baseG() * spec.tintG());
+        float baseB = clamp01(beam.baseB() * spec.tintB());
+        float reflBrightness = beam.brightness() * spec.reflectivity() * 0.85f;
+
+        SpecularFace face = scanSpecularFace(level, trace.entryCellX(), trace.entryCellY(),
+                trace.entryCellZ(), normal, trace.point());
+        InterfaceEllipse incomingEllipse = circularIncomingEllipse(incident, tanHalf,
+                beam.startOffset(), hitDist, trace.point(), normal, sideHint);
+        double footprintU = support(incomingEllipse, face.uAxis);
+        double footprintV = support(incomingEllipse, face.vAxis);
+        float hitU = trace.point().dot(face.uAxis);
+        float hitV = trace.point().dot(face.vAxis);
+        boolean fullMirrorWall = (face.uMin <= hitU - footprintU + 0.20)
+                && (face.uMax >= hitU + footprintU - 0.20)
+                && (face.vMin <= hitV - footprintV + 0.20)
+                && (face.vMax >= hitV + footprintV - 0.20);
+
+        Vector3f reflectDir = reflect(incident, normal);
+        Vector3f originPoint;
+        float startOffsetRefl;
+        if (fullMirrorWall) {
+            originPoint = new Vector3f(trace.point());
+            startOffsetRefl = (float) (-(hitDist - beam.startOffset()));
+        } else {
+            float mouthRadius = Math.max(0.001f,
+                    tanHalf * (float) (hitDist - beam.startOffset()));
+            float apertureR = Math.max(0.02f,
+                    Math.min(mouthRadius, Math.min(face.halfU, face.halfV) * 0.92f));
+            float centerU = clamp(hitU, face.uMin + apertureR, face.uMax - apertureR);
+            float centerV = clamp(hitV, face.vMin + apertureR, face.vMax - apertureR);
+            originPoint = new Vector3f(trace.point())
+                    .fma(centerU - hitU, face.uAxis)
+                    .fma(centerV - hitV, face.vAxis);
+            startOffsetRefl = -apertureR / Math.max(tanHalf, 1.0e-4f);
+        }
+        Vector4f mirrorAirSide = clipPlane(originPoint, normal, SURFACE_OVERLAP);
+        VolumetricBeam reflected = new VolumetricBeam(
+                originPoint.x, originPoint.y, originPoint.z,
+                reflectDir, remainingRange, angleDegFromTanHalf(tanHalf), startOffsetRefl,
+                baseR, baseG, baseB, reflBrightness,
+                null, beam.ignoreRootEntityId(), false, mirrorAirSide,
+                (float) (beam.axialPathOffset() + hitDist), beam.totalRange(), primaryNorm,
+                1.0f, sideHint);
+        if (!addCapped(out, reflected, maxTotal)) {
+            return null;
+        }
+        return reflected;
+    }
+
+    /** Follow the emitted mirror beam for up to two specular bounces in total. */
+    private static void followMirrorBounces(VolumetricBeam reflected, ClientLevel level,
+                                            float primaryNorm, List<VolumetricBeam> out,
+                                            int maxTotal, int bouncesLeft) {
+        if (bouncesLeft <= 0) {
+            return;
+        }
+        VolumetricBeam probe = shiftedForTrace(reflected, 1.0e-3f);
+        if (probe == null) {
+            return;
+        }
+        AxisTrace next = traceAxis(probe, level);
+        if (next == null || next.type() != TraceType.AIR_TO_MIRROR) {
+            return;
+        }
+        VolumetricBeam bounce = emitMirrorReflection(probe, next, level, primaryNorm,
+                out, maxTotal);
+        if (bounce != null) {
+            followMirrorBounces(bounce, level, primaryNorm, out, maxTotal, bouncesLeft - 1);
+        }
+    }
+
+    private static VolumetricBeam shiftedForTrace(VolumetricBeam beam, float shift) {
+        if (!(beam.range() > shift)) {
+            return null;
+        }
+        Vector3f axis = new Vector3f(beam.axis()).normalize();
+        return new VolumetricBeam(
+                beam.originX() + axis.x * shift,
+                beam.originY() + axis.y * shift,
+                beam.originZ() + axis.z * shift,
+                axis, beam.range() - shift, beam.angleDeg(), beam.startOffset() - shift,
+                beam.baseR(), beam.baseG(), beam.baseB(), beam.brightness(),
+                beam.occlusion(), beam.ignoreRootEntityId(), beam.underwater(),
+                beam.clipPlane(), beam.axialPathOffset() + shift, beam.totalRange(),
+                beam.normOverride(), beam.aspectY(), beam.sideHint(),
+                beam.clipPlane2(), beam.glassInterior());
+    }
+
+    /**
+     * v1.10.4: vanilla-only specular block whitelist. Only minecraft: metallic blocks,
+     * quartz blocks, and smooth / polished blocks reflect; every other block returns
+     * reflectivity 0 (normal matte wall, illuminated only by surfaceLight).
+     */
+    private static SpecularProps specularProps(ClientLevel level, int x, int y, int z,
+                                               BlockPos.MutableBlockPos pos) {
+        pos.set(x, y, z);
+        return specularProps(level.getBlockState(pos).getBlock());
+    }
+
+    private static SpecularProps specularProps(Block block) {
+        if (block == null) {
+            return SPECULAR_NONE;
+        }
+        SpecularProps cached = SPECULAR_CACHE.get(block);
+        if (cached != null) {
+            return cached;
+        }
+        SpecularProps props = classifySpecular(block);
+        SPECULAR_CACHE.put(block, props);
+        return props;
+    }
+
+    private static SpecularProps classifySpecular(Block block) {
+        Identifier id = BuiltInRegistries.BLOCK.getKey(block);
+        if (id == null || !Identifier.DEFAULT_NAMESPACE.equals(id.getNamespace())) {
+            return SPECULAR_NONE;
+        }
+        String path = id.getPath();
+        // 1. Metallic blocks (raw / weathered / oxidized are rough -> 0.0).
+        switch (path) {
+            case "iron_block":
+                return new SpecularProps(0.86f, 0.96f, 0.98f, 1.00f);
+            case "gold_block":
+                return new SpecularProps(0.88f, 1.00f, 0.88f, 0.56f);
+            case "diamond_block":
+                return new SpecularProps(0.90f, 0.76f, 0.96f, 1.00f);
+            case "emerald_block":
+                return new SpecularProps(0.82f, 0.68f, 1.00f, 0.78f);
+            case "netherite_block":
+                return new SpecularProps(0.62f, 0.78f, 0.76f, 0.80f);
+            case "copper_block":
+            case "waxed_copper_block":
+            case "cut_copper":
+            case "waxed_cut_copper":
+            case "chiseled_copper":
+            case "waxed_chiseled_copper":
+                return new SpecularProps(0.78f, 1.00f, 0.76f, 0.62f);
+            case "exposed_copper":
+            case "waxed_exposed_copper":
+            case "exposed_cut_copper":
+            case "waxed_exposed_cut_copper":
+            case "exposed_chiseled_copper":
+            case "waxed_exposed_chiseled_copper":
+                return new SpecularProps(0.48f, 0.92f, 0.78f, 0.68f);
+            default:
+                break;
+        }
+        // 2. Quartz blocks.
+        switch (path) {
+            case "quartz_block":
+            case "quartz_pillar":
+            case "chiseled_quartz_block":
+            case "quartz_bricks":
+                return new SpecularProps(0.68f, 1.00f, 0.99f, 0.96f);
+            case "smooth_quartz":
+                return new SpecularProps(0.74f, 1.00f, 0.99f, 0.96f);
+            default:
+                break;
+        }
+        // 3. Smooth & polished blocks.
+        switch (path) {
+            case "smooth_stone":
+            case "smooth_sandstone":
+            case "smooth_red_sandstone":
+            case "smooth_basalt":
+                return new SpecularProps(0.60f, 0.98f, 0.98f, 0.98f);
+            case "polished_granite":
+            case "polished_diorite":
+            case "polished_andesite":
+            case "polished_deepslate":
+            case "polished_blackstone":
+            case "polished_blackstone_bricks":
+            case "polished_basalt":
+            case "polished_tuff":
+                return new SpecularProps(0.58f, 0.96f, 0.97f, 0.98f);
+            default:
+                break;
+        }
+        return SPECULAR_NONE;
+    }
+
+    /** Scan up to ±8 blocks of the connected exposed specular face containing the hit cell. */
+    private static SpecularFace scanSpecularFace(ClientLevel level, int entryCellX,
+                                                 int entryCellY, int entryCellZ,
+                                                 Vector3f normalOut, Vector3f point) {
+        Vector3f uAxis;
+        Vector3f vAxis;
+        if (Math.abs(normalOut.x) > 0.5f) {
+            uAxis = new Vector3f(0.0f, 1.0f, 0.0f);
+            vAxis = new Vector3f(0.0f, 0.0f, 1.0f);
+        } else if (Math.abs(normalOut.y) > 0.5f) {
+            uAxis = new Vector3f(1.0f, 0.0f, 0.0f);
+            vAxis = new Vector3f(0.0f, 0.0f, 1.0f);
+        } else {
+            uAxis = new Vector3f(1.0f, 0.0f, 0.0f);
+            vAxis = new Vector3f(0.0f, 1.0f, 0.0f);
+        }
+        int ux = Math.round(uAxis.x);
+        int uy = Math.round(uAxis.y);
+        int uz = Math.round(uAxis.z);
+        int vx = Math.round(vAxis.x);
+        int vy = Math.round(vAxis.y);
+        int vz = Math.round(vAxis.z);
+        int nx = Math.round(normalOut.x);
+        int ny = Math.round(normalOut.y);
+        int nz = Math.round(normalOut.z);
+        int baseU = entryCellX * ux + entryCellY * uy + entryCellZ * uz;
+        int baseV = entryCellX * vx + entryCellY * vy + entryCellZ * vz;
+
+        int minDu = 0;
+        int maxDu = 0;
+        int minDv = 0;
+        int maxDv = 0;
+        boolean[] seen = new boolean[17 * 17];
+        int[] queueDu = new int[17 * 17];
+        int[] queueDv = new int[17 * 17];
+        int head = 0;
+        int tail = 0;
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        if (isExposedSpecularFace(level, entryCellX, entryCellY, entryCellZ,
+                nx, ny, nz, pos)) {
+            int idx = 8 * 17 + 8;
+            seen[idx] = true;
+            queueDu[tail] = 0;
+            queueDv[tail] = 0;
+            tail++;
+        } else {
+            minDu = maxDu = minDv = maxDv = 0;
+        }
+        int[] stepU = {1, -1, 0, 0};
+        int[] stepV = {0, 0, 1, -1};
+        while (head < tail) {
+            int du = queueDu[head];
+            int dv = queueDv[head];
+            head++;
+            minDu = Math.min(minDu, du);
+            maxDu = Math.max(maxDu, du);
+            minDv = Math.min(minDv, dv);
+            maxDv = Math.max(maxDv, dv);
+            for (int dir = 0; dir < 4; dir++) {
+                int ndu = du + stepU[dir];
+                int ndv = dv + stepV[dir];
+                if (ndu < -8 || ndu > 8 || ndv < -8 || ndv > 8) {
+                    continue;
+                }
+                int nidx = (ndu + 8) * 17 + (ndv + 8);
+                if (seen[nidx]) {
+                    continue;
+                }
+                int cx = entryCellX + ndu * ux + ndv * vx;
+                int cy = entryCellY + ndu * uy + ndv * vy;
+                int cz = entryCellZ + ndu * uz + ndv * vz;
+                if (!isExposedSpecularFace(level, cx, cy, cz, nx, ny, nz, pos)) {
+                    continue;
+                }
+                seen[nidx] = true;
+                queueDu[tail] = ndu;
+                queueDv[tail] = ndv;
+                tail++;
+            }
+        }
+        float uMin = baseU + minDu;
+        float uMax = baseU + maxDu + 1.0f;
+        float vMin = baseV + minDv;
+        float vMax = baseV + maxDv + 1.0f;
+        float halfU = 0.5f * (uMax - uMin);
+        float halfV = 0.5f * (vMax - vMin);
+        float hitU = point.dot(uAxis);
+        float hitV = point.dot(vAxis);
+        float centerU = 0.5f * (uMin + uMax);
+        float centerV = 0.5f * (vMin + vMax);
+        Vector3f center = new Vector3f(point)
+                .fma(centerU - hitU, uAxis)
+                .fma(centerV - hitV, vAxis);
+        return new SpecularFace(uMin, uMax, vMin, vMax, halfU, halfV, center, uAxis, vAxis);
+    }
+
+    private static boolean isExposedSpecularFace(ClientLevel level, int x, int y, int z,
+                                                 int nx, int ny, int nz,
+                                                 BlockPos.MutableBlockPos pos) {
+        SpecularProps props = specularProps(level, x, y, z, pos);
+        if (!(props.reflectivity() > 0.0f)) {
+            return false;
+        }
+        int neighbor = cellCode(level, x + nx, y + ny, z + nz, pos);
+        return neighbor == CODE_AIR || neighbor == CODE_WATER;
+    }
+
+    // ------------------------------------------------------------------
     // Glass (n = 1.50): real internal DDA path, lateral shift, Fresnel & prisms
     // ------------------------------------------------------------------
 
@@ -350,6 +692,9 @@ public final class BeamRefractionHelper {
         float tintG = trace.tintG();
         float tintB = trace.tintB();
         double exitDist = exitDistTrace;
+        int exitCellX = trace.exitCellX();
+        int exitCellY = trace.exitCellY();
+        int exitCellZ = trace.exitCellZ();
         Vector3f entryFacePoint = new Vector3f(trace.point());
         PlaneEllipse entryPlaneEllipse;
         Vector3f reflectionOrigin;
@@ -382,6 +727,9 @@ public final class BeamRefractionHelper {
                 tintR = retrace.tintR();
                 tintG = retrace.tintG();
                 tintB = retrace.tintB();
+                exitCellX = retrace.exitCellX();
+                exitCellY = retrace.exitCellY();
+                exitCellZ = retrace.exitCellZ();
                 exitDist = entryDist + retrace.distFromStart();
                 parallel = normalIn.dot(normalOut) < -0.5f;
             }
@@ -432,7 +780,15 @@ public final class BeamRefractionHelper {
         float internalBrightness = (float) Math.max(0.0, 1.0 - glassFresnel)
                 * 0.88f * apertureScale;
 
-        if (exitCode == CODE_OPAQUE || exitCode >= 20) {
+        if (exitCode == CODE_OPAQUE) {
+            handleGlassOpaqueExit(beam, level, insideCone, entryFacePoint, normalIn,
+                    exitPoint, normalOut, exitCellX, exitCellY, exitCellZ,
+                    primaryNorm, baseR, baseG, baseB, internalBrightness,
+                    entryDist, exitDist, glassFresnel, apertureScale, sideHint,
+                    false, out, maxTotal);
+            return;
+        }
+        if (exitCode >= 20) {
             emitGlassInternal(beam, insideCone, entryFacePoint, normalIn,
                     exitPoint, normalOut, primaryNorm, baseR, baseG, baseB,
                     internalBrightness, entryDist, out, maxTotal);
@@ -447,7 +803,7 @@ public final class BeamRefractionHelper {
             emitGlassToWater(beam, insideCone, exitPoint, normalOut, remainingFromExit,
                     exitDist, primaryNorm, baseR, baseG, baseB, glassFresnel,
                     apertureScale, safeCrossDir(insideDir, normalOut, sideHint),
-                    out, maxTotal);
+                    out, maxTotal, 1.0f);
             return;
         }
 
@@ -562,7 +918,16 @@ public final class BeamRefractionHelper {
                 tintR = clamp01(tintR * next.tintR());
                 tintG = clamp01(tintG * next.tintG());
                 tintB = clamp01(tintB * next.tintB());
-                if (next.nextCode() == CODE_OPAQUE || next.nextCode() >= 20) {
+                if (next.nextCode() == CODE_OPAQUE) {
+                    handleGlassOpaqueExit(beam, level, curCone, prevPoint, prevNormalOut,
+                            curPoint, curNormalOut,
+                            next.exitCellX(), next.exitCellY(), next.exitCellZ(),
+                            primaryNorm, clamp01(baseR * tintR), clamp01(baseG * tintG),
+                            clamp01(baseB * tintB), internalBrightness, prevDist, curDist,
+                            glassFresnel, apertureScale, sideHint, true, out, maxTotal);
+                    return;
+                }
+                if (next.nextCode() >= 20) {
                     return;
                 }
                 if (next.nextCode() == CODE_WATER) {
@@ -570,7 +935,7 @@ public final class BeamRefractionHelper {
                             curDist, primaryNorm, clamp01(baseR * tintR),
                             clamp01(baseG * tintG), clamp01(baseB * tintB),
                             glassFresnel, apertureScale,
-                            safeCrossDir(curInside, curNormalOut, sideHint), out, maxTotal);
+                            safeCrossDir(curInside, curNormalOut, sideHint), out, maxTotal, 1.0f);
                     return;
                 }
                 if (next.nextCode() != CODE_AIR) {
@@ -616,7 +981,8 @@ public final class BeamRefractionHelper {
                                          float baseR, float baseG, float baseB,
                                          double glassFresnel, float apertureScale,
                                          Vector3f sideHint,
-                                         List<VolumetricBeam> out, int maxTotal) {
+                                         List<VolumetricBeam> out, int maxTotal,
+                                         float brightnessFactor) {
         Vector3f exitIncidentNormal = new Vector3f(normalOut).negate();
         double cosI2 = clamp(-glassCone.axis.dot(exitIncidentNormal), 0.0, 1.0);
         double eta = IOR_GLASS / IOR_WATER;
@@ -649,11 +1015,117 @@ public final class BeamRefractionHelper {
                 waterCone.origin.x, waterCone.origin.y, waterCone.origin.z,
                 waterCone.axis, remaining, waterCone.angleDeg(), waterCone.startOffset,
                 baseR, baseG, baseB,
-                beam.brightness() * (float) Math.max(0.0, 1.0 - glassFresnel) * apertureScale,
+                beam.brightness() * (float) Math.max(0.0, 1.0 - glassFresnel)
+                        * apertureScale * Math.max(0.0f, brightnessFactor),
                 null, beam.ignoreRootEntityId(), true, waterSide,
                 (float) exitDist, beam.range(), primaryNorm,
                 waterCone.aspectY, waterCone.sideHint);
         addCapped(out, underwater, maxTotal);
+    }
+
+    /**
+     * v1.10.4: glass interior ray ends on an opaque block flush behind the glass.
+     * Non-reflective walls (stone / wood / concrete / deepslate ...) simply absorb the
+     * beam: no wall reflection is generated, and the internal segment's deferred
+     * surfaceLight now illuminates the wall directly behind the glass.
+     * Specular vanilla walls (metal / quartz / smooth-polished) act as a true silvered
+     * glass mirror: the exact cone is reflected off the wall face, traced back through
+     * the glass and refracted back out into air / water by Snell's law.
+     */
+    private static void handleGlassOpaqueExit(VolumetricBeam beam, ClientLevel level,
+                                              ConeState insideCone,
+                                              Vector3f startPoint, Vector3f startNormalOut,
+                                              Vector3f endPoint, Vector3f endNormalOut,
+                                              int exitCellX, int exitCellY, int exitCellZ,
+                                              float primaryNorm,
+                                              float baseR, float baseG, float baseB,
+                                              float internalBrightness,
+                                              double startPathOffset, double wallPathOffset,
+                                              double glassFresnel, float apertureScale,
+                                              Vector3f sideHint, boolean incomingAlreadyEmitted,
+                                              List<VolumetricBeam> out, int maxTotal) {
+        if (!incomingAlreadyEmitted) {
+            emitGlassInternal(beam, insideCone, startPoint, startNormalOut,
+                    endPoint, endNormalOut, primaryNorm, baseR, baseG, baseB,
+                    internalBrightness, startPathOffset, out, maxTotal);
+        }
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        SpecularProps wallSpec = specularProps(level, exitCellX, exitCellY, exitCellZ, pos);
+        if (!(wallSpec.reflectivity() > 0.0f)) {
+            return;
+        }
+        Vector3f wallNormal = new Vector3f(endNormalOut).negate();
+        ConeState reflCone = reflectConeState(insideCone, endPoint, wallNormal);
+        if (reflCone == null) {
+            Vector3f reflDir = reflect(new Vector3f(insideCone.axis).normalize(), wallNormal);
+            float tanHalfIn = clamp(insideCone.tanHalf, 0.03f, 2.0f);
+            float mouth = Math.max(0.001f,
+                    tanHalfIn * Math.max(0.001f, -insideCone.startOffset));
+            reflCone = new ConeState(new Vector3f(endPoint), reflDir,
+                    -mouth / tanHalfIn, tanHalfIn, 1.0f,
+                    safeCrossDir(reflDir, wallNormal, sideHint));
+        }
+        GlassPath back = traceInsideGlass(level, new Vector3f(endPoint),
+                new Vector3f(reflCone.axis),
+                Math.max(0.1, beam.range() - wallPathOffset));
+        if (back == null) {
+            return;
+        }
+        float reflR = clamp01(baseR * wallSpec.tintR() * back.tintR());
+        float reflG = clamp01(baseG * wallSpec.tintG() * back.tintG());
+        float reflB = clamp01(baseB * wallSpec.tintB() * back.tintB());
+        float reflBrightness = internalBrightness * wallSpec.reflectivity();
+        Vector3f wallPoint = new Vector3f(endPoint);
+        Vector3f glassOutwardAtWall = new Vector3f(endNormalOut);
+        Vector3f backExitPoint = new Vector3f(back.exitPoint());
+        Vector3f backExitNormal = new Vector3f(back.exitNormal());
+        emitGlassInternal(beam, reflCone, wallPoint, glassOutwardAtWall,
+                backExitPoint, backExitNormal, primaryNorm, reflR, reflG, reflB,
+                reflBrightness, wallPathOffset, out, maxTotal);
+
+        double exitDist = wallPathOffset + back.distFromStart();
+        float remaining = Math.max(1.0f, (float) (beam.range() - exitDist));
+        Vector3f backSideHint = safeCrossDir(reflCone.axis, backExitNormal, sideHint);
+        if (back.nextCode() == CODE_AIR) {
+            Vector3f exitIncidentNormal = new Vector3f(backExitNormal).negate();
+            double cosI2 = clamp(-reflCone.axis.dot(exitIncidentNormal), 0.0, 1.0);
+            double etaOut = IOR_GLASS / IOR_AIR;
+            double sinT2Sq = etaOut * etaOut * (1.0 - cosI2 * cosI2);
+            if (sinT2Sq >= 1.0) {
+                return;
+            }
+            double cosT2 = Math.sqrt(Math.max(0.0, 1.0 - sinT2Sq));
+            Vector3f exitDir = refract(reflCone.axis, exitIncidentNormal, etaOut, cosI2, cosT2);
+            PlaneEllipse exitEllipse = conePlaneEllipse(reflCone, backExitPoint,
+                    exitIncidentNormal);
+            ConeState outCone = exitEllipse == null ? null
+                    : buildRefractedCone(exitEllipse, backExitPoint, exitIncidentNormal,
+                    exitDir, cosT2, reflCone.tanHalf, etaOut);
+            if (outCone == null) {
+                float tanHalf2 = clamp((float) (reflCone.tanHalf * etaOut), 0.04f, 2.0f);
+                float mouth = Math.max(0.001f, reflCone.tanHalf
+                        * Math.max(0.001f, -reflCone.startOffset));
+                outCone = new ConeState(new Vector3f(backExitPoint), new Vector3f(exitDir),
+                        -mouth / tanHalf2, tanHalf2,
+                        clamp((float) (cosT2 / Math.max(cosI2, 0.22)), 0.45f, 3.2f),
+                        backSideHint);
+            }
+            Vector4f airSide = clipPlane(backExitPoint, backExitNormal, SURFACE_OVERLAP);
+            VolumetricBeam outgoing = new VolumetricBeam(
+                    outCone.origin.x, outCone.origin.y, outCone.origin.z,
+                    outCone.axis, remaining, outCone.angleDeg(), outCone.startOffset,
+                    reflR, reflG, reflB,
+                    beam.brightness() * (float) Math.max(0.0, 1.0 - glassFresnel)
+                            * apertureScale * wallSpec.reflectivity(),
+                    null, beam.ignoreRootEntityId(), false, airSide,
+                    (float) exitDist, beam.totalRange(), primaryNorm,
+                    outCone.aspectY, outCone.sideHint);
+            addCapped(out, outgoing, maxTotal);
+        } else if (back.nextCode() == CODE_WATER) {
+            emitGlassToWater(beam, reflCone, backExitPoint, backExitNormal, remaining,
+                    exitDist, primaryNorm, reflR, reflG, reflB, glassFresnel,
+                    apertureScale, backSideHint, out, maxTotal, wallSpec.reflectivity());
+        }
     }
 
     /**
@@ -901,12 +1373,21 @@ public final class BeamRefractionHelper {
                     }
                     return new AxisTrace(TraceType.AIR_TO_WATER, hitT, 0.0,
                             hitPoint, null, normalIncident, null, tintR, tintG, tintB, CODE_WATER,
-                            0, 0, 0);
+                            0, 0, 0, 0, 0, 0, null);
                 }
                 if (nextCode == CODE_AIR) {
                     continue;
                 }
-                if (nextCode == CODE_OPAQUE || nextCode >= 20) {
+                if (nextCode == CODE_OPAQUE) {
+                    SpecularProps spec = specularProps(level, cellX, cellY, cellZ, pos);
+                    if (spec.reflectivity() > 0.0f) {
+                        return new AxisTrace(TraceType.AIR_TO_MIRROR, tNext, 0.0,
+                                hitPoint, null, normalIncident, null, tintR, tintG, tintB,
+                                CODE_OPAQUE, cellX, cellY, cellZ, cellX, cellY, cellZ, spec);
+                    }
+                    break;
+                }
+                if (nextCode >= 20) {
                     break;
                 }
                 if (nextCode >= 2 && nextCode <= 18) {
@@ -927,7 +1408,9 @@ public final class BeamRefractionHelper {
                     return new AxisTrace(TraceType.GLASS_TRANSITION, tNext, exitDist,
                             hitPoint, glassPath.exitPoint(), normalIncident, glassPath.exitNormal(),
                             glassPath.tintR(), glassPath.tintG(), glassPath.tintB(),
-                            glassPath.nextCode(), cellX, cellY, cellZ);
+                            glassPath.nextCode(), cellX, cellY, cellZ,
+                            glassPath.exitCellX(), glassPath.exitCellY(), glassPath.exitCellZ(),
+                            null);
                 }
                 currentCode = nextCode;
                 continue;
@@ -950,7 +1433,7 @@ public final class BeamRefractionHelper {
                     }
                     return new AxisTrace(TraceType.WATER_TO_AIR, hitT, 0.0,
                             hitPoint, null, normalIncident, null, tintR, tintG, tintB, CODE_AIR,
-                            0, 0, 0);
+                            0, 0, 0, 0, 0, 0, null);
                 }
                 if (nextCode == CODE_OPAQUE || nextCode >= 20) {
                     break;
@@ -1087,7 +1570,8 @@ public final class BeamRefractionHelper {
                     exitNormal, nextCode,
                     hasTint[0] ? tint[0] : 1.0f,
                     hasTint[0] ? tint[1] : 1.0f,
-                    hasTint[0] ? tint[2] : 1.0f);
+                    hasTint[0] ? tint[2] : 1.0f,
+                    cellX, cellY, cellZ);
         }
         return null;
     }

@@ -381,6 +381,24 @@ public final class VolumetricBeamRenderer {
                 return tExit > tEnter + 1.0e-4;
             }
 
+            bool isTransmissiveCode(int c) {
+                return c >= 2 && c <= 19;
+            }
+
+            bool nearTransmissiveBlock(vec3 p, vec3 rd) {
+                if (isTransmissiveCode(sampleWorldVoxel(p + rd * 0.04))
+                        || isTransmissiveCode(sampleWorldVoxel(p - rd * 0.04))) {
+                    return true;
+                }
+                const float eps = 0.06;
+                return isTransmissiveCode(sampleWorldVoxel(p + vec3(eps, 0.0, 0.0)))
+                        || isTransmissiveCode(sampleWorldVoxel(p - vec3(eps, 0.0, 0.0)))
+                        || isTransmissiveCode(sampleWorldVoxel(p + vec3(0.0, 0.0, eps)))
+                        || isTransmissiveCode(sampleWorldVoxel(p - vec3(0.0, 0.0, eps)))
+                        || isTransmissiveCode(sampleWorldVoxel(p + vec3(0.0, eps, 0.0)))
+                        || isTransmissiveCode(sampleWorldVoxel(p - vec3(0.0, eps, 0.0)));
+            }
+
             void main() {
                 vec2 screenUv = gl_FragCoord.xy / uResolution;
 
@@ -412,11 +430,10 @@ public final class VolumetricBeamRenderer {
                     if (tFull + 0.04 < tScene) {
                         vec3 pFull = (uInvView * vec4(fullViewPos, 1.0)).xyz;
                         vec3 dirToFull = normalize(pFull - camOrigin);
-                        int vCode = sampleWorldVoxel(pFull + dirToFull * 0.04);
                         // code in [2..19] means clear glass (2), stained glass (3..18), or water (19)
-                        // -> keep depthtex1. code < 2 or >= 20 means air (a player / translucent
-                        // entity!) or solid -> use depthtex0!
-                        if (vCode < 2 || vCode >= 20) {
+                        // -> keep depthtex1. Probe a tiny 0.06-block cross around pFull so grazing
+                        // glass block corners/silhouettes never misclassify as translucent players!
+                        if (!nearTransmissiveBlock(pFull, dirToFull)) {
                             sceneViewPos = fullViewPos;
                             tScene = tFull;
                             isSky = false;
@@ -607,24 +624,20 @@ public final class VolumetricBeamRenderer {
                         ? min(uMaxOpacity * 0.68, 0.42)
                         : uMaxOpacity;
                 if (uGlassInterior != 0) {
-                    // Soft cap so the internal refracted beam stays clearly visible while
-                    // glass block edges and the scene behind the glass remain readable.
-                    beamOpacity = min(beamOpacity, 0.38);
+                    // Match air-beam opacity closely so glass walls don't show a dark grey dip.
+                    beamOpacity = uMaxOpacity * 0.92;
                 }
                 vec3 beamOut = (1.0 - exp(-radiance)) * beamOpacity;
-                if (uGlassInterior != 0) {
-                    beamOut = min(beamOut, vec3(0.55));
-                }
 
                 // ---- deferred spotlight surface illumination ----
                 // Reuses the exact same G x G occlusion / stained-glass map that was
                 // just baked for this beam (GPU 3D voxel DDA by default).
                 vec3 litDelta = vec3(0.0);
-                if (uGlassInterior == 0 && uSurfaceLightEnabled != 0 && !isSky
+                if (uSurfaceLightEnabled != 0 && !isSky
                         && (uHasClipPlane == 0
                             || dot(pSurf, uClipPlane.xyz) + uClipPlane.w >= 0.0)
                         && (uHasClipPlane2 == 0
-                            || dot(pSurf, uClipPlane2.xyz) + uClipPlane2.w >= 0.0)) {
+                            || dot(pSurf, uClipPlane2.xyz) + uClipPlane2.w >= -0.22)) {
                     vec3 relSurf = pSurf - uApex;
                     float axialSurf = dot(relSurf, uAxis);
                     if (axialSurf > axialMin + 0.08 && axialSurf < uConeLen) {

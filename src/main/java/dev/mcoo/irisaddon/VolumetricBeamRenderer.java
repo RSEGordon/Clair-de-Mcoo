@@ -1222,12 +1222,17 @@ public final class VolumetricBeamRenderer {
                 if (beam == null) {
                     continue;
                 }
+                // Primary beam (bounce == 0) ALWAYS renders through the full-resolution 65,536-ray
+                // GPU DDA + 16x16x16 block visual model + 256x256 3D entity shadow map pipeline so
+                // fine shadows (redstone torches, fence gates, trapdoors, players) and sky beams
+                // stay razor-sharp with zero aliasing or Vogel moire.
+                // DynamicOpticalRayPass traces ONLY secondary bounced/refracted/rainbow rays
+                // (bounce >= 1) on top of the exact same 16x16x16 micro-voxels & 3D entity models.
                 if (dynamicOpticsEnabled
                         && DynamicOpticalRayPass.needsDynamicOptics(beam, minecraft.level, voxelGrid)) {
                     dynamicOptics.traceBeam(beam, minecraft.level, voxelGrid,
                             entityShadowPass, eye);
                     dynamicBeams++;
-                    continue;
                 }
                 boolean gpuBaked = false;
                 if (gpuMode && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {

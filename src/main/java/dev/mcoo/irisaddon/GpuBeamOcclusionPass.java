@@ -389,12 +389,13 @@ public final class GpuBeamOcclusionPass {
                     vec3 boundaryPos = rayPos + dir * tStep;
                     int nextCode = sampleVoxel(nextCell);
 
-                    // code == 19 (water) is transmissive: never cuts the ray. When refraction is
-                    // enabled, glass (2..18) and water (19) interfaces apply Snell's Law; water
-                    // refraction is skipped for secondary cones that were already refracted on CPU.
-                    bool refracted = false;
-                    bool keepCurrentCell = false;
-                    vec3 newDir = dir;
+                    // When refraction is enabled, DynamicOpticalRayPass renders all secondary
+                    // bounced/refracted/rainbow rays (bounce >= 1). Here the 256x256 primary cone
+                    // cuts per-pixel right at AIR<->WATER surfaces and oblique AIR->GLASS faces
+                    // (cosI < 0.985, > ~10 deg) so:
+                    //  - empty air around a 1x1 glass block keeps going 100% straight at 65,536 rays;
+                    //  - uneven water shorelines cut per-pixel on the exact water surface;
+                    //  - straight-on windows keep full 65,536-ray Beacon tinting & razor-sharp shadows!
                     if (uRefractionEnabled != 0) {
                         vec3 faceNormal = vec3(
                             axis == 0 ? -float(stepDir.x) : 0.0,
@@ -404,72 +405,37 @@ public final class GpuBeamOcclusionPass {
                         bool nxtGlass = nextCode >= 2 && nextCode <= 18;
                         bool curWater = code == 19;
                         bool nxtWater = nextCode == 19;
-                        bool mediumChange = false;
-                        float n1 = 1.0;
-                        float n2 = 1.0;
-                        if (curGlass != nxtGlass) {
-                            mediumChange = true;
-                            n1 = curGlass ? 1.50 : (curWater ? 1.333 : 1.00);
-                            n2 = nxtGlass ? 1.50 : (nxtWater ? 1.333 : 1.00);
-                        } else if (uBeamUnderwater == 0 && !curGlass && !nxtGlass
-                                && curWater != nxtWater) {
-                            mediumChange = true;
-                            n1 = curWater ? 1.333 : 1.00;
-                            n2 = nxtWater ? 1.333 : 1.00;
-                        }
-                        if (mediumChange) {
-                            float eta = n1 / n2;
-                            float cosI = clamp(-dot(faceNormal, dir), 0.0, 1.0);
-                            float kk = 1.0 - eta * eta * (1.0 - cosI * cosI);
-                            if (kk < 0.0) {
-                                // Total internal reflection: bounce back into the incident cell.
-                                newDir = normalize(reflectDir(dir, faceNormal));
-                                keepCurrentCell = true;
-                            } else {
-                                newDir = normalize(eta * dir
-                                        + (eta * cosI - sqrt(kk)) * faceNormal);
-                                if (any(isnan(newDir)) || any(isinf(newDir))) {
-                                    newDir = dir;
-                                }
+                        if (curWater != nxtWater) {
+                            vec3 hitP = boundaryPos;
+                            // Align top horizontal water face to MC's rendered 8/9 fluid height.
+                            if (axis == 1 && !curWater && nxtWater && dir.y < -1.0e-4) {
+                                float extraT = -0.1111 / dir.y;
+                                hitP = boundaryPos + dir * extraT;
+                            } else if (axis == 1 && curWater && !nxtWater && dir.y > 1.0e-4) {
+                                float backT = -0.1111 / dir.y;
+                                hitP = boundaryPos + dir * backT;
                             }
-                            refracted = true;
+                            cut = uAxialOrigin + dot(hitP - uWorldOrigin, uAxis);
+                            break;
+                        }
+                        if (!curGlass && nxtGlass) {
+                            float cosI = clamp(-dot(faceNormal, dir), 0.0, 1.0);
+                            if (cosI < 0.985) {
+                                cut = uAxialOrigin + dot(boundaryPos - uWorldOrigin, uAxis);
+                                break;
+                            }
                         }
                     }
 
-                    if (refracted) {
-                        dir = newDir;
-                        if (!keepCurrentCell) {
-                            cell = nextCell;
-                        }
-                        // Nudge slightly along the refracted/reflected direction so rayPos sits
-                        // cleanly inside `cell` and tMax stays strictly positive at grazing angles.
-                        rayPos = boundaryPos + dir * 1.0e-4;
-                        // Rebuild DDA stepping state cleanly from the bent ray's boundary point.
-                        safeDir = safeDirection(dir);
-                        invDir = 1.0 / safeDir;
-                        stepDir = ivec3(dir.x >= 0.0 ? 1 : -1,
-                                        dir.y >= 0.0 ? 1 : -1,
-                                        dir.z >= 0.0 ? 1 : -1);
-                        delta = abs(invDir);
-                        boundary = vec3(
-                            dir.x >= 0.0 ? float(cell.x + 1) : float(cell.x),
-                            dir.y >= 0.0 ? float(cell.y + 1) : float(cell.y),
-                            dir.z >= 0.0 ? float(cell.z + 1) : float(cell.z));
-                        tMax = max(vec3(0.0), vec3(
-                            (boundary.x - rayPos.x) / safeDir.x,
-                            (boundary.y - rayPos.y) / safeDir.y,
-                            (boundary.z - rayPos.z) / safeDir.z));
+                    cell = nextCell;
+                    rayPos = boundaryPos;
+                    tMax -= vec3(tStep);
+                    if (axis == 0) {
+                        tMax.x += delta.x;
+                    } else if (axis == 1) {
+                        tMax.y += delta.y;
                     } else {
-                        cell = nextCell;
-                        rayPos = boundaryPos;
-                        tMax -= vec3(tStep);
-                        if (axis == 0) {
-                            tMax.x += delta.x;
-                        } else if (axis == 1) {
-                            tMax.y += delta.y;
-                        } else {
-                            tMax.z += delta.z;
-                        }
+                        tMax.z += delta.z;
                     }
                 }
 

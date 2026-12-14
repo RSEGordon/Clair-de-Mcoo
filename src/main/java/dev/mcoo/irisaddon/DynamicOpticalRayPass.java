@@ -204,7 +204,7 @@ public final class DynamicOpticalRayPass {
                 vec3 p1 = t1.xyz;
                 float r1 = t1.w;
                 float maxR = max(r0, r1);
-                float margin = max(maxR * 1.35, 0.02);
+                float margin = max(maxR * 1.45, 0.04);
                 vec3 seg = p1 - p0;
                 float len = length(seg);
                 vec3 dir = len > 1.0e-5 ? seg / len : vec3(0.0, 1.0, 0.0);
@@ -261,11 +261,11 @@ public final class DynamicOpticalRayPass {
             }
 
             bool nearTransmissiveBlock(vec3 p, vec3 rd) {
-                if (isTransmissiveCode(sampleWorldVoxel(p + rd * 0.06))
-                        || isTransmissiveCode(sampleWorldVoxel(p - rd * 0.06))) {
+                if (isTransmissiveCode(sampleWorldVoxel(p + rd * 0.04))
+                        || isTransmissiveCode(sampleWorldVoxel(p - rd * 0.04))) {
                     return true;
                 }
-                const float eps = 0.15;
+                const float eps = 0.07;
                 return isTransmissiveCode(sampleWorldVoxel(p + vec3(eps, 0.0, 0.0)))
                         || isTransmissiveCode(sampleWorldVoxel(p - vec3(eps, 0.0, 0.0)))
                         || isTransmissiveCode(sampleWorldVoxel(p + vec3(0.0, 0.0, eps)))
@@ -365,7 +365,7 @@ public final class DynamicOpticalRayPass {
                 vec3 sv = cross(segDir, su);
                 vec3 center = 0.5 * (p0 + p1);
                 float maxR = max(r0, r1);
-                float margin = max(maxR * 1.35, 0.02);
+                float margin = max(maxR * 1.45, 0.04);
                 float halfLen = 0.5 * segLen + margin;
                 vec3 rel = camOrigin - center;
                 vec3 roL = vec3(dot(rel, su), dot(rel, sv), dot(rel, segDir));
@@ -379,32 +379,45 @@ public final class DynamicOpticalRayPass {
                 tExit = min(tExit, tScene);
                 if (tExit <= tEnter + 1.0e-5) discard;
 
-                float midT = 0.5 * (tEnter + tExit);
-                float halfT = 0.5 * (tExit - tEnter);
+                // Exact closest-approach windowing: centers all 8 samples strictly on the
+                // actual capsule crossing so long/oblique beams never show concentric rings
+                // or disappear when viewed near-parallel!
+                vec3 w0 = camOrigin - p0;
+                float b = dot(rayDir, segDir);
+                float c0 = dot(w0, rayDir);
+                float e0 = dot(w0, segDir);
+                float denom = max(1.0 - b * b, 0.0);
+                float sClosest;
+                if (denom > 1.0e-4) {
+                    sClosest = clamp((e0 - b * c0) / denom, 0.0, segLen);
+                } else {
+                    sClosest = clamp(dot(camOrigin + rayDir * (0.5 * (tEnter + tExit)) - p0, segDir), 0.0, segLen);
+                }
+                float tClosest = clamp(dot(p0 + segDir * sClosest - camOrigin, rayDir), tEnter, tExit);
+                float rLocal = mix(r0, r1, segLen > 1.0e-5 ? (sClosest / segLen) : 0.0);
+                float sinAlpha = sqrt(denom);
+                float halfWin = min(0.5 * (tExit - tEnter), max(rLocal * 2.5 / max(sinAlpha, 0.16), 0.25));
+                float tWin0 = max(tEnter, tClosest - halfWin);
+                float tWin1 = min(tExit, tClosest + halfWin);
+                if (tWin1 <= tWin0 + 1.0e-5) discard;
+
+                float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+                float dt = (tWin1 - tWin0) / 8.0;
                 vec3 accum = vec3(0.0);
-                for (int i = 0; i < 4; i++) {
-                    float node;
-                    float weight;
-                    if (i == 0) {
-                        node = -0.8611363116;
-                        weight = 0.3478548451;
-                    } else if (i == 1) {
-                        node = -0.3399810436;
-                        weight = 0.6521451549;
-                    } else if (i == 2) {
-                        node = 0.3399810436;
-                        weight = 0.6521451549;
-                    } else {
-                        node = 0.8611363116;
-                        weight = 0.3478548451;
-                    }
-                    float t = midT + halfT * node;
+                for (int i = 0; i < 8; i++) {
+                    float t = mix(tWin0, tWin1, (float(i) + ign) / 8.0);
                     vec3 p = camOrigin + rayDir * t;
                     float s = segLen > 1.0e-5 ? clamp(dot(p - p0, segDir) / segLen, 0.0, 1.0) : 0.0;
                     vec3 closest = p0 + segDir * (s * segLen);
                     float d = length(p - closest);
                     float r = mix(r0, r1, s);
-                    float kernel = exp(-2.6 * (d * d) / max(r * r, 1.0e-8));
+                    float dNorm = d / max(r, 1.0e-4);
+                    // Smooth spherical zero-edge fade before box boundary -> zero triangular spikes!
+                    float edgeFade = smoothstep(1.42, 0.85, dNorm);
+                    if (edgeFade <= 0.0) {
+                        continue;
+                    }
+                    float kernel = exp(-2.6 * dNorm * dNorm) * edgeFade;
                     float feather = 1.0;
                     if (freeStart) {
                         feather *= smoothstep(0.0, 0.06, s * segLen);
@@ -427,9 +440,9 @@ public final class DynamicOpticalRayPass {
                         c *= waterExtinction * waterCausticCurtain(p + uCamWorld)
                                 * uWaterScatterBoost;
                     }
-                    accum += c * energy * kernel * feather * axialFalloff * depthSoft * weight;
+                    accum += c * energy * kernel * feather * axialFalloff * depthSoft;
                 }
-                vec3 result = accum * halfT;
+                vec3 result = accum * dt;
                 if (max(max(result.r, result.g), result.b) < 1.0e-6) discard;
                 fragColor = vec4(result, 1.0);
             }
@@ -495,11 +508,11 @@ public final class DynamicOpticalRayPass {
             }
 
             bool nearTransmissiveBlock(vec3 p, vec3 rd) {
-                if (isTransmissiveCode(sampleWorldVoxel(p + rd * 0.06))
-                        || isTransmissiveCode(sampleWorldVoxel(p - rd * 0.06))) {
+                if (isTransmissiveCode(sampleWorldVoxel(p + rd * 0.04))
+                        || isTransmissiveCode(sampleWorldVoxel(p - rd * 0.04))) {
                     return true;
                 }
-                const float eps = 0.15;
+                const float eps = 0.07;
                 return isTransmissiveCode(sampleWorldVoxel(p + vec3(eps, 0.0, 0.0)))
                         || isTransmissiveCode(sampleWorldVoxel(p - vec3(eps, 0.0, 0.0)))
                         || isTransmissiveCode(sampleWorldVoxel(p + vec3(0.0, 0.0, eps)))
@@ -1198,12 +1211,14 @@ public final class DynamicOpticalRayPass {
             double tExitCell = Math.min(tMaxX, Math.min(tMaxY, tMaxZ));
             double maxT = Math.min(rem, tEntity);
             if (cellEnterT > maxT + 1.0e-6) {
-                double stopT = Math.max(0.0, maxT);
-                emitSegment(c, ox, oy, oz, ox + dx * stopT, oy + dy * stopT, oz + dz * stopT,
-                        pathBase, pathBase + stopT,
-                        cr, cg, cb, energy, s.weight,
-                        inWater, inGlass, s.freeStart, true);
-                c.currentRaySegments++;
+                if (bounce > 0) {
+                    double stopT = Math.max(0.0, maxT);
+                    emitSegment(c, ox, oy, oz, ox + dx * stopT, oy + dy * stopT, oz + dz * stopT,
+                            pathBase, pathBase + stopT,
+                            cr, cg, cb, energy, s.weight,
+                            inWater, inGlass, s.freeStart, true);
+                    c.currentRaySegments++;
+                }
                 return;
             }
             double limit = Math.min(tExitCell, maxT);
@@ -1230,12 +1245,14 @@ public final class DynamicOpticalRayPass {
                 }
             }
             if (tExitCell >= maxT) {
-                double stopT = Math.max(0.0, maxT);
-                emitSegment(c, ox, oy, oz, ox + dx * stopT, oy + dy * stopT, oz + dz * stopT,
-                        pathBase, pathBase + stopT,
-                        cr, cg, cb, energy, s.weight,
-                        inWater, inGlass, s.freeStart, true);
-                c.currentRaySegments++;
+                if (bounce > 0) {
+                    double stopT = Math.max(0.0, maxT);
+                    emitSegment(c, ox, oy, oz, ox + dx * stopT, oy + dy * stopT, oz + dz * stopT,
+                            pathBase, pathBase + stopT,
+                            cr, cg, cb, energy, s.weight,
+                            inWater, inGlass, s.freeStart, true);
+                    c.currentRaySegments++;
+                }
                 return;
             }
             double tNext = tExitCell;
@@ -1312,16 +1329,26 @@ public final class DynamicOpticalRayPass {
                         pathNext = pathBase + surfT;
                     }
                 }
-                emitSegment(c, ox, oy, oz, pHx, pHy, pHz, pathBase, pathNext,
-                        cr, cg, cb, energy, s.weight,
-                        inWater, inGlass, s.freeStart, false);
-                c.currentRaySegments++;
+                if (bounce > 0) {
+                    emitSegment(c, ox, oy, oz, pHx, pHy, pHz, pathBase, pathNext,
+                            cr, cg, cb, energy, s.weight,
+                            inWater, inGlass, s.freeStart, false);
+                    c.currentRaySegments++;
+                }
                 if (bounce >= MAX_BOUNCES) {
                     return;
                 }
+                // Match GpuBeamOcclusionPass primary cut rule: straight-on AIR->GLASS (cosI >= 0.985)
+                // stays on the 65,536-ray primary cone (bounce == 0) so straight windows keep full
+                // Beacon coloring & crisp shadows, while still accumulating tint for downstream water/mirrors!
+                double cosEntry = clamp(-(dx * nx + dy * ny + dz * nz), 0.0, 1.0);
+                int nextBounce = bounce + 1;
+                if (bounce == 0 && !inWater && !inGlass && nextGlass && cosEntry >= 0.985) {
+                    nextBounce = 0;
+                }
                 boolean continueAfter = pushTransition(c, stack, s, dx, dy, dz,
                         nx, ny, nz, pHx, pHy, pHz, pathNext,
-                        rem - rDist - 0.015, cr, cg, cb, energy, bounce + 1,
+                        rem - rDist - 0.015, cr, cg, cb, energy, nextBounce,
                         inWater, inGlass, glassNx, glassNy, glassNz,
                         hadGlassTir, glassTinted, nextCode, nextWater, nextGlass);
                 return;
@@ -1342,11 +1369,13 @@ public final class DynamicOpticalRayPass {
                 }
                 if (!glassTinted
                         || Math.abs(nr - cr) + Math.abs(ng - cg) + Math.abs(nb - cb) > 1.0e-4f) {
-                    emitSegment(c, ox, oy, oz, hx, hy, hz,
-                            pathBase, pathBase + tNext,
-                            cr, cg, cb, energy, s.weight,
-                            inWater, inGlass, s.freeStart, false);
-                    c.currentRaySegments++;
+                    if (bounce > 0) {
+                        emitSegment(c, ox, oy, oz, hx, hy, hz,
+                                pathBase, pathBase + tNext,
+                                cr, cg, cb, energy, s.weight,
+                                inWater, inGlass, s.freeStart, false);
+                        c.currentRaySegments++;
+                    }
                     if (c.currentRaySegments >= MAX_SEGMENTS_PER_RAY
                             || segmentCount >= MAX_SEGMENTS) {
                         return;
@@ -1370,8 +1399,8 @@ public final class DynamicOpticalRayPass {
             entryNz = nz;
             code = nextCode;
         }
-        // Max coarse steps exhausted: emit final range segment gracefully.
-        if (rem > 1.0e-4) {
+        // Max coarse steps exhausted: emit final range segment gracefully (secondary only).
+        if (bounce > 0 && rem > 1.0e-4) {
             emitSegment(c, ox, oy, oz, ox + dx * rem, oy + dy * rem, oz + dz * rem,
                     pathBase, pathBase + rem,
                     cr, cg, cb, energy, s.weight,
@@ -1410,23 +1439,28 @@ public final class DynamicOpticalRayPass {
         SpecularInfo spec = specularBlock(c.level, c.grid, cellX, cellY, cellZ);
         boolean canReflect = spec.reflectivity > 0.0f && bounce < MAX_BOUNCES && energy > 0.03f;
         double pathEnd = pathBase + hitT;
-        emitSegment(c, ox, oy, oz, pHx, pHy, pHz, pathBase, pathEnd,
-                cr, cg, cb, energy, s.weight,
-                inWater, inGlass, s.freeStart, !canReflect);
-        c.currentRaySegments++;
-        if (!canReflect) {
-            if (spec.reflectivity > 0.0f) {
-                emitSplat(c, pHx, pHy, pHz, nx, ny, nz, dx, dy, dz,
-                        cr, cg, cb, energy * 0.55f, s.weight, inWater, pathEnd);
-            } else {
-                emitSplat(c, pHx, pHy, pHz, nx, ny, nz, dx, dy, dz,
-                        cr, cg, cb, energy, s.weight, inWater, pathEnd);
+        if (bounce > 0) {
+            emitSegment(c, ox, oy, oz, pHx, pHy, pHz, pathBase, pathEnd,
+                    cr, cg, cb, energy, s.weight,
+                    inWater, inGlass, s.freeStart, !canReflect);
+            c.currentRaySegments++;
+            if (!canReflect) {
+                if (spec.reflectivity > 0.0f) {
+                    emitSplat(c, pHx, pHy, pHz, nx, ny, nz, dx, dy, dz,
+                            cr, cg, cb, energy * 0.55f, s.weight, inWater, pathEnd);
+                } else {
+                    emitSplat(c, pHx, pHy, pHz, nx, ny, nz, dx, dy, dz,
+                            cr, cg, cb, energy, s.weight, inWater, pathEnd);
+                }
+                return;
             }
+            // Moderate surface spotlight splat on the specular face (secondary bounces only;
+            // primary cone already illuminates the face at full 65,536-ray resolution).
+            emitSplat(c, pHx, pHy, pHz, nx, ny, nz, dx, dy, dz,
+                    cr, cg, cb, energy * 0.55f, s.weight, inWater, pathEnd);
+        } else if (!canReflect) {
             return;
         }
-        // Moderate surface spotlight splat on the specular face.
-        emitSplat(c, pHx, pHy, pHz, nx, ny, nz, dx, dy, dz,
-                cr, cg, cb, energy * 0.55f, s.weight, inWater, pathEnd);
         if (c.currentRaySegments >= MAX_SEGMENTS_PER_RAY || segmentCount >= MAX_SEGMENTS) {
             return;
         }
@@ -1586,15 +1620,20 @@ public final class DynamicOpticalRayPass {
             double dotEntryExit = glassNx * (-nx) + glassNy * (-ny) + glassNz * (-nz);
             boolean nonParallel = Math.abs(dotEntryExit) < 0.5 || hadGlassTir;
             if (!nonParallel) {
+                // If we entered straight-on glass at bounce==0, keep bounce==0 on parallel air exit
+                // so straight windows never duplicate the 65,536-ray primary cone!
+                int airBounce = (s.bounce == 0) ? 0 : nextBounce;
                 RayState air = makeState(
                         pHx + t[0] * 0.015, pHy + t[1] * 0.015, pHz + t[2] * 0.015,
                         t[0], t[1], t[2], pathNext + 0.015, newRemaining,
-                        cr, cg, cb, energy, nextBounce,
+                        cr, cg, cb, energy, airBounce,
                         false, false, 0.0f, 0.0f, 0.0f,
                         false, glassTinted, s.rayIndex, s.weight, false);
                 stack.addLast(air);
                 return true;
             }
+            // Non-parallel prism exit always emits secondary rainbow dispersion (bounce >= 1).
+            int prismBounce = Math.max(1, nextBounce);
             // 5-band continuous rainbow prism dispersion.
             boolean narrow = c.tanHalf < 0.10f || c.rayCount <= 64;
             if (narrow) {
@@ -1615,7 +1654,7 @@ public final class DynamicOpticalRayPass {
                             pHx + tb[0] * 0.015, pHy + tb[1] * 0.015, pHz + tb[2] * 0.015,
                             tb[0], tb[1], tb[2], pathNext + 0.015, newRemaining,
                             clamp01(cr * sc[0]), clamp01(cg * sc[1]), clamp01(cb * sc[2]),
-                            energy * SPECTRAL_BRIGHTNESS, nextBounce,
+                            energy * SPECTRAL_BRIGHTNESS, prismBounce,
                             false, false, 0.0f, 0.0f, 0.0f,
                             false, glassTinted, s.rayIndex, s.weight, false);
                     stack.addLast(ray);
@@ -1639,7 +1678,7 @@ public final class DynamicOpticalRayPass {
                     pHx + tb[0] * 0.015, pHy + tb[1] * 0.015, pHz + tb[2] * 0.015,
                     tb[0], tb[1], tb[2], pathNext + 0.015, newRemaining,
                     clamp01(cr * sc[0]), clamp01(cg * sc[1]), clamp01(cb * sc[2]),
-                    energy * SPECTRAL_STRATIFIED_ENERGY, nextBounce,
+                    energy * SPECTRAL_STRATIFIED_ENERGY, prismBounce,
                     false, false, 0.0f, 0.0f, 0.0f,
                     false, glassTinted, s.rayIndex, s.weight, false);
             stack.addLast(ray);
@@ -2412,8 +2451,10 @@ public final class DynamicOpticalRayPass {
         if (!ensureInitialized()) {
             return;
         }
-        int halfW = Math.max(1, width / 2);
-        int halfH = Math.max(1, height / 2);
+        // Full resolution for secondary bounced/refracted beams so foreground blocks standing
+        // inside reflected/refracted beams have ZERO 2x2 blocky edge jaggies!
+        int halfW = width;
+        int halfH = height;
         try {
             ensureTargets(halfW, halfH);
         } catch (Throwable throwable) {

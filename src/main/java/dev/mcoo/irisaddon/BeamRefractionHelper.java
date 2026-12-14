@@ -524,9 +524,9 @@ public final class BeamRefractionHelper {
         if (path.startsWith("quartz")) {
             return new SpecularProps(0.68f, 1.00f, 0.99f, 0.96f);
         }
-        // 3. Smooth family (smooth_stone / sandstone / basalt / quartz slabs & stairs, ...).
+        // 3. Smooth family (smooth_stone / sandstone / basalt slabs & stairs, ...).
         if (path.startsWith("smooth_")) {
-            return new SpecularProps(0.60f, 0.98f, 0.98f, 0.98f);
+            return new SpecularProps(0.45f, 0.98f, 0.98f, 0.98f);
         }
         // 4. Polished family (auto prefix; excludes buttons / pressure plates / cracked variants).
         if (path.startsWith("polished_")) {

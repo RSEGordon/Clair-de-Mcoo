@@ -49,10 +49,10 @@ import org.slf4j.LoggerFactory;
 public final class DynamicOpticalRayPass {
     private static final Logger LOGGER = LoggerFactory.getLogger(McooLightIrisAddon.MOD_ID);
 
-    public static final int MAX_BOUNCES = 4;
+    public static final int MAX_BOUNCES = 8;
     private static final int MAX_SEGMENTS = 8192;
     private static final int MAX_SPLATS = 4096;
-    private static final int MAX_SEGMENTS_PER_RAY = 24;
+    private static final int MAX_SEGMENTS_PER_RAY = 36;
     private static final int MAX_TRACE_STEPS = 160;
     private static final int MAX_MICRO_STEPS = 64;
     private static final int SEG_STRIDE = 16;
@@ -83,7 +83,7 @@ public final class DynamicOpticalRayPass {
     private static final float SPECTRAL_STRATIFIED_ENERGY = 1.65f;
     private static final float INTENSITY_BASE = 0.55f;
     /** Gaussian-to-continuum normalisation for the Vogel partition-of-unity kernel. */
-    private static final float KERNEL_NORM = 1.7779f;
+    private static final float KERNEL_NORM = 2.7284f;
     /** Same for the surface splat Gaussian kernel exp(-2.5 r²). */
     private static final float SPLAT_NORM = 2.209f;
     private static final long TIME_ORIGIN_NANOS = System.nanoTime();
@@ -396,7 +396,11 @@ public final class DynamicOpticalRayPass {
                 float tClosest = clamp(dot(p0 + segDir * sClosest - camOrigin, rayDir), tEnter, tExit);
                 float rLocal = mix(r0, r1, segLen > 1.0e-5 ? (sClosest / segLen) : 0.0);
                 float sinAlpha = sqrt(denom);
-                float halfWin = min(0.5 * (tExit - tEnter), max(rLocal * 2.5 / max(sinAlpha, 0.16), 0.25));
+                // When looking nearly parallel down a ray into the sky (sinAlpha -> 0),
+                // span the entire box chord so rays NEVER get cut into circular end-cap discs!
+                float halfWin = (sinAlpha > 0.04)
+                        ? min(0.5 * (tExit - tEnter), max(rLocal * 2.8 / sinAlpha, 0.35))
+                        : 0.5 * (tExit - tEnter);
                 float tWin0 = max(tEnter, tClosest - halfWin);
                 float tWin1 = min(tExit, tClosest + halfWin);
                 if (tWin1 <= tWin0 + 1.0e-5) discard;
@@ -412,18 +416,18 @@ public final class DynamicOpticalRayPass {
                     float d = length(p - closest);
                     float r = mix(r0, r1, s);
                     float dNorm = d / max(r, 1.0e-4);
-                    // Smooth spherical zero-edge fade before box boundary -> zero triangular spikes!
-                    float edgeFade = smoothstep(1.42, 0.85, dNorm);
+                    // Smooth wide zero-edge fade before box boundary -> zero circles & zero spikes!
+                    float edgeFade = smoothstep(1.44, 0.55, dNorm);
                     if (edgeFade <= 0.0) {
                         continue;
                     }
-                    float kernel = exp(-2.6 * dNorm * dNorm) * edgeFade;
+                    float kernel = exp(-2.2 * dNorm * dNorm) * edgeFade;
                     float feather = 1.0;
                     if (freeStart) {
-                        feather *= smoothstep(0.0, 0.06, s * segLen);
+                        feather *= smoothstep(0.0, max(0.15, r0 * 0.5), s * segLen);
                     }
                     if (freeEnd) {
-                        feather *= smoothstep(0.0, 0.06, (1.0 - s) * segLen);
+                        feather *= smoothstep(0.0, max(1.5, r1 * 1.8), (1.0 - s) * segLen);
                     }
                     float axial = clamp(mix(axialStart, axialEnd, s), 0.0, 1.0);
                     float axialFalloff = pow(max(0.0, 1.0 - axial), 1.55)
@@ -1634,12 +1638,16 @@ public final class DynamicOpticalRayPass {
             }
             // Non-parallel prism exit always emits secondary rainbow dispersion (bounce >= 1).
             int prismBounce = Math.max(1, nextBounce);
-            // 5-band continuous rainbow prism dispersion.
-            boolean narrow = c.tanHalf < 0.10f || c.rayCount <= 64;
+            // Continuous rainbow prism dispersion (zero discrete 5-stripe banding!):
+            // - narrow beams emit 11 finely spaced continuous wavelengths across [0, 1];
+            // - wider beams assign every ray a unique golden-ratio continuous wavelength in [0, 1].
+            boolean narrow = c.tanHalf < 0.12f || c.rayCount <= 64;
             if (narrow) {
+                final int bandCount = 11;
                 boolean any = false;
-                for (int band = 0; band < SPECTRAL_IORS.length; band++) {
-                    double ior = SPECTRAL_IORS[band];
+                for (int band = 0; band < bandCount; band++) {
+                    double tSpec = (band + 0.5) / bandCount;
+                    double ior = 1.42 + 0.16 * tSpec;
                     double sinT2b = ior * ior * (1.0 - cosI * cosI);
                     if (sinT2b >= 1.0) {
                         continue;
@@ -1649,12 +1657,12 @@ public final class DynamicOpticalRayPass {
                     if (tb == null) {
                         continue;
                     }
-                    float[] sc = SPECTRAL_COLORS[band];
+                    float[] sc = continuousSpectrum(tSpec);
                     RayState ray = makeState(
                             pHx + tb[0] * 0.015, pHy + tb[1] * 0.015, pHz + tb[2] * 0.015,
                             tb[0], tb[1], tb[2], pathNext + 0.015, newRemaining,
                             clamp01(cr * sc[0]), clamp01(cg * sc[1]), clamp01(cb * sc[2]),
-                            energy * SPECTRAL_BRIGHTNESS, prismBounce,
+                            energy * (1.85f / bandCount), prismBounce,
                             false, false, 0.0f, 0.0f, 0.0f,
                             false, glassTinted, s.rayIndex, s.weight, false);
                     stack.addLast(ray);
@@ -1662,8 +1670,8 @@ public final class DynamicOpticalRayPass {
                 }
                 return any;
             }
-            int band = Math.floorMod(s.rayIndex, SPECTRAL_IORS.length);
-            double ior = SPECTRAL_IORS[band];
+            double tSpec = ((s.rayIndex + 0.5) * 0.6180339887498949) % 1.0;
+            double ior = 1.42 + 0.16 * tSpec;
             double sinT2b = ior * ior * (1.0 - cosI * cosI);
             if (sinT2b >= 1.0) {
                 return false;
@@ -1673,7 +1681,7 @@ public final class DynamicOpticalRayPass {
             if (tb == null) {
                 return false;
             }
-            float[] sc = SPECTRAL_COLORS[band];
+            float[] sc = continuousSpectrum(tSpec);
             RayState ray = makeState(
                     pHx + tb[0] * 0.015, pHy + tb[1] * 0.015, pHz + tb[2] * 0.015,
                     tb[0], tb[1], tb[2], pathNext + 0.015, newRemaining,
@@ -1792,7 +1800,7 @@ public final class DynamicOpticalRayPass {
     private float capsuleRadius(TraceContext c, double pathDist) {
         float coneR = Math.max(0.16f, c.tanHalf * (float) (pathDist - c.startOffset));
         float spacing = coneR / (float) Math.sqrt(Math.max(1, c.rayCount));
-        return Math.max(0.09f, 2.15f * spacing);
+        return Math.max(0.11f, 2.45f * spacing);
     }
 
     private float spreadNorm(TraceContext c, double pathDist, float tanHalf, float startOffset) {
@@ -2096,6 +2104,19 @@ public final class DynamicOpticalRayPass {
     // ------------------------------------------------------------------
     // Small math helpers
     // ------------------------------------------------------------------
+
+    private static float[] continuousSpectrum(double t) {
+        double scaled = clamp(t, 0.0, 1.0) * (SPECTRAL_COLORS.length - 1);
+        int i0 = Math.min(SPECTRAL_COLORS.length - 2, Math.max(0, (int) Math.floor(scaled)));
+        float f = (float) (scaled - i0);
+        float[] a = SPECTRAL_COLORS[i0];
+        float[] b = SPECTRAL_COLORS[i0 + 1];
+        return new float[]{
+                a[0] + (b[0] - a[0]) * f,
+                a[1] + (b[1] - a[1]) * f,
+                a[2] + (b[2] - a[2]) * f
+        };
+    }
 
     private static double[] reflect(double dx, double dy, double dz,
                                     double nx, double ny, double nz) {

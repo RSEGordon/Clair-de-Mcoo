@@ -92,7 +92,6 @@ public final class GpuBeamOcclusionPass {
             uniform float uConeLen;
             uniform float uAxialOrigin;
             uniform int uRefractionEnabled;
-            uniform int uBeamUnderwater;
             uniform int uHasClipPlane;
             uniform vec4 uClipPlaneWorld;
             uniform int uEntityCount;
@@ -499,7 +498,6 @@ public final class GpuBeamOcclusionPass {
     private int uniformConeLen = -1;
     private int uniformAxialOrigin = -1;
     private int uniformRefractionEnabled = -1;
-    private int uniformBeamUnderwater = -1;
     private int uniformHasClipPlane = -1;
     private int uniformClipPlaneWorld = -1;
     private int uniformEntityCount = -1;
@@ -540,7 +538,6 @@ public final class GpuBeamOcclusionPass {
                 uniformConeLen = GlStateManager._glGetUniformLocation(program, "uConeLen");
                 uniformAxialOrigin = GlStateManager._glGetUniformLocation(program, "uAxialOrigin");
                 uniformRefractionEnabled = GlStateManager._glGetUniformLocation(program, "uRefractionEnabled");
-                uniformBeamUnderwater = GlStateManager._glGetUniformLocation(program, "uBeamUnderwater");
                 uniformHasClipPlane = GlStateManager._glGetUniformLocation(program, "uHasClipPlane");
                 uniformClipPlaneWorld = GlStateManager._glGetUniformLocation(program, "uClipPlaneWorld");
                 uniformEntityCount = GlStateManager._glGetUniformLocation(program, "uEntityCount");
@@ -556,7 +553,7 @@ public final class GpuBeamOcclusionPass {
                         || uniformBoxMax < 0 || uniformWorldOrigin < 0 || uniformAxis < 0
                         || uniformSide < 0 || uniformSide2 < 0 || uniformAspectY < 0 || uniformTanHalf < 0
                         || uniformConeLen < 0 || uniformAxialOrigin < 0 || uniformRefractionEnabled < 0
-                        || uniformBeamUnderwater < 0 || uniformHasClipPlane < 0
+                        || uniformHasClipPlane < 0
                         || uniformClipPlaneWorld < 0 || uniformEntityCount < 0
                         || uniformEntityShadowTex < 0 || uniformHasEntityShadow < 0
                         || uniformEntityMin[0] < 0 || uniformEntityMax[0] < 0) {
@@ -716,7 +713,6 @@ public final class GpuBeamOcclusionPass {
                 GL20.glUniform1f(uniformAxialOrigin, axialOrigin);
                 GL20.glUniform1i(uniformRefractionEnabled,
                         IrisAddonConfig.beamRefractionEnabled() ? 1 : 0);
-                GL20.glUniform1i(uniformBeamUnderwater, beam.underwater() ? 1 : 0);
                 Vector4f clipPlane = beam.clipPlane();
                 if (clipPlane != null) {
                     // Shader ray coordinates are relative to the voxel window's min corner;
@@ -872,7 +868,6 @@ public final class GpuBeamOcclusionPass {
         uniformConeLen = -1;
         uniformAxialOrigin = -1;
         uniformRefractionEnabled = -1;
-        uniformBeamUnderwater = -1;
         uniformHasClipPlane = -1;
         uniformClipPlaneWorld = -1;
         uniformEntityCount = -1;

@@ -43,7 +43,7 @@ public final class IrisGroundEffectsRenderer {
     private static final int SKID_FLOATS_PER_VERTEX = 9;
     private static final int SKID_VERTICES_PER_SEG = 6;
 
-    // Pass B: True 3D ray-marched ground-hugging oblate ellipsoid smoke/dust cloud:
+    // Pass B: True 3D ray-marched evolving ellipsoid smoke/dust cloud:
     //   posCamRel(3) + centerCamRel(3) + rgba(4) + radius(1) + ageNorm(1) + seed(1) + spin(1) + meta(2: isDust, blockLight) = 16 floats
     private static final int PUFF_FLOATS_PER_VERTEX = 16;
     private static final int PUFF_VERTICES_PER_PUFF = 6;
@@ -151,6 +151,9 @@ public final class IrisGroundEffectsRenderer {
             out float vSpin;
             out float vIsDust;
             out float vBlockLight;
+            flat out int vLightMask;
+            uniform int uPointCount;
+            uniform vec4 uPointPos[16];
 
             void main() {
                 vCenter = aCenter;
@@ -161,6 +164,13 @@ public final class IrisGroundEffectsRenderer {
                 vSpin = aSpin;
                 vIsDust = aMeta.x;
                 vBlockLight = aMeta.y;
+                // Reject lights outside the entire puff before the fragment integration.
+                vLightMask = 0;
+                for (int i = 0; i < uPointCount; ++i) {
+                    vec3 delta = aCenter - uPointPos[i].xyz;
+                    float reach = uPointPos[i].w + 1.15 * max(aRadius, 0.05);
+                    if (dot(delta, delta) < reach * reach) vLightMask |= 1 << i;
+                }
                 gl_Position = uViewProj * vec4(aPos, 1.0);
             }
             """;
@@ -176,6 +186,7 @@ public final class IrisGroundEffectsRenderer {
             in float vSpin;
             in float vIsDust;
             in float vBlockLight;
+            flat in int vLightMask;
             layout(location = 0) out vec4 fragColor;
 
             uniform sampler2D uFullDepth;
@@ -183,10 +194,8 @@ public final class IrisGroundEffectsRenderer {
             uniform mat4 uInvView;
             uniform vec2 uResolution;
             uniform int uReverseZ;
-            uniform float uTime;
             uniform float uAmbient;
             uniform vec3 uFogColor;
-            uniform vec3 uCamWorld;
             // 实时联动：尾灯/刹车灯/转向灯/大灯/航行灯（最多 16 颗）+ 探照灯/车灯光束（最多 8 束）
             uniform int uPointCount;
             uniform vec4 uPointPos[16];   // xyz=camRel pos, w=range
@@ -224,35 +233,37 @@ public final class IrisGroundEffectsRenderer {
                 return mix(nxy0, nxy1, u.z);
             }
 
-            // 轻量 2 阶世界空间 3D FBM（半分辨率 FBO + 4 步步进，极速丝滑）
+            // 轻量 2 阶烟团局部 3D FBM（半分辨率 FBO + 4 步步进，极速丝滑）
             float fbm3D(vec3 p) {
                 float v = 0.62 * noise3D(p);
                 v += 0.38 * noise3D(p * 2.13 + vec3(13.1, 7.7, 5.3));
                 return v;
             }
 
-            // 1. 点光源（尾灯/刹车灯/转向灯/跑道灯）与发光 Block Display 光晕在烟尘中产生的次表面散射
+            // 1. 点光源（尾灯/刹车灯/转向灯/跑道灯）与发光 Block Display 光晕在烟尘中产生的体积散射
             vec3 evalPointScatter(vec3 pCamRel, vec3 rayDir) {
                 vec3 scatter = vec3(0.0);
                 for (int i = 0; i < 16; i++) {
                     if (i >= uPointCount) break;
+                    if ((vLightMask & (1 << i)) == 0) continue;
                     vec3 toP = pCamRel - uPointPos[i].xyz;
                     float d2 = dot(toP, toP);
                     float maxR = uPointPos[i].w;
                     if (d2 > maxR * maxR) continue;
                     float d = sqrt(max(d2, 1.0e-5));
                     vec3 dirFromLight = toP / d;
-                    // 方向性权值：尾灯主要照亮车后浓烟、大灯主要照亮车前烟尘，同时保留 24% 柔和全向环绕光
-                    float dirWeight = 1.0;
-                    if (uPointCol[i].w > 0.5) {
-                        dirWeight = 0.24 + 0.76 * smoothstep(-0.25, 0.55, dot(uPointAxis[i].xyz, dirFromLight));
-                    }
-                    float atten = 1.0 / (1.0 + 0.45 * d2);
-                    float rangeFade = smoothstep(maxR, maxR * 0.25, d);
-                    // Henyey-Greenstein 轻度前向散射，迎着尾灯或霓虹光晕看烟雾更有通透色彩
-                    float cosTheta = dot(dirFromLight, rayDir);
-                    float phase = 0.65 + 0.45 * max(0.0, cosTheta);
-                    scatter += uPointCol[i].rgb * (atten * rangeFade * dirWeight * phase * 0.65);
+                    // Vehicle lenses only illuminate the outward hemisphere.
+                    bool lens = uPointCol[i].w > 1.5;
+                    float mu = dot(uPointAxis[i].xyz, dirFromLight);
+                    float dirWeight = lens ? smoothstep(0.0, 0.73, mu)
+                            : (uPointCol[i].w > 0.5 ? smoothstep(-0.24, 0.55, mu) : 1.0);
+                    float rangeFade = 1.0 - smoothstep(maxR * 0.30, maxR, d);
+                    float atten = 1.0 / (1.0 + (lens ? 2.8 : 0.55) * d2);
+                    // Scattered light travels toward the eye, opposite the camera ray.
+                    float g = mix(0.33, 0.46, vIsDust);
+                    float q = 1.0 + g*g - 2.0*g*dot(dirFromLight, -rayDir);
+                    float phase = (1.0 - g*g) * inversesqrt(q) / q;
+                    scatter += uPointCol[i].rgb * (atten * rangeFade * dirWeight * phase * 0.78);
                 }
                 // 保色软肩压缩：绝不把红尾灯冲白成“核弹白球”！
                 float maxP = max(scatter.r, max(scatter.g, scatter.b));
@@ -281,7 +292,7 @@ public final class IrisGroundEffectsRenderer {
                     float u = clamp((axial - axialStart) / max(coneLen - axialStart, 1.0), 0.0, 1.0);
                     float falloff = pow(1.0 - u, 1.35) / (1.0 + 0.004 * axial * axial);
                     // 前向丁达尔散射相函数（柔和照亮光柱穿过烟雾的区域，绝不过曝冲白）
-                    float cosT = dot(axis, rayDir);
+                    float cosT = dot(axis, -rayDir);
                     float hg = 0.55 + 0.65 * pow(max(0.0, cosT * 0.5 + 0.5), 2.4);
                     scatter += uBeamCol[j].rgb * (radial * falloff * hg * 0.42);
                 }
@@ -312,8 +323,10 @@ public final class IrisGroundEffectsRenderer {
                     }
                 }
 
-                // 贴地扁椭球体积：烧胎烟 1.38 : 0.78，拉力赛扬尘 1.55 : 0.58（宽厚贴地、绝不像飘在空中的圆球！）
-                vec3 eScale = mix(vec3(1.38, 0.78, 1.38), vec3(1.55, 0.58, 1.55), vIsDust) * max(vRadius, 0.05);
+                // The wake rolls upward as the plume detaches from the tire.
+                float rise = smoothstep(0.0, 0.32, vAgeNorm);
+                float yScale = mix(0.78 + 0.36 * rise, 0.61 + 0.34 * rise, vIsDust);
+                vec3 eScale = vec3(1.10, yScale, 1.10) * max(vRadius, 0.05);
                 vec3 invScale = 1.0 / eScale;
                 vec3 ocS = (camOrigin - vCenter) * invScale;
                 vec3 rdS = rayDir * invScale;
@@ -331,27 +344,23 @@ public final class IrisGroundEffectsRenderer {
                     discard;
                 }
 
-                // 弦中点采样一次点光源（尾灯红晕/转向灯琥珀闪烁）与发光方块光晕（Bloom）散射
-                vec3 pMid = camOrigin + rayDir * (0.5 * (tEnter + tExit));
-                vec3 pointLight = (uPointCount > 0) ? evalPointScatter(pMid, rayDir) : vec3(0.0);
-
                 float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
                 float dt = (tExit - tEnter) / 4.0;
                 // 抬高侵蚀阈值，让每一团烟都有清晰的卷曲絮状空隙与纹理层次，绝不糊成实心蛋！
-                float erosion = 0.34 + 0.54 * smoothstep(0.04, 1.0, vAgeNorm);
+                float erosion = 0.32 + 0.45 * smoothstep(0.04, 1.0, vAgeNorm);
 
-                // 真实明暗反差：夜间未受照烟雾呈沉稳烟灰色（0.28..0.44），顶部受天光与散射照亮、底部带立体自阴影！
-                float baseLight = mix(0.32, 0.88, uAmbient) + vBlockLight * (0.28 * (1.0 - 0.75 * uAmbient));
-                vec3 baseTop = vColor.rgb * (1.06 * baseLight) + mix(vColor.rgb, vec3(1.0), 0.25) * pointLight * 0.85;
-                vec3 baseBot = vColor.rgb * (0.48 * baseLight) + vColor.rgb * pointLight * 0.55;
+                float baseLight = mix(0.43, 1.04, uAmbient) + vBlockLight * (0.28 * (1.0 - 0.75 * uAmbient));
+                vec3 baseTop = vColor.rgb * (1.04 * baseLight);
+                vec3 baseBot = vColor.rgb * (0.58 * baseLight);
                 baseTop = mix(baseTop, max(baseTop, uFogColor * 0.65), 0.10 * (1.0 - uAmbient));
                 baseBot = mix(baseBot, max(baseBot, uFogColor * 0.45), 0.14 * (1.0 - uAmbient));
 
                 float transmittance = 1.0;
                 vec3 scattered = vec3(0.0);
-                vec3 drift = vec3(vSpin * 0.24, -0.28, -vSpin * 0.18) * uTime;
+                // Advect noise with each puff. Scaling absolute world coordinates caused crawling.
+                vec3 drift = vec3(vSpin, -1.65, -vSpin) * vAgeNorm;
                 vec3 seedOff = vec3(vSeed * 1.13, vSeed * 0.71, vSeed * 1.49);
-                float freq = 1.25 / max(0.55, pow(vRadius, 0.34));
+                float freq = 1.66 / max(0.55, pow(vRadius, 0.34));
 
                 for (int i = 0; i < 4; i++) {
                     float t = mix(tEnter, tExit, (float(i) + ign) / 4.0);
@@ -362,29 +371,30 @@ public final class IrisGroundEffectsRenderer {
                         continue;
                     }
                     float radial = pow(1.0 - r2, 1.35);
-                    vec3 pNoise = (p + uCamWorld) * freq + drift + seedOff;
+                    vec3 pNoise = (p - vCenter) * freq + drift + seedOff;
+                    pNoise.xz += local.y * vec2(vSpin, -vSpin) * rise * 0.65;
                     float w = noise3D(pNoise * 0.65) - 0.5;
                     float n = fbm3D(pNoise + vec3(w * 1.5, -w * 1.1, w * 1.3));
 
-                    float cloud = smoothstep(erosion, min(0.98, erosion + 0.42), n + radial * 0.26);
+                    float cloud = smoothstep(erosion, min(0.98, erosion + 0.32), n + radial * 0.14);
                     float softWall = smoothstep(0.0, 0.24, tScene - t);
-                    float sigma = cloud * radial * softWall * vColor.a * (1.15 / max(0.60, vRadius));
+                    float sigma = cloud * radial * softWall * vColor.a * (1.42 / max(0.46, vRadius));
                     if (sigma <= 1.0e-4) {
                         continue;
                     }
 
                     // 内部体积自阴影：浓核略暗、迎光边缘略亮，彻底凸显翻滚云团的 3D 凹凸纹理！
                     float heightFactor = clamp(local.y * 0.52 + 0.48 + (n - 0.5) * 0.55, 0.0, 1.0);
-                    float internalShade = mix(1.08, 0.74, cloud * 0.65);
+                    float internalShade = mix(1.09, 0.82, cloud * 0.62);
                     vec3 sampleCol = mix(baseBot, baseTop, heightFactor) * internalShade;
                     if (uBeamCount > 0) {
                         sampleCol += vColor.rgb * evalBeamScatter(p, rayDir);
                     }
-                    // 严格保色物理限幅（<= 0.90）：彻底消灭核弹白球与屏幕过曝！
-                    float maxC = max(sampleCol.r, max(sampleCol.g, sampleCol.b));
-                    if (maxC > 0.001) {
-                        float mapped = 0.90 * (maxC / (0.78 + maxC));
-                        sampleCol *= mapped / maxC;
+                    // Bound ambient radiance first. Local in-scatter adds light without
+                    // multiplying the material color or changing the extinction coefficient.
+                    sampleCol = sampleCol / (1.0 + 0.34 * sampleCol);
+                    if (vLightMask != 0) {
+                        sampleCol += evalPointScatter(p, rayDir);
                     }
                     float stepTrans = exp(-sigma * dt);
                     scattered += transmittance * sampleCol * (1.0 - stepTrans);
@@ -461,10 +471,8 @@ public final class IrisGroundEffectsRenderer {
     private int uPuffInvView = -1;
     private int uPuffResolution = -1;
     private int uPuffReverseZ = -1;
-    private int uPuffTime = -1;
     private int uPuffAmbient = -1;
     private int uPuffFogColor = -1;
-    private int uPuffCamWorld = -1;
     private int uPuffPointCount = -1;
     private int uPuffPointPos = -1;
     private int uPuffPointCol = -1;
@@ -530,13 +538,13 @@ public final class IrisGroundEffectsRenderer {
                 if (distToSmokeSq > 64.0F * 64.0F) {
                     continue;
                 }
-                float range = Math.max(6.5F, Math.min(20.0F, Math.max(pl.halfWidth(), pl.halfHeight()) * 24.0F));
+                float range = pl.areaLamp() ? 3.6F : Math.max(6.5F, Math.min(20.0F, Math.max(pl.halfWidth(), pl.halfHeight()) * 24.0F));
                 float gain = Math.min(2.4F, pl.intensity() * (pl.areaLamp() ? 1.55F : 1.05F) * Math.min(1.5F, flareGainMul));
                 float score = (gain * (pl.areaLamp() ? 2.2F : 1.0F)) / (2.0F + distToSmokeSq);
                 float axLenSq = pl.axisX() * pl.axisX() + pl.axisY() * pl.axisY() + pl.axisZ() * pl.axisZ();
                 insertScatterPoint(score, pl.x(), pl.y(), pl.z(), range,
                         pl.r() * gain, pl.g() * gain, pl.b() * gain,
-                        axLenSq > 0.25F ? 1.0F : 0.0F, pl.axisX(), pl.axisY(), pl.axisZ());
+                        axLenSq > 0.25F ? (pl.areaLamp() ? 2.0F : 1.0F) : 0.0F, pl.axisX(), pl.axisY(), pl.axisZ());
             }
         }
         // 2. 发光 Block Display 光晕（霓虹灯牌 / 发光路灯 / 场景发光体）与烟雾联动！
@@ -725,10 +733,8 @@ public final class IrisGroundEffectsRenderer {
             uPuffInvView = GlStateManager._glGetUniformLocation(puffProgram, "uInvView");
             uPuffResolution = GlStateManager._glGetUniformLocation(puffProgram, "uResolution");
             uPuffReverseZ = GlStateManager._glGetUniformLocation(puffProgram, "uReverseZ");
-            uPuffTime = GlStateManager._glGetUniformLocation(puffProgram, "uTime");
             uPuffAmbient = GlStateManager._glGetUniformLocation(puffProgram, "uAmbient");
             uPuffFogColor = GlStateManager._glGetUniformLocation(puffProgram, "uFogColor");
-            uPuffCamWorld = GlStateManager._glGetUniformLocation(puffProgram, "uCamWorld");
             uPuffPointCount = GlStateManager._glGetUniformLocation(puffProgram, "uPointCount");
             uPuffPointPos = GlStateManager._glGetUniformLocation(puffProgram, "uPointPos[0]");
             uPuffPointCol = GlStateManager._glGetUniformLocation(puffProgram, "uPointCol[0]");
@@ -747,8 +753,8 @@ public final class IrisGroundEffectsRenderer {
                     || uSkidViewProj < 0 || uSkidFullDepth < 0 || uSkidOpaqueDepth < 0
                     || uSkidInvProj < 0 || uSkidResolution < 0 || uSkidReverseZ < 0 || uSkidAmbient < 0
                     || uPuffViewProj < 0 || uPuffFullDepth < 0 || uPuffInvProj < 0 || uPuffInvView < 0
-                    || uPuffResolution < 0 || uPuffReverseZ < 0 || uPuffTime < 0
-                    || uPuffAmbient < 0 || uPuffFogColor < 0 || uPuffCamWorld < 0
+                    || uPuffResolution < 0 || uPuffReverseZ < 0
+                    || uPuffAmbient < 0 || uPuffFogColor < 0
                     || uPuffPointCount < 0 || uPuffBeamCount < 0
                     || uPuffCompTex < 0) {
                 throw new IllegalStateException("IrisGroundEffectsRenderer uniform missing");
@@ -873,9 +879,6 @@ public final class IrisGroundEffectsRenderer {
         }
         Matrix4f viewProj = new Matrix4f(proj).mul(view);
         Vec3 eye = camera.position();
-        float camWorldX = (float) (eye.x - Math.floor(eye.x / 4096.0D) * 4096.0D);
-        float camWorldY = (float) (eye.y - Math.floor(eye.y / 4096.0D) * 4096.0D);
-        float camWorldZ = (float) (eye.z - Math.floor(eye.z / 4096.0D) * 4096.0D);
         float now = IrisGroundEffectsCollector.nowSec();
         int skyDarken = mc.level.getSkyDarken();
         float ambient = 1.0F - Math.max(0.0F, Math.min(1.0F, skyDarken / 11.0F));
@@ -976,10 +979,8 @@ public final class IrisGroundEffectsRenderer {
                     GL20.glUniform1i(uPuffFullDepth, 0);
                     GL20.glUniform2f(uPuffResolution, (float) halfW, (float) halfH);
                     GL20.glUniform1i(uPuffReverseZ, reverseZ ? 1 : 0);
-                    GL20.glUniform1f(uPuffTime, now);
                     GL20.glUniform1f(uPuffAmbient, ambient);
                     GL20.glUniform3f(uPuffFogColor, fogR, fogG, fogB);
-                    GL20.glUniform3f(uPuffCamWorld, camWorldX, camWorldY, camWorldZ);
                     GL20.glUniform1i(uPuffPointCount, scatterPointCount);
                     if (scatterPointCount > 0) {
                         if (uPuffPointPos >= 0) GL20.glUniform4fv(uPuffPointPos, scatterPointPos);
@@ -1174,21 +1175,21 @@ public final class IrisGroundEffectsRenderer {
             float cy = (float) (p.y - eye.y);
             float cz = (float) (p.z - eye.z);
             float ageNorm = Math.max(0.0F, Math.min(1.0F, p.age / Math.max(0.05F, p.lifetime)));
-            // 出生极速涌现（0..0.08），随后平滑消散
-            float fadeIn = Math.min(1.0F, ageNorm / 0.06F);
+            // 按秒淡入，避免不同寿命的烟团在轮后留下空隙
+            float fadeIn = Math.min(1.0F, p.age / 0.115F);
             // 平滑高次方渐消尾，配合着色器 3D 丝缕侵蚀，绝不突然弹出消失！
-            float fadeOut = (float) Math.pow(1.0F - ageNorm, 2.2D);
+            float fadeOut = (float) Math.pow(1.0F - ageNorm, 1.7D);
             float alpha = p.peakAlpha * fadeIn * fadeOut;
             if (alpha <= 0.004F) {
                 continue;
             }
-            // 扁椭球水平扩展 1.55×，包围面片放大至 1.65× 确保宽幅贴地椭球不被面片边裁切
+            // 包围面片覆盖最长半轴及近景余量
             float r = p.radius;
             float dist = (float) Math.sqrt(puffDistSq[k]);
-            float quadR = r * 1.68F;
+            float quadR = r * 1.24F;
             float rx = rightX * quadR, ry = rightY * quadR, rz = rightZ * quadR;
             float ux = upX * quadR, uy = upY * quadR, uz = upZ * quadR;
-            float pull = Math.min(r * 1.35F, Math.max(0.0F, dist - 0.15F));
+            float pull = Math.min(r * 1.15F, Math.max(0.0F, dist - 0.15F));
             float invD = dist > 1.0E-4F ? (pull / dist) : 0.0F;
             float qx = cx - cx * invD;
             float qy = cy - cy * invD;

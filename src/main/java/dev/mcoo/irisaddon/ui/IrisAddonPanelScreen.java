@@ -352,11 +352,11 @@ public final class IrisAddonPanelScreen extends Screen {
         OreBox row = row(context, CONTENT_W, TAB_H);
         List<OreTabs.Tab> items = List.of(
                 OreTabs.Tab.of(new LiteralText("光束"), IrisAddonPanelIcons.BEAM),
-                OreTabs.Tab.of(new LiteralText("高级")),
+                OreTabs.Tab.of(new LiteralText("高级"), IrisAddonPanelIcons.ADVANCED),
                 OreTabs.Tab.of(new LiteralText("光晕"), IrisAddonPanelIcons.BLOOM),
                 OreTabs.Tab.of(new LiteralText("星芒"), IrisAddonPanelIcons.STARBURST),
                 OreTabs.Tab.of(new LiteralText("飞机"), IrisAddonPanelIcons.PLANE),
-                OreTabs.Tab.of(new LiteralText("地面")),
+                OreTabs.Tab.of(new LiteralText("地面"), IrisAddonPanelIcons.GROUND),
                 OreTabs.Tab.of(new LiteralText("关于"), IrisAddonPanelIcons.INFO));
         this.tabs = new OreTabs(context, OreTabs.TabPlacement.TOP, items);
         this.tabs.setSizing(OreTabs.TabSizing.EQUAL);

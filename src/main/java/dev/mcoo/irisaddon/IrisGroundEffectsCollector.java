@@ -60,7 +60,7 @@ public final class IrisGroundEffectsCollector {
         public boolean alive;
     }
 
-    /** 3D 体积烧胎烟雾 / 路面扬尘云团（支持贴地扁椭球形态、车尾尾流汇聚与多光源散射）。 */
+    /** 3D 体积烧胎烟雾 / 路面扬尘云团（浮升、尾流卷吸与颗粒沉降）。 */
     public static final class VolumetricPuff {
         public double x, y, z;
         public double groundY;
@@ -399,7 +399,7 @@ public final class IrisGroundEffectsCollector {
             }
         }
 
-        // ---- 2. 后轮轮拱外溢 + 车尾翻滚的贴地 3D 体积烧胎 / 弹射 / 漂移浓烟 ----
+        // ---- 2. 后轮轮拱外溢 + 车尾翻滚的 3D 体积烧胎 / 弹射 / 漂移浓烟 ----
         float smokeUserInt = IrisAddonConfig.flymeTireSmokeIntensity();
         float spreadMul = IrisAddonConfig.flymeTireSmokeSpread();
         if (rearSkidding && smokeUserInt > 0.01F) {
@@ -441,24 +441,21 @@ public final class IrisGroundEffectsCollector {
                                 + rng.nextFloat() * 1.8F)
                             : (2.0F + 0.25F * absSpeed + rng.nextFloat() * 1.2F);
                     // 强外扩侧喷 + 涡旋扰动，让烧胎烟真正向车后与两侧翻涌拉出宽阔的流动烟尾！
-                    float lateralSpray = sideSign * (1.05F + rng.nextFloat() * 1.65F) * spreadMul;
+                    float lateralSpray = sideSign * (0.35F + rng.nextFloat() * 1.20F) * spreadMul;
                     float vx = backX * ejectSpeed + rightX * lateralSpray + (rng.nextFloat() - 0.5F) * 1.15F * spreadMul;
                     float vz = backZ * ejectSpeed + rightZ * lateralSpray + (rng.nextFloat() - 0.5F) * 1.15F * spreadMul;
-                    float vy = 0.36F + rng.nextFloat() * 0.44F;
-
-                    // 沉稳自然的浅银灰橡胶烟（单团轻薄半透，多层翻滚叠加出真实层次，绝不堆成实心白蛋！）
-                    float sr = 0.84F;
-                    float sg = 0.86F;
-                    float sb = 0.89F;
-                    if (mat.dusty) {
-                        sr = sr * 0.35F + mat.dustR * 0.65F;
-                        sg = sg * 0.35F + mat.dustG * 0.65F;
-                        sb = sb * 0.35F + mat.dustB * 0.65F;
+                    float vy = 0.80F + rng.nextFloat() * 0.91F;
+                    if (reversing) {
+                        vx -= 2 * backX * ejectSpeed;
+                        vz -= 2 * backZ * ejectSpeed;
                     }
+
+                    // Keep dust pigment separate from rubber aerosol on loose surfaces.
+                    float sr = 0.90F, sg = 0.92F, sb = 0.95F;
                     float baseAlpha = (burnout || launchSpin)
                             ? (0.28F + 0.12F * Math.min(1.0F, Math.max(launchCharge, track.launchSpinTimer * 0.6F)))
                             : (0.24F + 0.10F * Math.min(1.0F, absSpeed / 16.0F));
-                    float alpha = Math.min(0.55F, baseAlpha * smokeUserInt);
+                    float alpha = Math.min(0.55F, baseAlpha * smokeUserInt * (mat.dusty ? 0.28F : 1.0F));
                     float startR = ((burnout || launchSpin) ? 0.38F : 0.32F) * (0.78F + 0.22F * spreadMul);
                     float maxR = ((burnout || launchSpin)
                             ? (2.55F + rng.nextFloat() * 0.85F)
@@ -467,22 +464,25 @@ public final class IrisGroundEffectsCollector {
                             ? (5.2F + rng.nextFloat() * 2.4F)
                             : (4.4F + rng.nextFloat() * 1.8F);
                     addPuff(sx, sy, sz, wheelWY[w], vx, vy, vz, startR, maxR, sr, sg, sb, alpha, life,
-                            0.18F, 0.86F, blkLight, false, rng);
+                            0.76F, 1.42F, blkLight, false, rng);
                 }
             }
         }
 
-        // ---- 3. 拉力赛级「贴地汇聚尘幕」：沙砾 / 沙子 / 16 色混凝土粉末 / 泥土 / 雪地扬尘 ----
+        // ---- 3. 路面颗粒卷吸：沙砾 / 沙子 / 16 色混凝土粉末 / 泥土 / 雪地扬尘 ----
         float dustUserInt = IrisAddonConfig.flymeRoadDustIntensity();
         boolean anyDustyRear = (wheelGrounded[2] && wheelMat[2].dusty) || (wheelGrounded[3] && wheelMat[3].dusty);
         if (anyDustyRear && dustUserInt > 0.01F && (absSpeed > 2.4F || burnout || launchSpin || driftSlide)) {
             float speedNorm = Math.min(1.0F, absSpeed / 18.0F);
-            float dustRate = 3.8F + 7.5F * speedNorm + (driftSlide ? 4.5F : 0.0F)
+            float dustRate = 4.4F + 9.6F * speedNorm + (driftSlide ? 4.5F : 0.0F)
                     + ((burnout || launchSpin) ? 4.0F : 0.0F);
             track.dustAccum += dt * dustRate;
             ThreadLocalRandom rng = ThreadLocalRandom.current();
             while (track.dustAccum >= 1.0F) {
                 track.dustAccum -= 1.0F;
+                // Keep at least one fine plume per pair, even at low emission rates.
+                int fineWheel = !wheelGrounded[2] || !wheelMat[2].dusty ? 3
+                        : !wheelGrounded[3] || !wheelMat[3].dusty ? 2 : (rng.nextBoolean() ? 2 : 3);
                 for (int w = 2; w < 4; w++) {
                     SurfaceMaterial mat = wheelMat[w];
                     if (!wheelGrounded[w] || !mat.dusty) {
@@ -496,21 +496,24 @@ public final class IrisGroundEffectsCollector {
                     CURSOR.set(floorInt(sx), floorInt(sy + 0.5D), floorInt(sz));
                     float blkLight = level.getBrightness(LightLayer.BLOCK, CURSOR) / 15.0F;
 
-                    // 真实越野车尾低压尾流：先向车尾中线轻微汇聚（-sideSign），再随宽幅扁椭球贴地铺开成整面尘幕！
-                    float kickSpeed = (1.6F + 0.30F * absSpeed + ((burnout || launchSpin) ? 3.2F : 0.0F)) * dirSign;
-                    float wakePull = -sideSign * (0.28F + 0.35F * speedNorm) + (rng.nextFloat() - 0.5F) * 1.15F * spreadMul;
+                    // Split the existing emission budget between lofted fines and settling grit.
+                    boolean fine = w == fineWheel || rng.nextFloat() < 0.60F;
+                    float kickSpeed = (0.85F + 0.10F * absSpeed + ((burnout || launchSpin) ? 2.4F : 0.0F)) * dirSign;
+                    float wakePull = sideSign * (0.35F + rng.nextFloat() * 0.95F) * spreadMul;
                     float vx = backX * kickSpeed + rightX * wakePull;
                     float vz = backZ * kickSpeed + rightZ * wakePull;
-                    float vy = 0.42F + 0.50F * speedNorm + rng.nextFloat() * 0.26F;
+                    float lift = speedNorm + (driftSlide || burnout || launchSpin ? 0.43F : 0.0F);
+                    float vy = (fine ? 1.08F + 1.68F * lift : 0.55F + 0.65F * lift) + rng.nextFloat() * 0.65F;
 
                     float shade = 0.94F + rng.nextFloat() * 0.10F;
                     float alpha = Math.min(0.55F, (0.26F + 0.16F * speedNorm) * mat.dustScale * dustUserInt);
                     float startR = (0.34F + 0.12F * speedNorm) * (0.78F + 0.22F * spreadMul);
                     float maxR = (2.25F + 1.00F * speedNorm + rng.nextFloat() * 0.55F) * mat.dustScale * spreadMul;
                     float life = 4.2F + 1.8F * speedNorm + rng.nextFloat() * 1.2F;
-                    addPuff(sx, sy, sz, wheelWY[w], vx, vy, vz, startR, maxR,
+                    addPuff(sx, sy, sz, wheelWY[w], vx, vy, vz, startR, fine ? maxR : maxR * 0.32F,
                             clamp01(mat.dustR * shade), clamp01(mat.dustG * shade), clamp01(mat.dustB * shade),
-                            alpha, life, -0.09F, 1.05F, blkLight, true, rng);
+                            alpha, fine ? life * 0.84F : 1.15F + speedNorm * 0.48F,
+                            fine ? -0.24F : -2.6F, fine ? 1.28F : 1.65F, blkLight, true, rng);
                 }
             }
         }
@@ -553,13 +556,17 @@ public final class IrisGroundEffectsCollector {
                 continue;
             }
             float damping = (float) Math.exp(-p.drag * dt);
-            p.vx *= damping;
-            p.vz *= damping;
-            p.vy = p.vy * damping + p.buoyancy * dt;
-            // 防止扬尘钻入地下
-            if (p.vy < -0.35F) {
-                p.vy = -0.35F;
-            }
+            // Decaying wheel-wake eddies. Integrate velocity in seconds, not frames.
+            boolean coarse = p.isDust && p.buoyancy < -1.0F;
+            float wake = 1.0F / (1.0F + 0.68F * p.age * p.age);
+            float angle = p.seed + p.spinRate * p.age * 2.8F;
+            float roll = (float) Math.sin(angle);
+            float cross = (float) Math.cos(angle);
+            float impulse = (1.0F - damping) / p.drag;
+            float lift = p.isDust ? p.buoyancy : p.buoyancy / (1.0F + 0.42F * p.age);
+            p.vx = p.vx * damping + impulse * wake * cross * 1.22F;
+            p.vz = p.vz * damping + impulse * wake * roll * 1.22F;
+            p.vy = p.vy * damping + impulse * (lift + (coarse ? 0 : wake * roll * 0.90F));
             p.x += p.vx * dt;
             p.y += p.vy * dt;
             p.z += p.vz * dt;
@@ -567,13 +574,14 @@ public final class IrisGroundEffectsCollector {
             // 前期快速膨胀滚出轮胎底，后期平滑扩散
             float grow = 1.0F - (float) Math.pow(1.0F - progress, 2.2D);
             p.radius = p.startRadius + (p.maxRadius - p.startRadius) * grow;
-            // 贴地地面效应约束：防止烟尘底部钻进地下，同时让扬尘贴地滚开！
-            double floorY = p.groundY + p.radius * (p.isDust ? 0.26D : 0.34D);
-            if (p.y < floorY) {
-                p.y = floorY;
-                if (p.vy < 0.0F) {
-                    p.vy = 0.0F;
+            // Settled grit drops out instead of expanding along a radius-dependent floor.
+            if (p.y <= p.groundY + 0.04) {
+                if (coarse) {
+                    p.alive = false;
+                    continue;
                 }
+                p.y = p.groundY + 0.04;
+                p.vy = Math.max(0, p.vy);
             }
             puffsAlive++;
         }

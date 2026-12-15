@@ -2,7 +2,6 @@ package dev.mcoo.irisaddon.ui;
 
 import dev.hiore.adapter262.HiOreScreenRegistry;
 import dev.hiore.components.LiteralText;
-import dev.hiore.components.OreIcons;
 import dev.mcoo.irisaddon.McooLightIrisAddon;
 
 /**
@@ -30,10 +29,11 @@ public final class IrisAddonModSwitcher {
             return;
         }
         try {
+            IrisAddonPanelIcons.ensureRegistered();
             HiOreScreenRegistry.register(new HiOreScreenRegistry.Entry(
                     SCREEN_ID,
                     new LiteralText("Mcoo Radiance"),
-                    OreIcons.MENU,
+                    IrisAddonPanelIcons.RADIANCE,
                     null,
                     PRIORITY,
                     HiOreBridge::available,

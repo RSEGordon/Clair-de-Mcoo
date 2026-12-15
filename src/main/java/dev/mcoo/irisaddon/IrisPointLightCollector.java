@@ -64,6 +64,7 @@ public final class IrisPointLightCollector {
         }
     }
 
+    private static final List<PointLight> SCATTER = new ArrayList<>();
     private static final List<PointLight> CANDIDATES = new ArrayList<>();
     private static volatile boolean stageReady;
     private static int frame;
@@ -81,13 +82,23 @@ public final class IrisPointLightCollector {
 
     public static void beginFrame() {
         CANDIDATES.clear();
+        SCATTER.clear();
         frame++;
     }
 
     public static void add(PointLight light) {
         if (light != null && CANDIDATES.size() < 4096) {
             CANDIDATES.add(light);
+            if (!light.areaLamp()) addScatter(light);
         }
+    }
+
+    static void addScatter(PointLight light) {
+        if (SCATTER.size() < 4096) SCATTER.add(light);
+    }
+
+    static List<PointLight> scatterLights() {
+        return SCATTER;
     }
 
     public static List<PointLight> candidates() {
@@ -104,5 +115,6 @@ public final class IrisPointLightCollector {
 
     public static void clear() {
         CANDIDATES.clear();
+        SCATTER.clear();
     }
 }

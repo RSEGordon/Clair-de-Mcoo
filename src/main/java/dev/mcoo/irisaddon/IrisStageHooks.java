@@ -199,7 +199,7 @@ public final class IrisStageHooks {
                         && mc.gameRenderer.mainCamera() != null)
                         ? mc.gameRenderer.mainCamera().position() : null;
                 GROUND_EFFECTS.captureLights(VolumetricBeamCollector.candidates(),
-                        IrisPointLightCollector.candidates(),
+                        IrisPointLightCollector.scatterLights(),
                         IrisBloomCollector.candidates(), eye);
                 // v2.1.0 Pass A: 地面刹车印/车辙印必须在 BEAM 之前画在路面上，
                 // 这样大灯体积光束和地面光斑会自然照在刹车印上方，绝不穿到光束前面！

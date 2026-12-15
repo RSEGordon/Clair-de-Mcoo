@@ -203,6 +203,15 @@ public final class FlyMeLightBridge {
             return;
         }
         axisWorld.normalize();
+        // Vehicle lamps illuminate the medium even when the lens faces away from the eye.
+        if (currentVehicleGround && brightness > 0.0F && IrisAddonConfig.flymeGroundEffectsEnabled()
+                && !isCockpitIndicator(currentObjectName, rawMaxFlare, center.length(), true)) {
+            float size = FLARE_SIZE_SCALE * uniformScale(linear);
+            IrisPointLightCollector.addScatter(new IrisPointLightCollector.PointLight(
+                    center.x, center.y, center.z, axisWorld.x, axisWorld.y, axisWorld.z,
+                    flareWidth * size, flareHeight * size, clamp(r, 0, 1), clamp(g, 0, 1), clamp(b, 0, 1),
+                    clamp(brightness, 0, 1), 0, false, false, true));
+        }
         float facing = axisWorld.dot(toward);
         if (!(facing > 0.0F)) {
             return; // 灯背对相机：官方同样不画

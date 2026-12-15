@@ -2,6 +2,7 @@ package dev.mcoo.irisaddon.mixin.flyme;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import dev.flymetothemcoo.adapter262.client.render.ProxyModelRenderer;
+import dev.mcoo.irisaddon.EntityModelShadowPass;
 import dev.mcoo.irisaddon.FlyMeLightBridge;
 import dev.mcoo.irisaddon.IrisAddonConfig;
 import dev.mcoo.irisaddon.IrisCompat;
@@ -28,14 +29,23 @@ public abstract class ProxyModelRendererIrisMixin {
     private void mcooIris$beginVehicle(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack,
                                        SubmitNodeCollector collector, CameraRenderState cameraState,
                                        CallbackInfo ci) {
-        FlyMeLightBridge.setCurrentVehicleEntity(state != null ? state.entity : null);
+        if (EntityModelShadowPass.isExtractingShadow()) {
+            return;
+        }
+        FlyMeLightBridge.setCurrentVehicle(state != null ? state.entity : null,
+                state != null ? state.proxyState : null);
         if (state != null && state.proxy && poseStack != null
                 && IrisStageHooks.isInWorldRender()
                 && !IrisCompat.shadowPass()
                 && IrisCompat.shadersActive()
-                && IrisAddonConfig.flymeEnabled()
-                && IrisAddonConfig.flymeTrailEnabled()) {
-            FlyMeLightBridge.beginNozzles(state);
+                && IrisAddonConfig.flymeEnabled()) {
+            if (FlyMeLightBridge.isCurrentVehicleGround()) {
+                if (IrisAddonConfig.flymeGroundEffectsEnabled()) {
+                    FlyMeLightBridge.beginGroundWheels(state, poseStack);
+                }
+            } else if (IrisAddonConfig.flymeTrailEnabled()) {
+                FlyMeLightBridge.beginNozzles(state);
+            }
         }
     }
 
@@ -44,7 +54,21 @@ public abstract class ProxyModelRendererIrisMixin {
     private void mcooIris$endVehicle(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack,
                                      SubmitNodeCollector collector, CameraRenderState cameraState,
                                      CallbackInfo ci) {
-        FlyMeLightBridge.finishNozzles(state,poseStack);
-        FlyMeLightBridge.setCurrentVehicleEntity(null);
+        if (EntityModelShadowPass.isExtractingShadow()) {
+            return;
+        }
+        if (FlyMeLightBridge.isCurrentVehicleGround()) {
+            if (state != null && state.proxy && poseStack != null
+                    && IrisStageHooks.isInWorldRender()
+                    && !IrisCompat.shadowPass()
+                    && IrisCompat.shadersActive()
+                    && IrisAddonConfig.flymeEnabled()
+                    && IrisAddonConfig.flymeGroundEffectsEnabled()) {
+                FlyMeLightBridge.sampleGroundEffects(state, poseStack);
+            }
+        } else {
+            FlyMeLightBridge.finishNozzles(state, poseStack);
+        }
+        FlyMeLightBridge.setCurrentVehicle(null, null);
     }
 }

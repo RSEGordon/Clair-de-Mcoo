@@ -53,18 +53,21 @@ public final class IrisPointLightRenderer {
     private static final Logger LOGGER = LoggerFactory.getLogger(McooLightIrisAddon.MOD_ID);
 
     /** 每顶点：clipXY(2) + uv(2) + rgb(3) + intensity(1) + bulbPx(1) + lightDepth(1) + centerUv(2)
-     *  + worldHalf(1) + starburstWeight(1) + starburstOnly(1) + quadScale(1)。 */
-    private static final int FLOATS_PER_VERTEX = 16;
+     *  + worldHalf(1) + starburstWeight(1) + starburstOnly(1) + quadScale(1) + areaLamp(1)。 */
+    private static final int FLOATS_PER_VERTEX = 17;
     private static final int VERTICES_PER_LIGHT = 6;
     /** 灯泡自身深度容差（格），避免灯座/灯罩表面 Z-fighting。 */
     private static final float DEPTH_BIAS = 0.14F;
     /** 光晕最小/最大屏幕半径（像素），保证远处不消失、近处不撑爆全屏。 */
     private static final float MIN_RADIUS_PX = 2.0F;
     private static final float MAX_RADIUS_FRACTION = 0.26F;
-    /** 光晕四边形相对原版 flare 的半径系数：保持精致航空灯比例，避免近景变成巨大白棉球。 */
+    /** 飞机航空灯相对原版 flare 的半径系数：保持精致航空灯比例，避免近景变成巨大白棉球。 */
     private static final float HALO_RADIUS_SCALE = 0.42F;
+    /** 地面载具（汽车大灯/尾灯/刹车灯/转向灯）真实灯罩面光源比例：贴合灯罩尺寸且不外溢穿模。 */
+    private static final float GROUND_HALO_RADIUS_SCALE = 0.68F;
     private static final float MIN_BULB_PX = 1.0F;
     private static final float MAX_BULB_PX = 2.6F;
+    private static final float MAX_AREA_BULB_PX = 5.5F;
     /** Round 4: 只有屏幕投影直径不超过这么多像素的小灯才允许星芒。 */
     private static final float STARBURST_MAX_SCREEN_DIAMETER_PX = 42.0F;
     /** Round 4: 只有世界包围半径不超过这么多格的小灯/灯罩才允许星芒。 */
@@ -87,6 +90,7 @@ public final class IrisPointLightRenderer {
             layout(location = 8) in float aStarburstWeight;
             layout(location = 9) in float aStarburstOnly;
             layout(location = 10) in float aQuadScale;
+            layout(location = 11) in float aAreaLamp;
 
             out vec2 vUv;
             out vec3 vColor;
@@ -98,6 +102,7 @@ public final class IrisPointLightRenderer {
             out float vStarburstWeight;
             out float vStarburstOnly;
             out float vQuadScale;
+            out float vAreaLamp;
 
             void main() {
                 vUv = aUv;
@@ -110,6 +115,7 @@ public final class IrisPointLightRenderer {
                 vStarburstWeight = aStarburstWeight;
                 vStarburstOnly = aStarburstOnly;
                 vQuadScale = aQuadScale;
+                vAreaLamp = aAreaLamp;
                 gl_Position = vec4(aClip, 0.0, 1.0);
             }
             """;
@@ -127,6 +133,7 @@ public final class IrisPointLightRenderer {
             in float vStarburstWeight;
             in float vStarburstOnly;
             in float vQuadScale;
+            in float vAreaLamp;
 
             out vec4 fragColor;
 
@@ -176,6 +183,9 @@ public final class IrisPointLightRenderer {
                 float bias = uBias;
                 if (vStarburstOnly > 0.5) {
                     bias += vWorldHalf * 1.05 + 0.12;
+                } else if (vAreaLamp > 0.5) {
+                    // Subtle recess tolerance only; keep tight so taillights never bleed through fenders.
+                    bias += 0.03;
                 }
                 float centerZ = sceneViewDepth(vCenterUv);
                 float visible = 0.0;
@@ -198,7 +208,11 @@ public final class IrisPointLightRenderer {
                 // bulb un-clipped (within 0.32 blocks -> fgMask = 1.0), while cleanly hiding the
                 // halo & spikes behind foreground players/entities/walls standing in front.
                 float pixelZ = sceneViewDepth(gl_FragCoord.xy / uResolution);
-                float fgMask = smoothstep(vLightDepth - 1.05, vLightDepth - 0.32, pixelZ);
+                // Ground vehicle lamps use tight foreground clipping (0.06..0.28 blocks) so the
+                // car's own side fender / bumper cleanly occludes taillight glow when viewed obliquely.
+                float fgMask = (vAreaLamp > 0.5)
+                        ? smoothstep(vLightDepth - 0.28, vLightDepth - 0.06, pixelZ)
+                        : smoothstep(vLightDepth - 1.05, vLightDepth - 0.32, pixelZ);
                 if (fgMask <= 0.001) {
                     discard;
                 }
@@ -229,6 +243,19 @@ public final class IrisPointLightRenderer {
                     // the spike tips, so the tiny point core must use its own fixed falloff
                     // (not the halo radius) or it would fill the whole quad with a soft disc.
                     col = vividColor * (exp(-r2 * 240.0) * 0.40);
+                } else if (vAreaLamp > 0.5) {
+                    // Automotive area-lamp lens profile (headlights, taillights, brake, turn, reverse):
+                    // fills the full physical housing smoothly instead of shrinking into a tiny bead!
+                    float haloR = sqrt(haloR2);
+                    float lensBody = smoothstep(0.56, 0.14, haloR) * windowH;
+                    float lensCore = smoothstep(0.32, 0.0, haloR) * windowH;
+                    float lensBloom = exp(-haloR2 * 2.9) * windowH;
+                    float wideHaze = exp(-haloR2 * 1.15) * windowH;
+                    vec3 lensCenterTint = mix(vividColor, vec3(1.0), 0.44 * (1.0 - 0.35 * sat));
+                    col = lensCenterTint * (lensCore * 0.85)
+                         + vividColor * chromaBoost * (lensBody * 0.92)
+                         + vividColor * chromaBoost * (lensBloom * 0.55)
+                         + vividColor * chromaBoost * (wideHaze * 0.24);
                 } else {
                     vec3 whiteHot = mix(vividColor, vec3(1.0), 0.72);
                     col = whiteHot * (core * 1.45)
@@ -355,7 +382,8 @@ public final class IrisPointLightRenderer {
             GlStateManager._vertexAttribPointer(8, 1, GL11.GL_FLOAT, false, stride, 13L * Float.BYTES);
             GlStateManager._vertexAttribPointer(9, 1, GL11.GL_FLOAT, false, stride, 14L * Float.BYTES);
             GlStateManager._vertexAttribPointer(10, 1, GL11.GL_FLOAT, false, stride, 15L * Float.BYTES);
-            for (int i = 0; i <= 10; i++) {
+            GlStateManager._vertexAttribPointer(11, 1, GL11.GL_FLOAT, false, stride, 16L * Float.BYTES);
+            for (int i = 0; i <= 11; i++) {
                 GlStateManager._enableVertexAttribArray(i);
             }
             GlStateManager._glBindVertexArray(0);
@@ -603,7 +631,8 @@ public final class IrisPointLightRenderer {
                 // BlockDisplay & real world light blocks share the exact same world/screen size thresholds.
                 continue;
             }
-            float haloMult = worldBlock ? 0.90F : HALO_RADIUS_SCALE;
+            boolean areaLamp = !starOnly && !worldBlock && light.areaLamp();
+            float haloMult = worldBlock ? 0.90F : (areaLamp ? GROUND_HALO_RADIUS_SCALE : HALO_RADIUS_SCALE);
             float baseRadiusX = clamp(light.halfWidth() * pixelsPerUnit * haloMult,
                     MIN_RADIUS_PX, maxRadius);
             float baseRadiusY = clamp(light.halfHeight() * pixelsPerUnit * haloMult,
@@ -611,6 +640,8 @@ public final class IrisPointLightRenderer {
             float bulb;
             if (starOnly) {
                 bulb = clamp(worldHalf * pixelsPerUnit, MIN_BULB_PX, MAX_BULB_PX);
+            } else if (areaLamp) {
+                bulb = clamp(Math.min(baseRadiusX, baseRadiusY) * 0.46F, 2.0F, MAX_AREA_BULB_PX);
             } else {
                 bulb = clamp(Math.min(baseRadiusX, baseRadiusY) * 0.32F, MIN_BULB_PX, MAX_BULB_PX);
             }
@@ -644,7 +675,7 @@ public final class IrisPointLightRenderer {
             // 6 vertices in NDC directly (screen-space quad, no perspective division needed).
             index = putQuad(index, ndcX, ndcY, quadRadiusX / halfWidthPx, quadRadiusY / halfHeightPx,
                     light, bulb, viewDepth, centerU, centerV, worldHalf,
-                    rawStarWeight, starOnly ? 1.0F : 0.0F, haloScale);
+                    rawStarWeight, starOnly ? 1.0F : 0.0F, haloScale, areaLamp ? 1.0F : 0.0F);
             drawn++;
         }
         return drawn;
@@ -653,7 +684,7 @@ public final class IrisPointLightRenderer {
     private int putQuad(int index, float ndcX, float ndcY, float ndcRadiusX, float ndcRadiusY,
                         IrisPointLightCollector.PointLight light, float bulb, float viewDepth,
                         float centerU, float centerV, float worldHalf,
-                        float starburstWeight, float starburstOnly, float quadScale) {
+                        float starburstWeight, float starburstOnly, float quadScale, float areaLamp) {
         float[][] corners = {
                 {-1.0F, -1.0F}, {1.0F, -1.0F}, {1.0F, 1.0F},
                 {-1.0F, -1.0F}, {1.0F, 1.0F}, {-1.0F, 1.0F}
@@ -676,6 +707,7 @@ public final class IrisPointLightRenderer {
             vertices[i + 13] = starburstWeight;
             vertices[i + 14] = starburstOnly;
             vertices[i + 15] = quadScale;
+            vertices[i + 16] = areaLamp;
             index += FLOATS_PER_VERTEX;
         }
         return index;

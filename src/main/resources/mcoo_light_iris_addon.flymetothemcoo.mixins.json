@@ -10,7 +10,8 @@
     "ProxyModelRendererIrisMixin",
     "VehicleLightIrisMixin",
     "NozzleIrisMixin",
-    "VehicleTrailIrisMixin"
+    "VehicleTrailIrisMixin",
+    "VehicleGroundEffectsIrisMixin"
   ],
   "injectors": {
     "defaultRequire": 0

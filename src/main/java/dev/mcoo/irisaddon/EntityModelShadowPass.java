@@ -82,6 +82,11 @@ public final class EntityModelShadowPass {
 
     private static final int MAX_ENTITY_FLOATS = 120_000;
     private static final int MAX_COMBINED_FLOATS = 360_000;
+    private static boolean extractingShadow;
+
+    public static boolean isExtractingShadow() {
+        return extractingShadow;
+    }
     private static final Direction[] DIRECTIONS_WITH_NULL = {
             Direction.DOWN, Direction.UP, Direction.NORTH, Direction.SOUTH,
             Direction.WEST, Direction.EAST, null
@@ -516,11 +521,16 @@ public final class EntityModelShadowPass {
                     CapturedGeometry geometry = new CapturedGeometry();
                     ShadowSubmitCollector collector = new ShadowSubmitCollector(geometry);
                     PoseStack poseStack = new PoseStack();
-                    dispatcher.submit(state, cameraState,
-                            state.x - captureOriginX,
-                            state.y - captureOriginY,
-                            state.z - captureOriginZ,
-                            poseStack, collector);
+                    extractingShadow = true;
+                    try {
+                        dispatcher.submit(state, cameraState,
+                                state.x - captureOriginX,
+                                state.y - captureOriginY,
+                                state.z - captureOriginZ,
+                                poseStack, collector);
+                    } finally {
+                        extractingShadow = false;
+                    }
                     collector.resetQuad();
                     if (geometry.size >= 18) {
                         result = geometry.toArray();

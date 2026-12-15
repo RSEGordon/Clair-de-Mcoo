@@ -1,5 +1,6 @@
 package dev.mcoo.irisaddon;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 
@@ -55,6 +56,15 @@ public final class FlyMeLightBridge {
     private static boolean loggedTrailError;
     private static String currentObjectName;
     private static int currentVehicleRootId = -1;
+    /** 当前正在渲染的 flymetothemcoo 载具是否为地面载具（汽车等：面光源车灯 + 宽口大灯光束）。 */
+    private static boolean currentVehicleGround;
+    /** 同一 BlendableComponent 紧挨着的 submitFlare 传入的灯罩半宽，供地面载具 submitBeam 对齐灯口。 */
+    private static float lastComponentFlareLocal;
+
+    // 地面载具字段反射缓存（兼容不含 groundConfig 的旧版 flymetothemcoo）
+    private static boolean groundReflectChecked;
+    private static Field fGroundConfig;
+    private static Field fHasGroundTelemetry;
 
     // 反射缓存（兼容不含 TrailEmitterConfig 的旧版 flymetothemcoo，也避开 jar-in-jar core 编译期依赖）
     private static boolean trailReflectChecked;
@@ -72,24 +82,70 @@ public final class FlyMeLightBridge {
 
     public static void setCurrentObjectName(String name) {
         currentObjectName = name;
+        lastComponentFlareLocal = 0.0F;
+    }
+
+    public static boolean isCurrentVehicleGround() {
+        return currentVehicleGround;
     }
 
     public static void setCurrentVehicleEntity(Entity entity) {
+        setCurrentVehicle(entity, null);
+    }
+
+    public static void setCurrentVehicle(Entity entity, ClientProxyStateRegistry.ClientProxyState proxyState) {
+        lastComponentFlareLocal = 0.0F;
         if (entity == null) {
             currentVehicleRootId = -1;
+            currentVehicleGround = false;
             return;
         }
         Entity root = entity.getRootVehicle();
         currentVehicleRootId = (root != null ? root : entity).getId();
+        currentVehicleGround = detectGroundVehicle(proxyState);
+    }
+
+    private static boolean detectGroundVehicle(ClientProxyStateRegistry.ClientProxyState proxyState) {
+        if (proxyState == null) {
+            return false;
+        }
+        if (!groundReflectChecked) {
+            groundReflectChecked = true;
+            try {
+                fGroundConfig = proxyState.getClass().getField("groundConfig");
+            } catch (Throwable ignored) {
+                fGroundConfig = null;
+            }
+            try {
+                fHasGroundTelemetry = proxyState.getClass().getField("hasGroundTelemetry");
+            } catch (Throwable ignored) {
+                fHasGroundTelemetry = null;
+            }
+        }
+        try {
+            if (fGroundConfig != null && fGroundConfig.get(proxyState) != null) {
+                return true;
+            }
+            if (fHasGroundTelemetry != null && Boolean.TRUE.equals(fHasGroundTelemetry.get(proxyState))) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+            // Fall through.
+        }
+        return false;
     }
 
     /**
      * 判断当前灯具是否为座舱内部指示灯/仪表灯（关闭星芒渲染，避免干扰驾驶视角）。
-     * 结合官方载具包命名约定（light_* / &light_* / gearin / gearout / cockpit 等）与
-     * 物理尺寸/近距特征双重判断，不误伤外部航行灯、频闪灯、防撞灯和着陆灯。
+     * 地面载具外部车灯尺寸通常在 0.18..0.36 格，绝不按飞机座舱指示灯尺寸门槛误杀。
      */
-    private static boolean isCockpitIndicator(String objectName, float rawMaxFlare, float distanceToCamera) {
-        if (rawMaxFlare <= 0.35F) {
+    private static boolean isCockpitIndicator(String objectName, float rawMaxFlare, float distanceToCamera,
+                                              boolean groundVehicle) {
+        if (groundVehicle) {
+            if (rawMaxFlare <= 0.10F) {
+                return true;
+            }
+        } else if (rawMaxFlare <= 0.35F) {
             return true;
         }
         if (objectName != null && !objectName.isEmpty()) {
@@ -104,12 +160,13 @@ public final class FlyMeLightBridge {
                     || lower.contains("gauge") || lower.contains("indicator")
                     || lower.contains("fuellow") || lower.contains("battery")
                     || lower.contains("genoff") || lower.contains("oillow")
-                    || lower.contains("autopilot") || lower.contains("pbrake")) {
+                    || lower.contains("autopilot") || lower.contains("pbrake")
+                    || lower.contains("dashboard") || lower.contains("speedo")) {
                 return true;
             }
         }
-        // 距离驾驶员眼睛很近（< 2.4 格）且非大型着陆/频闪灯（<= 0.65 格）视为座舱内灯
-        return distanceToCamera < 2.4F && rawMaxFlare <= 0.65F;
+        // 仅飞机座舱近距中小型灯按距离判为仪表灯；地面载具贴身看车头/车尾绝不误杀！
+        return !groundVehicle && distanceToCamera < 2.4F && rawMaxFlare <= 0.65F;
     }
 
     // ------------------------------------------------------------------
@@ -125,6 +182,10 @@ public final class FlyMeLightBridge {
         if (!(flareWidth > 0.0F) || !(flareHeight > 0.0F)) {
             return; // 与官方一致的早退：没有尺寸就没有 flare
         }
+        // 必须在 facing 早退之前记录灯罩尺寸！否则相机绕到车头侧后方时 submitFlare 早退、
+        // lastComponentFlareLocal 归零，会导致同一盏大灯的光束口在不同视角下忽粗忽细。
+        float rawMaxFlare = Math.max(flareWidth, flareHeight);
+        lastComponentFlareLocal = rawMaxFlare;
         Matrix3f linear = pose.get3x3(new Matrix3f());
         Vector3f center = pose.transformPosition(new Vector3f(localPos));
         if (!finite(center) || center.lengthSquared() < 1.0E-6F) {
@@ -164,17 +225,27 @@ public final class FlyMeLightBridge {
         if (!(finalIntensity > 1.0E-4F)) {
             return;
         }
-        float worldHalf = Math.max(halfWidth, halfHeight);
-        float rawMaxFlare = Math.max(flareWidth, flareHeight);
-        boolean cockpit = isCockpitIndicator(currentObjectName, rawMaxFlare, center.length());
+        boolean ground = currentVehicleGround;
+        boolean cockpit = isCockpitIndicator(currentObjectName, rawMaxFlare, center.length(), ground);
+        boolean areaLamp = ground && !cockpit;
+        // 汽车扁平灯罩侧看时按视角余弦自然做水平透视收窄，避免从斜后方看时红晕伸出翼子板外！
+        float finalHalfW = areaLamp ? halfWidth * (0.42F + 0.58F * facing) : halfWidth;
+        float starburstWeight;
+        if (cockpit) {
+            starburstWeight = 0.0F;
+        } else if (ground) {
+            // 汽车外部面光源灯罩保留克制高光星芒（大灯/刹车灯 0.32，尾灯/转向灯 0.18），突出饱满灯罩质感
+            starburstWeight = rawMaxFlare >= 0.32F ? 0.32F : 0.18F;
+        } else {
+            starburstWeight = 1.0F;
+        }
         IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
                 center.x, center.y, center.z,
                 axisWorld.x, axisWorld.y, axisWorld.z,
-                halfWidth, halfHeight,
+                finalHalfW, halfHeight,
                 clamp(r, 0.0F, 1.0F), clamp(g, 0.0F, 1.0F), clamp(b, 0.0F, 1.0F),
                 finalIntensity,
-                // 座舱指示灯直接关闭星芒，外部航行/频闪/防撞/着陆灯保留星芒。
-                cockpit ? 0.0F : 1.0F, false));
+                starburstWeight, false, false, areaLamp));
         if (!loggedFlare) {
             loggedFlare = true;
             LOGGER.info("[mcoo_light_iris_addon] flyme flare 接管首次：pos=({}, {}, {}) half={}x{} "
@@ -225,8 +296,13 @@ public final class FlyMeLightBridge {
             return;
         }
         Vector3f[] basis = VolumetricBeam.basis(axisLocal);
+        // 地面载具大灯口宽度对齐真实大灯灯罩尺寸，不再在灯口缩成 0.15 细尖点！
+        float localStartRadius = currentVehicleGround && lastComponentFlareLocal > 0.0F
+                ? Math.max(BEAM_START_RADIUS, lastComponentFlareLocal * 0.65F)
+                : BEAM_START_RADIUS;
+        lastComponentFlareLocal = 0.0F;
         float radiusStart = linear.transform(
-                new Vector3f(basis[0]).mul(BEAM_START_RADIUS), new Vector3f()).length();
+                new Vector3f(basis[0]).mul(localStartRadius), new Vector3f()).length();
         float radiusEnd = linear.transform(
                 new Vector3f(basis[0]).mul(beamDiameter * 0.5F), new Vector3f()).length();
         if (!(radiusEnd > 1.0E-4F) || !Float.isFinite(radiusStart)) {
@@ -543,6 +619,355 @@ public final class FlyMeLightBridge {
                 loggedTrailError = true;
                 LOGGER.warn("[mcoo_light_iris_addon] 采集飞机翼尖涡流轨迹失败（后续不再刷屏）", throwable);
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // ⑤ 地面载具车轮特效（精确采集 4 个真实渲染车轮位置 + 刹车印/扬尘/体积烧胎烟）
+    // ------------------------------------------------------------------
+
+    private static final java.util.Map<String, CachedWheelRig> WHEEL_RIG_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    private static boolean collectingGroundWheels;
+    private static String currentWheelModelKey;
+    private static final Matrix4f CHASSIS_MAT = new Matrix4f();
+    private static final Matrix4f INV_CHASSIS_MAT = new Matrix4f();
+    private static boolean invChassisValid;
+    private static final int[] WHEEL_SLOT_STACK = new int[32];
+    private static int wheelStackDepth;
+    private static final float[] WHEEL_MIN_X = new float[4];
+    private static final float[] WHEEL_MIN_Y = new float[4];
+    private static final float[] WHEEL_MIN_Z = new float[4];
+    private static final float[] WHEEL_MAX_X = new float[4];
+    private static final float[] WHEEL_MAX_Y = new float[4];
+    private static final float[] WHEEL_MAX_Z = new float[4];
+    private static final boolean[] WHEEL_CAPTURED = new boolean[4];
+
+    private static final class CachedWheelRig {
+        final float[] localX = new float[4];
+        final float[] localY = new float[4];
+        final float[] localZ = new float[4];
+        final boolean[] valid = new boolean[4];
+    }
+
+    public static void beginGroundWheels(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack) {
+        collectingGroundWheels = false;
+        wheelStackDepth = 0;
+        invChassisValid = false;
+        currentWheelModelKey = null;
+        if (state == null || poseStack == null) {
+            return;
+        }
+        String key = (state.proxyState != null && state.proxyState.config != null
+                ? state.proxyState.config.definitionId() : "") + "|" + state.modelId;
+        currentWheelModelKey = key;
+        CHASSIS_MAT.set(poseStack.last().pose())
+                .rotate(Axis.YP.rotationDegrees(-state.yaw));
+        if (WHEEL_RIG_CACHE.containsKey(key)) {
+            // 已经缓存了该车型的精确底盘局部 4 轮坐标，无需每帧重算旋转车轮顶点（彻底消灭车轮自转抖动！）
+            return;
+        }
+        try {
+            CHASSIS_MAT.invert(INV_CHASSIS_MAT);
+            invChassisValid = true;
+        } catch (Throwable ignored) {
+            invChassisValid = false;
+            return;
+        }
+        collectingGroundWheels = true;
+        for (int i = 0; i < 4; i++) {
+            WHEEL_CAPTURED[i] = false;
+            WHEEL_MIN_X[i] = Float.POSITIVE_INFINITY;
+            WHEEL_MIN_Y[i] = Float.POSITIVE_INFINITY;
+            WHEEL_MIN_Z[i] = Float.POSITIVE_INFINITY;
+            WHEEL_MAX_X[i] = Float.NEGATIVE_INFINITY;
+            WHEEL_MAX_Y[i] = Float.NEGATIVE_INFINITY;
+            WHEEL_MAX_Z[i] = Float.NEGATIVE_INFINITY;
+        }
+    }
+
+    public static void pushWheelObject(String name) {
+        if (!collectingGroundWheels) {
+            return;
+        }
+        int inherited = wheelStackDepth > 0 ? WHEEL_SLOT_STACK[wheelStackDepth - 1] : -1;
+        int slot = classifyWheelSlot(name);
+        int active = slot >= 0 ? slot : inherited;
+        if (wheelStackDepth < WHEEL_SLOT_STACK.length) {
+            WHEEL_SLOT_STACK[wheelStackDepth] = active;
+        }
+        wheelStackDepth++;
+    }
+
+    public static void popWheelObject() {
+        if (!collectingGroundWheels) {
+            return;
+        }
+        if (wheelStackDepth > 0) {
+            wheelStackDepth--;
+        }
+    }
+
+    public static void captureGroundWheel(BBFaceContainer faces, PoseStack pose) {
+        if (!collectingGroundWheels || !invChassisValid || faces == null || pose == null) {
+            return;
+        }
+        int slot = classifyWheelSlot(faces.getName());
+        if (slot < 0 && wheelStackDepth > 0) {
+            slot = WHEEL_SLOT_STACK[Math.min(wheelStackDepth - 1, WHEEL_SLOT_STACK.length - 1)];
+        }
+        if (slot < 0 || slot >= 4) {
+            return;
+        }
+        // 将渲染中的车轮顶点变换回底盘静止局部坐标系，测出该车型不变的真实轮轴坐标！
+        Matrix4f m = new Matrix4f(INV_CHASSIS_MAT).mul(pose.last().pose());
+        Vector3f tmp = new Vector3f();
+        for (BBFace face : faces.getFaces()) {
+            if (face == null || face.vertices == null) {
+                continue;
+            }
+            for (BBFace.BBVertex v : face.vertices) {
+                if (v == null) {
+                    continue;
+                }
+                m.transformPosition(v.x, v.y, v.z, tmp);
+                if (!finite(tmp)) {
+                    continue;
+                }
+                if (tmp.x < WHEEL_MIN_X[slot]) WHEEL_MIN_X[slot] = tmp.x;
+                if (tmp.y < WHEEL_MIN_Y[slot]) WHEEL_MIN_Y[slot] = tmp.y;
+                if (tmp.z < WHEEL_MIN_Z[slot]) WHEEL_MIN_Z[slot] = tmp.z;
+                if (tmp.x > WHEEL_MAX_X[slot]) WHEEL_MAX_X[slot] = tmp.x;
+                if (tmp.y > WHEEL_MAX_Y[slot]) WHEEL_MAX_Y[slot] = tmp.y;
+                if (tmp.z > WHEEL_MAX_Z[slot]) WHEEL_MAX_Z[slot] = tmp.z;
+                WHEEL_CAPTURED[slot] = true;
+            }
+        }
+    }
+
+    /** 0=FL(左前), 1=FR(右前), 2=RL(左后), 3=RR(右后)；非车轮返回 -1。 */
+    private static int classifyWheelSlot(String name) {
+        if (name == null || name.isEmpty()) {
+            return -1;
+        }
+        String s = name.toLowerCase(java.util.Locale.ROOT);
+        if (s.contains("steering") || s.contains("column") || s.contains("spare")
+                || s.contains("cover") || s.contains("fender") || s.contains("arch")) {
+            return -1;
+        }
+        boolean isWheel = s.contains("wheel") || s.contains("tire") || s.contains("tyre");
+        if (!isWheel) {
+            return -1;
+        }
+        boolean front = s.contains("front") || s.contains("_fl") || s.contains("_fr") || s.endsWith("fl") || s.endsWith("fr");
+        boolean rear = s.contains("back") || s.contains("rear") || s.contains("_rl") || s.contains("_rr") || s.endsWith("rl") || s.endsWith("rr");
+        boolean left = s.contains("left") || s.contains("_fl") || s.contains("_rl") || s.endsWith("fl") || s.endsWith("rl");
+        boolean right = s.contains("right") || s.contains("_fr") || s.contains("_rr") || s.endsWith("fr") || s.endsWith("rr");
+        if (front && left) return 0;
+        if (front && right) return 1;
+        if (rear && left) return 2;
+        if (rear && right) return 3;
+        return -1;
+    }
+
+    private static boolean groundFxReflectChecked;
+    private static boolean loggedGroundFxError;
+    private static Field fGroundTelemetry;
+    private static Field fGroundOnGround;
+    private static Field fGroundBraking;
+    private static Field fGroundHandbraking;
+    private static Field fGroundDrifting;
+    private static Field fGroundReversing;
+    private static Field fGroundLaunchCharge;
+    private static Method mGroundTrackWidth;
+    private static Method mGroundWheelbase;
+    private static Method mGtSpeedMps;
+    private static Method mGtLaunchCharge;
+    private static Method mGtDriftAngleDeg;
+    private static Method mGtInitialized;
+
+    public static void sampleGroundEffects(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack) {
+        boolean wasCollecting = collectingGroundWheels;
+        collectingGroundWheels = false;
+        wheelStackDepth = 0;
+        if (state == null || state.proxyState == null || state.entity == null || poseStack == null) {
+            return;
+        }
+        if (wasCollecting && currentWheelModelKey != null
+                && (WHEEL_CAPTURED[0] || WHEEL_CAPTURED[1] || WHEEL_CAPTURED[2] || WHEEL_CAPTURED[3])) {
+            CachedWheelRig rig = new CachedWheelRig();
+            for (int i = 0; i < 4; i++) {
+                if (WHEEL_CAPTURED[i]) {
+                    rig.localX[i] = 0.5F * (WHEEL_MIN_X[i] + WHEEL_MAX_X[i]);
+                    rig.localY[i] = WHEEL_MIN_Y[i];
+                    rig.localZ[i] = 0.5F * (WHEEL_MIN_Z[i] + WHEEL_MAX_Z[i]);
+                    rig.valid[i] = true;
+                }
+            }
+            WHEEL_RIG_CACHE.put(currentWheelModelKey, rig);
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) {
+            return;
+        }
+        ClientProxyStateRegistry.ClientProxyState ps = state.proxyState;
+        try {
+            if (!groundFxReflectChecked) {
+                groundFxReflectChecked = true;
+                Class<?> cls = ps.getClass();
+                fGroundTelemetry = findField(cls, "groundTelemetry");
+                fGroundOnGround = findField(cls, "groundOnGround");
+                fGroundBraking = findField(cls, "groundBraking");
+                fGroundHandbraking = findField(cls, "groundHandbraking");
+                fGroundDrifting = findField(cls, "groundDrifting");
+                fGroundReversing = findField(cls, "groundReversing");
+                fGroundLaunchCharge = findField(cls, "groundLaunchCharge");
+            }
+            float modelScale = (ps.config != null && Float.isFinite(ps.config.modelScale()) && ps.config.modelScale() > 0.05F)
+                    ? ps.config.modelScale() : 1.0F;
+            Object gCfg = fGroundConfig != null ? fGroundConfig.get(ps) : null;
+            float trackWidth = 1.55F * modelScale;
+            float wheelbase = 2.85F * modelScale;
+            if (gCfg != null) {
+                if (mGroundTrackWidth == null) {
+                    mGroundTrackWidth = findNoArgMethod(gCfg.getClass(), "trackWidth");
+                    mGroundWheelbase = findNoArgMethod(gCfg.getClass(), "wheelbase");
+                }
+                if (mGroundTrackWidth != null) {
+                    float tw = ((Number) mGroundTrackWidth.invoke(gCfg)).floatValue();
+                    if (Float.isFinite(tw) && tw > 0.2F) {
+                        trackWidth = tw * modelScale;
+                    }
+                }
+                if (mGroundWheelbase != null) {
+                    float wb = ((Number) mGroundWheelbase.invoke(gCfg)).floatValue();
+                    if (Float.isFinite(wb) && wb > 0.4F) {
+                        wheelbase = wb * modelScale;
+                    }
+                }
+            } else if (ps.config != null) {
+                float hw = ps.config.hitboxWidth();
+                if (Float.isFinite(hw) && hw > 0.4F) {
+                    trackWidth = hw * 0.64F;
+                    wheelbase = hw * 1.15F;
+                }
+            }
+
+            float speedMps = (float) (Math.sqrt(ps.vx * ps.vx + ps.vz * ps.vz) * 20.0D);
+            float launchCharge = fGroundLaunchCharge != null ? fGroundLaunchCharge.getFloat(ps) : 0.0F;
+            float driftAngleDeg = 0.0F;
+            Object gt = fGroundTelemetry != null ? fGroundTelemetry.get(ps) : null;
+            if (gt != null) {
+                if (mGtInitialized == null) {
+                    mGtInitialized = findNoArgMethod(gt.getClass(), "isInitialized");
+                    mGtSpeedMps = findFloatArgMethod(gt.getClass(), "speedMps");
+                    mGtLaunchCharge = findFloatArgMethod(gt.getClass(), "launchCharge");
+                    mGtDriftAngleDeg = findFloatArgMethod(gt.getClass(), "driftAngleDeg");
+                }
+                boolean gtReady = mGtInitialized == null || Boolean.TRUE.equals(mGtInitialized.invoke(gt));
+                if (gtReady) {
+                    if (mGtSpeedMps != null) {
+                        float sp = ((Number) mGtSpeedMps.invoke(gt, 1.0F)).floatValue();
+                        if (Float.isFinite(sp)) {
+                            speedMps = sp;
+                        }
+                    }
+                    if (mGtLaunchCharge != null) {
+                        float lc = ((Number) mGtLaunchCharge.invoke(gt, 1.0F)).floatValue();
+                        if (Float.isFinite(lc)) {
+                            launchCharge = Math.max(launchCharge, lc);
+                        }
+                    }
+                    if (mGtDriftAngleDeg != null) {
+                        float da = ((Number) mGtDriftAngleDeg.invoke(gt, 1.0F)).floatValue();
+                        if (Float.isFinite(da)) {
+                            driftAngleDeg = da;
+                        }
+                    }
+                }
+            }
+            boolean onGround = fGroundOnGround != null ? fGroundOnGround.getBoolean(ps) : ps.onGround;
+            boolean braking = fGroundBraking != null && fGroundBraking.getBoolean(ps);
+            boolean handbraking = fGroundHandbraking != null && fGroundHandbraking.getBoolean(ps);
+            boolean drifting = fGroundDrifting != null && fGroundDrifting.getBoolean(ps);
+            boolean reversing = fGroundReversing != null && fGroundReversing.getBoolean(ps);
+
+            float pt = BeamEntityOccluder.currentPartialTick();
+            Entity ent = state.entity;
+            double cx = ent.xo + (ent.getX() - ent.xo) * pt;
+            double cy = ent.yo + (ent.getY() - ent.yo) * pt;
+            double cz = ent.zo + (ent.getZ() - ent.zo) * pt;
+            float yaw = ps.yaw;
+            if (!Float.isFinite(yaw)) {
+                yaw = ent.getYRot();
+            }
+
+            // 纯世界坐标计算 4 个车轮位置（state.x/y/z + -state.yaw 旋转缓存的车型底盘局部坐标），
+            // 彻底脱离 camera.position() 与 PoseStack 相机相对偏移：哪怕 CPU 满载掉帧，车辙印也绝不抖动错位！
+            CachedWheelRig cachedRig = currentWheelModelKey != null ? WHEEL_RIG_CACHE.get(currentWheelModelKey) : null;
+            double[] exactWX = null;
+            double[] exactWY = null;
+            double[] exactWZ = null;
+            boolean[] exactValid = null;
+            if (cachedRig != null) {
+                double baseWX = Double.isFinite(state.x) ? state.x : cx;
+                double baseWY = Double.isFinite(state.y) ? state.y : cy;
+                double baseWZ = Double.isFinite(state.z) ? state.z : cz;
+                float smoothYaw = Float.isFinite(state.yaw) ? state.yaw : yaw;
+                double yawRad = Math.toRadians(smoothYaw);
+                double yCos = Math.cos(yawRad);
+                double ySin = Math.sin(yawRad);
+                exactWX = new double[4];
+                exactWY = new double[4];
+                exactWZ = new double[4];
+                exactValid = new boolean[4];
+                for (int i = 0; i < 4; i++) {
+                    if (cachedRig.valid[i]) {
+                        double lx = cachedRig.localX[i];
+                        double ly = cachedRig.localY[i];
+                        double lz = cachedRig.localZ[i];
+                        // Axis.YP.rotationDegrees(-smoothYaw) 精确变换
+                        exactWX[i] = baseWX + lx * yCos - lz * ySin;
+                        exactWY[i] = baseWY + ly;
+                        exactWZ[i] = baseWZ + lx * ySin + lz * yCos;
+                        exactValid[i] = true;
+                    }
+                }
+            }
+
+            IrisGroundEffectsCollector.sampleGroundVehicle(mc.level, ent.getId(),
+                    cx, cy, cz, yaw, trackWidth, wheelbase,
+                    exactWX, exactWY, exactWZ, exactValid,
+                    speedMps, driftAngleDeg, launchCharge,
+                    onGround, braking, handbraking, drifting, reversing);
+        } catch (Throwable throwable) {
+            if (!loggedGroundFxError) {
+                loggedGroundFxError = true;
+                LOGGER.warn("[Mcoo Radiance] 采集地面载具车轮特效失败（后续不再刷屏）", throwable);
+            }
+        }
+    }
+
+    private static Field findField(Class<?> cls, String name) {
+        try {
+            return cls.getField(name);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Method findNoArgMethod(Class<?> cls, String name) {
+        try {
+            return cls.getMethod(name);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Method findFloatArgMethod(Class<?> cls, String name) {
+        try {
+            return cls.getMethod(name, float.class);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 

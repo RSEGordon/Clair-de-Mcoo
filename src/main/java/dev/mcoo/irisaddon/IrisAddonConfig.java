@@ -69,7 +69,15 @@ public final class IrisAddonConfig {
     private static final String KEY_FLYME_BEAM_INTENSITY = "flyme.beamIntensity";
     private static final String KEY_FLYME_FLARE_INTENSITY = "flyme.flareIntensity";
     private static final String KEY_FLYME_FLARE_SCALE = "flyme.flareScale";
+    private static final String KEY_PRESET_ACTIVE = "preset.active";
     private static final String KEY_FLYME_TRAIL_ENABLED = "flyme.trailEnabled";
+    private static final String KEY_FLYME_GROUND_EFFECTS_ENABLED = "flyme.groundEffectsEnabled";
+    private static final String KEY_FLYME_SKID_ENABLED = "flyme.skidMarksEnabled";
+    private static final String KEY_FLYME_SKID_INTENSITY = "flyme.skidIntensity";
+    private static final String KEY_FLYME_SKID_LIFETIME = "flyme.skidLifetimeSec";
+    private static final String KEY_FLYME_TIRE_SMOKE_INTENSITY = "flyme.tireSmokeIntensity";
+    private static final String KEY_FLYME_TIRE_SMOKE_SPREAD = "flyme.tireSmokeSpread";
+    private static final String KEY_FLYME_ROAD_DUST_INTENSITY = "flyme.roadDustIntensity";
     private static final String KEY_FLYME_TRAIL_INTENSITY = "flyme.trailIntensity";
     private static final String KEY_FLYME_TRAIL_WIDTH = "flyme.trailWidth";
     private static final String KEY_FLYME_TRAIL_LENGTH = "flyme.trailLength";
@@ -139,7 +147,43 @@ public final class IrisAddonConfig {
     private static volatile boolean wingVapor = true;
     public static boolean wingVapor() { return wingVapor; }
     public static void setWingVapor(boolean value) { wingVapor = value; }
+    public enum Preset {
+        POTATO("Potato"),
+        LOW("Low"),
+        MEDIUM("Med"),
+        HIGH("High"),
+        ULTRA("Ultra"),
+        CUSTOM("自定义");
+
+        public final String label;
+
+        Preset(String label) {
+            this.label = label;
+        }
+
+        public static Preset parse(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return HIGH;
+            }
+            for (Preset p : values()) {
+                if (p.name().equalsIgnoreCase(raw.trim())) {
+                    return p;
+                }
+            }
+            return HIGH;
+        }
+    }
+
+    private static volatile Preset activePreset = Preset.HIGH;
     private static volatile boolean flymeTrailEnabled = true;
+    /** 是否启用地面载具真实车轮特效（刹车印/漂移印、沙砾/沙子/混凝土粉末扬尘、后轮体积烧胎烟）。 */
+    private static volatile boolean flymeGroundEffectsEnabled = true;
+    private static volatile boolean flymeSkidMarksEnabled = true;
+    private static volatile float flymeSkidIntensity = 1.0f;
+    private static volatile float flymeSkidLifetimeSec = 34.0f;
+    private static volatile float flymeTireSmokeIntensity = 1.0f;
+    private static volatile float flymeTireSmokeSpread = 1.0f;
+    private static volatile float flymeRoadDustIntensity = 1.0f;
     private static volatile float flymeTrailIntensity = 1.0f;
     private static volatile float flymeTrailWidth = 1.0f;
     private static volatile float flymeTrailLength = 1.25f;
@@ -380,6 +424,254 @@ public final class IrisAddonConfig {
         return flymeTrailEnabled;
     }
 
+    public static Preset activePreset() {
+        return activePreset;
+    }
+
+    public static boolean hasCustomPreset() {
+        try {
+            return Files.isRegularFile(customPresetPath());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static void saveCustomPreset() {
+        activePreset = Preset.CUSTOM;
+        try {
+            Path custom = customPresetPath();
+            Files.createDirectories(custom.getParent());
+            writeFile(custom);
+            save();
+        } catch (Throwable throwable) {
+            McooLightIrisAddon.LOGGER.warn("保存自定义预设失败", throwable);
+        }
+    }
+
+    public static void applyPreset(Preset preset) {
+        if (preset == null) {
+            return;
+        }
+        if (preset == Preset.CUSTOM) {
+            activePreset = Preset.CUSTOM;
+            Path custom = customPresetPath();
+            if (Files.isRegularFile(custom)) {
+                try {
+                    read(custom);
+                    activePreset = Preset.CUSTOM;
+                } catch (Throwable throwable) {
+                    McooLightIrisAddon.LOGGER.warn("读取自定义预设失败", throwable);
+                }
+            }
+            return;
+        }
+        activePreset = preset;
+        switch (preset) {
+            case POTATO -> {
+                beamEnabled = true;
+                beamOcclusionGpu = false;
+                beamGridSize = 32;
+                beamEntityOcclusionEnabled = false;
+                beamSurfaceLightEnabled = false;
+                beamRefractionEnabled = false;
+                beamOpticalRays = 64;
+                reflection = false;
+                pbr = false;
+                forceLab = false;
+                normals = false;
+                roughness = false;
+                beamMirror = false;
+                metalTint = false;
+                fresnel = false;
+                height = false;
+                fallback = false;
+                bloomEnabled = true;
+                bloomWorldBlockHaloEnabled = false;
+                bloomResolutionScale = 0.25f;
+                starburstEnabled = false;
+                starburstWorldBlocksEnabled = false;
+                flymeEnabled = true;
+                flymeTrailEnabled = false;
+                wingVapor = false;
+                flymeContrailAmount = 0.0f;
+                flymeGroundEffectsEnabled = false;
+            }
+            case LOW -> {
+                beamEnabled = true;
+                beamOcclusionGpu = true;
+                beamGridSize = 32;
+                beamEntityOcclusionEnabled = true;
+                beamSurfaceLightEnabled = true;
+                beamRefractionEnabled = true;
+                beamOpticalRays = 64;
+                reflection = false;
+                pbr = false;
+                forceLab = false;
+                normals = false;
+                roughness = false;
+                beamMirror = false;
+                metalTint = false;
+                fresnel = false;
+                height = false;
+                fallback = true;
+                bloomEnabled = true;
+                bloomWorldBlockHaloEnabled = true;
+                bloomResolutionScale = 0.25f;
+                starburstEnabled = true;
+                starburstWorldBlocksEnabled = false;
+                flymeEnabled = true;
+                flymeTrailEnabled = true;
+                wingVapor = false;
+                flymeContrailAmount = 0.6f;
+                flymeGroundEffectsEnabled = true;
+                flymeSkidMarksEnabled = true;
+                flymeSkidLifetimeSec = 20.0f;
+                flymeTireSmokeIntensity = 0.70f;
+                flymeRoadDustIntensity = 0.70f;
+            }
+            case MEDIUM -> {
+                beamEnabled = true;
+                beamOcclusionGpu = true;
+                beamGridSize = 64;
+                beamEntityOcclusionEnabled = true;
+                beamSurfaceLightEnabled = true;
+                beamRefractionEnabled = true;
+                beamOpticalRays = 64;
+                reflection = true;
+                pbr = true;
+                forceLab = false;
+                normals = false;
+                roughness = true;
+                beamMirror = true;
+                metalTint = true;
+                fresnel = true;
+                height = false;
+                fallback = true;
+                bloomEnabled = true;
+                bloomWorldBlockHaloEnabled = true;
+                bloomResolutionScale = 0.50f;
+                starburstEnabled = true;
+                starburstWorldBlocksEnabled = true;
+                flymeEnabled = true;
+                flymeTrailEnabled = true;
+                wingVapor = true;
+                flymeContrailAmount = 0.9f;
+                flymeGroundEffectsEnabled = true;
+                flymeSkidMarksEnabled = true;
+                flymeSkidLifetimeSec = 28.0f;
+                flymeTireSmokeIntensity = 0.90f;
+                flymeRoadDustIntensity = 0.90f;
+            }
+            case HIGH -> {
+                beamEnabled = true;
+                beamOcclusionGpu = true;
+                beamGridSize = 64;
+                beamEntityOcclusionEnabled = true;
+                beamSurfaceLightEnabled = true;
+                beamRefractionEnabled = true;
+                beamOpticalRays = 144;
+                reflection = true;
+                pbr = true;
+                forceLab = false;
+                normals = true;
+                normalStrength = 1.0f;
+                roughness = true;
+                beamMirror = true;
+                metalTint = true;
+                fresnel = true;
+                height = false;
+                fallback = true;
+                bloomEnabled = true;
+                bloomWorldBlockHaloEnabled = true;
+                bloomResolutionScale = 0.50f;
+                starburstEnabled = true;
+                starburstWorldBlocksEnabled = true;
+                flymeEnabled = true;
+                flymeTrailEnabled = true;
+                wingVapor = true;
+                flymeContrailAmount = 1.0f;
+                flymeGroundEffectsEnabled = true;
+                flymeSkidMarksEnabled = true;
+                flymeSkidIntensity = 1.0f;
+                flymeSkidLifetimeSec = 34.0f;
+                flymeTireSmokeIntensity = 1.0f;
+                flymeTireSmokeSpread = 1.0f;
+                flymeRoadDustIntensity = 1.0f;
+            }
+            case ULTRA -> {
+                beamEnabled = true;
+                beamOcclusionGpu = true;
+                beamGridSize = 128;
+                beamEntityOcclusionEnabled = true;
+                beamSurfaceLightEnabled = true;
+                beamRefractionEnabled = true;
+                beamOpticalRays = 256;
+                reflection = true;
+                pbr = true;
+                forceLab = true;
+                normals = true;
+                normalStrength = 1.15f;
+                roughness = true;
+                beamMirror = true;
+                metalTint = true;
+                fresnel = true;
+                height = true;
+                fallback = true;
+                bloomEnabled = true;
+                bloomWorldBlockHaloEnabled = true;
+                bloomResolutionScale = 1.00f;
+                starburstEnabled = true;
+                starburstWorldBlocksEnabled = true;
+                flymeEnabled = true;
+                flymeTrailEnabled = true;
+                wingVapor = true;
+                flymeContrailAmount = 1.35f;
+                flymeGroundEffectsEnabled = true;
+                flymeSkidMarksEnabled = true;
+                flymeSkidIntensity = 1.15f;
+                flymeSkidLifetimeSec = 48.0f;
+                flymeTireSmokeIntensity = 1.25f;
+                flymeTireSmokeSpread = 1.20f;
+                flymeRoadDustIntensity = 1.25f;
+            }
+            default -> {
+            }
+        }
+    }
+
+    private static Path customPresetPath() {
+        Path main = configFile();
+        return main.getParent().resolve("mcoo_radiance_custom_preset.properties");
+    }
+
+    public static boolean flymeGroundEffectsEnabled() {
+        return flymeGroundEffectsEnabled;
+    }
+
+    public static boolean flymeSkidMarksEnabled() {
+        return flymeSkidMarksEnabled;
+    }
+
+    public static float flymeSkidIntensity() {
+        return flymeSkidIntensity;
+    }
+
+    public static float flymeSkidLifetimeSec() {
+        return flymeSkidLifetimeSec;
+    }
+
+    public static float flymeTireSmokeIntensity() {
+        return flymeTireSmokeIntensity;
+    }
+
+    public static float flymeTireSmokeSpread() {
+        return flymeTireSmokeSpread;
+    }
+
+    public static float flymeRoadDustIntensity() {
+        return flymeRoadDustIntensity;
+    }
+
     public static float flymeTrailIntensity() {
         return flymeTrailIntensity;
     }
@@ -540,6 +832,34 @@ public final class IrisAddonConfig {
         flymeTrailEnabled = value;
     }
 
+    public static void setFlymeGroundEffectsEnabled(boolean value) {
+        flymeGroundEffectsEnabled = value;
+    }
+
+    public static void setFlymeSkidMarksEnabled(boolean value) {
+        flymeSkidMarksEnabled = value;
+    }
+
+    public static void setFlymeSkidIntensity(float value) {
+        flymeSkidIntensity = clamp(value, 0.20f, 2.00f, 1.0f);
+    }
+
+    public static void setFlymeSkidLifetimeSec(float value) {
+        flymeSkidLifetimeSec = clamp(value, 10.0f, 60.0f, 34.0f);
+    }
+
+    public static void setFlymeTireSmokeIntensity(float value) {
+        flymeTireSmokeIntensity = clamp(value, 0.00f, 2.00f, 1.0f);
+    }
+
+    public static void setFlymeTireSmokeSpread(float value) {
+        flymeTireSmokeSpread = clamp(value, 0.50f, 2.00f, 1.0f);
+    }
+
+    public static void setFlymeRoadDustIntensity(float value) {
+        flymeRoadDustIntensity = clamp(value, 0.00f, 2.00f, 1.0f);
+    }
+
     public static void setFlymeTrailIntensity(float value) {
         flymeTrailIntensity = clamp(value, 0.20f, 2.50f, 1.0f);
     }
@@ -659,7 +979,15 @@ public final class IrisAddonConfig {
         flymeFlareIntensity = clamp(parseFloat(values.get(KEY_FLYME_FLARE_INTENSITY), 1.0f), 0.0f, 8.0f, 1.0f);
         flymeFlareScale = clamp(parseFloat(values.get(KEY_FLYME_FLARE_SCALE), 1.0f), 0.25f, 4.0f, 1.0f);
         wingVapor = parseBoolean(values.get("flyme.wingVapor"), true);
+        activePreset = Preset.parse(values.get(KEY_PRESET_ACTIVE));
         flymeTrailEnabled = parseBoolean(values.get(KEY_FLYME_TRAIL_ENABLED), true);
+        flymeGroundEffectsEnabled = parseBoolean(values.get(KEY_FLYME_GROUND_EFFECTS_ENABLED), true);
+        flymeSkidMarksEnabled = parseBoolean(values.get(KEY_FLYME_SKID_ENABLED), true);
+        flymeSkidIntensity = clamp(parseFloat(values.get(KEY_FLYME_SKID_INTENSITY), 1.0f), 0.20f, 2.00f, 1.0f);
+        flymeSkidLifetimeSec = clamp(parseFloat(values.get(KEY_FLYME_SKID_LIFETIME), 34.0f), 10.0f, 60.0f, 34.0f);
+        flymeTireSmokeIntensity = clamp(parseFloat(values.get(KEY_FLYME_TIRE_SMOKE_INTENSITY), 1.0f), 0.00f, 2.00f, 1.0f);
+        flymeTireSmokeSpread = clamp(parseFloat(values.get(KEY_FLYME_TIRE_SMOKE_SPREAD), 1.0f), 0.50f, 2.00f, 1.0f);
+        flymeRoadDustIntensity = clamp(parseFloat(values.get(KEY_FLYME_ROAD_DUST_INTENSITY), 1.0f), 0.00f, 2.00f, 1.0f);
         flymeTrailIntensity = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_INTENSITY), 1.0f), 0.20f, 2.50f, 1.0f);
         flymeTrailWidth = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_WIDTH), 1.0f), 0.40f, 2.50f, 1.0f);
         flymeTrailLength = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_LENGTH), 1.25f), 0.40f, 4.00f, 1.25f);
@@ -710,7 +1038,15 @@ public final class IrisAddonConfig {
         flymeFlareIntensity = 1.0f;
         flymeFlareScale = 1.0f;
         wingVapor = true;
+        activePreset = Preset.HIGH;
         flymeTrailEnabled = true;
+        flymeGroundEffectsEnabled = true;
+        flymeSkidMarksEnabled = true;
+        flymeSkidIntensity = 1.0f;
+        flymeSkidLifetimeSec = 34.0f;
+        flymeTireSmokeIntensity = 1.0f;
+        flymeTireSmokeSpread = 1.0f;
+        flymeRoadDustIntensity = 1.0f;
         flymeTrailIntensity = 1.0f;
         flymeTrailWidth = 1.0f;
         flymeTrailLength = 1.25f;
@@ -783,7 +1119,15 @@ public final class IrisAddonConfig {
         out.append(KEY_FLYME_FLARE_INTENSITY).append('=').append(flymeFlareIntensity).append('\n');
         out.append(KEY_FLYME_FLARE_SCALE).append('=').append(flymeFlareScale).append('\n');
         out.append("flyme.wingVapor=").append(wingVapor).append('\n');
+        out.append(KEY_PRESET_ACTIVE).append('=').append(activePreset.name()).append('\n');
         out.append(KEY_FLYME_TRAIL_ENABLED).append('=').append(flymeTrailEnabled).append('\n');
+        out.append(KEY_FLYME_GROUND_EFFECTS_ENABLED).append('=').append(flymeGroundEffectsEnabled).append('\n');
+        out.append(KEY_FLYME_SKID_ENABLED).append('=').append(flymeSkidMarksEnabled).append('\n');
+        out.append(KEY_FLYME_SKID_INTENSITY).append('=').append(flymeSkidIntensity).append('\n');
+        out.append(KEY_FLYME_SKID_LIFETIME).append('=').append(flymeSkidLifetimeSec).append('\n');
+        out.append(KEY_FLYME_TIRE_SMOKE_INTENSITY).append('=').append(flymeTireSmokeIntensity).append('\n');
+        out.append(KEY_FLYME_TIRE_SMOKE_SPREAD).append('=').append(flymeTireSmokeSpread).append('\n');
+        out.append(KEY_FLYME_ROAD_DUST_INTENSITY).append('=').append(flymeRoadDustIntensity).append('\n');
         out.append(KEY_FLYME_TRAIL_INTENSITY).append('=').append(flymeTrailIntensity).append('\n');
         out.append(KEY_FLYME_TRAIL_WIDTH).append('=').append(flymeTrailWidth).append('\n');
         out.append(KEY_FLYME_TRAIL_LENGTH).append('=').append(flymeTrailLength).append('\n');

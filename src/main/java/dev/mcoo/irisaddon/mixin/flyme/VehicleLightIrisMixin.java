@@ -1,5 +1,6 @@
 package dev.mcoo.irisaddon.mixin.flyme;
 
+import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBBone;
 import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBFaceContainer;
 import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBModel;
 import dev.flymetothemcoo.adapter262.client.render.bbmodel.LodSelection;
@@ -78,6 +79,22 @@ public abstract class VehicleLightIrisMixin {
                                            float partialTick, LodSelection selection,
                                            ModelPartContext context, ModelPartRenderHandler parts,
                                            CallbackInfo callbackInfo) {
+        FlyMeLightBridge.setCurrentObjectName(null);
+    }
+
+    @Inject(method = "onBone", at = @At("HEAD"), require = 0)
+    private void mcooIris$beginBone(BBModel model, BBBone bone, PoseStack poseStack,
+                                    float partialTick, LodSelection selection,
+                                    ModelPartContext context, ModelPartRenderHandler parts,
+                                    CallbackInfo callbackInfo) {
+        FlyMeLightBridge.setCurrentObjectName(bone != null ? bone.name : null);
+    }
+
+    @Inject(method = "onBone", at = @At("RETURN"), require = 0)
+    private void mcooIris$endBone(BBModel model, BBBone bone, PoseStack poseStack,
+                                  float partialTick, LodSelection selection,
+                                  ModelPartContext context, ModelPartRenderHandler parts,
+                                  CallbackInfo callbackInfo) {
         FlyMeLightBridge.setCurrentObjectName(null);
     }
 

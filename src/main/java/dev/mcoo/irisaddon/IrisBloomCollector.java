@@ -426,8 +426,9 @@ public final class IrisBloomCollector {
                 int startVertex = meshFloatCount / FLOATS_PER_VERTEX;
                 int addedVertexCount = appendMeshQuads(mesh, pose, tints, intensity);
                 if (addedVertexCount > 0) {
+                    int emCol = state instanceof BloomCarrier carrier ? carrier.mcooIris$emissiveColor() : 0;
                     CANDIDATES.add(new BloomCandidate(intensity, firstFloat, meshFloatCount - firstFloat,
-                            startVertex, addedVertexCount));
+                            startVertex, addedVertexCount, emCol));
                     registerStarburst(state, firstFloat, meshFloatCount);
                     if (!loggedFirstCandidate) {
                         loggedFirstCandidate = true;
@@ -473,8 +474,9 @@ public final class IrisBloomCollector {
             }
             return;
         }
+        int emCol = state instanceof BloomCarrier carrier ? carrier.mcooIris$emissiveColor() : 0;
         CANDIDATES.add(new BloomCandidate(intensity, firstFloat, meshFloatCount - firstFloat,
-                startVertex, addedVertexCount));
+                startVertex, addedVertexCount, emCol));
         registerStarburst(state, firstFloat, meshFloatCount);
         if (!loggedFirstCandidate) {
             loggedFirstCandidate = true;
@@ -784,11 +786,81 @@ private MeshConsumer(Matrix4f pose, int[] tints, float intensity) {
     }
 
     /**
+     * 采样某个发光 Block Display 的相机相对中心、包围半径与主发光色，供地面烟雾/扬尘做光晕散射联动。
+     * {@code out7} 布局：{@code [cx, cy, cz, radius, r, g, b]}。
+     */
+    static boolean sampleCandidateLight(BloomCandidate candidate, float[] out7) {
+        if (candidate == null || out7 == null || out7.length < 7) {
+            return false;
+        }
+        int start = candidate.firstFloat();
+        int end = Math.min(meshFloatCount, start + candidate.floatCount());
+        if (end <= start) {
+            return false;
+        }
+        float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
+        float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
+        float sumR = 0.0F, sumG = 0.0F, sumB = 0.0F;
+        int vertices = 0;
+        // 步进采样：大模型只需抽样即可算出准确质心与平均色，零性能负担
+        int totalVerts = (end - start) / FLOATS_PER_VERTEX;
+        int step = Math.max(1, totalVerts / 24) * FLOATS_PER_VERTEX;
+        for (int i = start; i + FLOATS_PER_VERTEX <= end; i += step) {
+            float x = mesh[i];
+            float y = mesh[i + 1];
+            float z = mesh[i + 2];
+            if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+                continue;
+            }
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (z < minZ) minZ = z;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+            if (z > maxZ) maxZ = z;
+            sumR += mesh[i + 5];
+            sumG += mesh[i + 6];
+            sumB += mesh[i + 7];
+            vertices++;
+        }
+        if (vertices <= 0) {
+            return false;
+        }
+        float dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
+        float radius = 0.5F * (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        int base = candidate.emissiveColor();
+        if (base == 0) {
+            base = 0xFFE8C8;
+        }
+        float tr = (sumR / vertices) * (((base >> 16) & 0xFF) / 255.0F);
+        float tg = (sumG / vertices) * (((base >> 8) & 0xFF) / 255.0F);
+        float tb = (sumB / vertices) * ((base & 0xFF) / 255.0F);
+        float peak = Math.max(tr, Math.max(tg, tb));
+        if (peak <= 1.0E-4F) {
+            tr = 1.0F;
+            tg = 0.91F;
+            tb = 0.78F;
+        } else {
+            tr /= peak;
+            tg /= peak;
+            tb /= peak;
+        }
+        out7[0] = (minX + maxX) * 0.5F;
+        out7[1] = (minY + maxY) * 0.5F;
+        out7[2] = (minZ + maxZ) * 0.5F;
+        out7[3] = Math.max(0.25F, radius);
+        out7[4] = clamp(tr, 0.0F, 1.0F);
+        out7[5] = clamp(tg, 0.0F, 1.0F);
+        out7[6] = clamp(tb, 0.0F, 1.0F);
+        return true;
+    }
+
+    /**
      * 本帧一个 Block Display 的几何区间。顶点已经按真实 BakedQuad 展开并写入
      * {@link IrisBloomCollector#mesh()}；这里只记录 offset/length，避免每帧复制大数组。
      */
     public record BloomCandidate(float intensity, int firstFloat, int floatCount,
-                                 int firstVertex, int vertexCount) {
+                                 int firstVertex, int vertexCount, int emissiveColor) {
     }
 
     /** 由 {@code DisplayEntityRenderStateMixin} 实现，把 extract 阶段算好的强度/颜色带到 submit。 */

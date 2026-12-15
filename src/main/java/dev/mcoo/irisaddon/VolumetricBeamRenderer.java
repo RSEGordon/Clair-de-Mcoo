@@ -23,6 +23,7 @@ import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -227,12 +228,15 @@ public final class VolumetricBeamRenderer {
                               out float vis, out vec3 tint) {
                 ivec2 c = clamp(tc, ivec2(0), maxTc);
                 vec4 occ = texelFetch(uOccCutTex, c, 0);
-                vec3 col1 = texelFetch(uOccCol1Tex, c, 0).rgb;
-                vec3 col2 = texelFetch(uOccCol2Tex, c, 0).rgb;
                 vis = 1.0 - smoothstep(occ.r + shadowLow, occ.r + shadowHigh, axial);
+                // Crossing distances are ordered. Only fetch a layer when it contributes.
+                tint = vec3(1.0);
+                if (axial <= occ.g - 0.18) return;
                 float k0 = smoothstep(occ.g - 0.18, occ.g + 0.18, axial);
+                tint = mix(tint, texelFetch(uOccCol1Tex, c, 0).rgb, k0);
+                if (axial <= occ.b - 0.18) return;
                 float k1 = smoothstep(occ.b - 0.18, occ.b + 0.18, axial);
-                tint = mix(mix(vec3(1.0), col1, k0), col2, k1);
+                tint = mix(tint, texelFetch(uOccCol2Tex, c, 0).rgb, k1);
             }
 
             /** Post-evaluation 2x2 bilinear filter for volumetric ray-marching samples. */
@@ -419,14 +423,13 @@ public final class VolumetricBeamRenderer {
                 // consult the 3D voxel grid: transmissive glass/water (clear glass 2, stained glass
                 // 3..18, water 19 -> all in 2..19) keeps depthtex1, while translucent entities/
                 // players in air (code < 2) promote to depthtex0!
-                float dOpaque = texture(uSceneDepth, screenUv).r;
-                float dFull = texture(uFullDepth, screenUv).r;
                 vec4 mirror = vec4(0.0);
                 if (uMirrorPass != 0) {
                     mirror = texelFetch(uMirrorData, ivec2(gl_FragCoord.xy), 0);
                     if (mirror.a < 0.025 || mirror.a >= 1.0 || dot(mirror.rgb,mirror.rgb) < 0.8) discard;
-                    dOpaque = dFull;
                 }
+                float dFull = texture(uFullDepth, screenUv).r;
+                float dOpaque = uMirrorPass != 0 ? dFull : texture(uSceneDepth, screenUv).r;
                 vec2 ndcXY = screenUv * 2.0 - 1.0;
                 float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
 
@@ -441,7 +444,7 @@ public final class VolumetricBeamRenderer {
                 float fullNdcZ = (uReverseZ != 0) ? (1.0 - dFull) * 2.0 - 1.0 : dFull * 2.0 - 1.0;
                 vec4 fullView = uInvProj * vec4(ndcXY, fullNdcZ, 1.0);
                 bool fullSky = !(fullView.w > 1.0e-6 && abs(dFull - farValue) > 1.0e-7);
-                if (!fullSky) {
+                if (uMirrorPass == 0 && !fullSky) {
                     vec3 fullViewPos = fullView.xyz / fullView.w;
                     float tFull = length(fullViewPos);
                     if (tFull + 0.04 < tScene) {
@@ -1035,8 +1038,20 @@ public final class VolumetricBeamRenderer {
         GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
         GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
         GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
-        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RGBA32F, size, size,
-                0, GL11.GL_RGBA, GL11.GL_FLOAT, (FloatBuffer) null);
+        int prevPbo = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
+        if (prevPbo != 0) {
+            GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
+        }
+        try {
+            resetUnpackState();
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RGBA32F, size, size,
+                    0, GL11.GL_RGBA, GL11.GL_FLOAT, (FloatBuffer) null);
+        } finally {
+            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
+            if (prevPbo != 0) {
+                GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, prevPbo);
+            }
+        }
         GlStateManager._activeTexture(GL13.GL_TEXTURE0);
         return texture;
     }
@@ -1167,8 +1182,16 @@ public final class VolumetricBeamRenderer {
             return;
         }
         int drawnBeams = 0;
+        int mirror = 0;
         try {
             ensureOcclusionTextures(IrisAddonConfig.beamGridSize());
+            if (IrisAddonConfig.beamEntityOcclusionEnabled()) {
+                entityShadowPass.beginFrame(minecraft, minecraft.level, BeamEntityOccluder.currentPartialTick());
+                if (depthId != fullDepthId && depthTexture.getWidth(0) == width && depthTexture.getHeight(0) == height) {
+                    depthId = entityShadowPass.mergeSceneDepth(minecraft.level, camera, eye, viewProjection,
+                            depthId, width, height, reverseZ);
+                }
+            }
             IrisPipelineAccess.forceBindFramebuffer(screenTarget);
             GlStateManager._viewport(0, 0, width, height);
             GlStateManager._disableScissorTest();
@@ -1215,8 +1238,9 @@ public final class VolumetricBeamRenderer {
                         && renderTargets.copySceneColor(width, height);
             }
 
+            mirror = mirrorTexture(pipeline, targets, width, height);
+            if (mirror > 0) bindTextureUnit(GL13.GL_TEXTURE9, mirror);
             beginBeamState();
-
             GlStateManager._glBindVertexArray(vao);
             GlStateManager._glUseProgram(program);
             matrixBuffer.clear();
@@ -1230,7 +1254,6 @@ public final class VolumetricBeamRenderer {
             GL20.glUniformMatrix4fv(uniformInvView, false, matrixBuffer);
             GL20.glUniform1i(uniformSceneDepth, 0);
             GL20.glUniform1i(uniformFullDepth, 6);
-            int mirror = mirrorTexture(pipeline, targets, width, height);
             GL20.glUniform1i(uniformMirrorPass, 0);
             GL20.glUniform1i(uniformMirrorData, 9);
             GL20.glUniform1i(uniformVoxelTex, 5);
@@ -1269,10 +1292,6 @@ public final class VolumetricBeamRenderer {
                     (float) (eye.z - Math.floor(eye.z / 4096.0) * 4096.0));
 
             boolean gpuMode = IrisAddonConfig.beamOcclusionGpu() && voxelGrid.isReady();
-            if (IrisAddonConfig.beamEntityOcclusionEnabled()) {
-                entityShadowPass.beginFrame(minecraft, minecraft.level,
-                        BeamEntityOccluder.currentPartialTick());
-            }
             // Entity shadow capture may re-enter renderer callbacks. Freeze the batch
             // for both passes so nested submissions cannot invalidate iteration.
             batch.clear();
@@ -1317,21 +1336,17 @@ public final class VolumetricBeamRenderer {
                 if (drawBeam(beam, eye, farPlane, gpuBaked)) {
                     drawnBeams++;
                     if (mirror > 0) {
-                        bindTextureUnit(GL13.GL_TEXTURE9, mirror);
                         GL20.glUniform1i(uniformMirrorPass, 1);
                         try {
                             GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
                         } finally {
                             GL20.glUniform1i(uniformMirrorPass, 0);
-                            GlStateManager._activeTexture(GL13.GL_TEXTURE9);
-                            GlStateManager._bindTexture(0);
-                            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
                         }
                     }
                 }
             }
             // No secondary probe, material lookup or trace may interrupt primary draws.
-            dynamicOptics.beginFrame();
+            dynamicOptics.beginFrame(primaryCount);
             dynamicOptics.mapStats = gpuOcclusion;
             LabMaterials.beginFrame();
             if (IrisAddonConfig.beamRefractionEnabled() || IrisAddonConfig.reflection()) {
@@ -1375,7 +1390,12 @@ public final class VolumetricBeamRenderer {
         } catch (Throwable throwable) {
             LOGGER.error("Iris 光束 Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
         } finally {
+            voxelGrid.clearTraceSections();
             batch.clear();
+            if (mirror > 0) {
+                GlStateManager._activeTexture(GL13.GL_TEXTURE9);
+                GlStateManager._bindTexture(0);
+            }
             endBeamState();
             GlStateManager._activeTexture(GL13.GL_TEXTURE6);
             GlStateManager._bindTexture(0);
@@ -1513,24 +1533,55 @@ public final class VolumetricBeamRenderer {
         return true;
     }
 
+    private FloatBuffer occUploadBuffer = BufferUtils.createFloatBuffer(0);
+
+    private static void resetUnpackState() {
+        GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
+        GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
+        GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
+        GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
+        GL12.glPixelStorei(GL12.GL_UNPACK_IMAGE_HEIGHT, 0);
+        GL12.glPixelStorei(GL12.GL_UNPACK_SKIP_IMAGES, 0);
+    }
+
     /** 把一盏灯的 2D 圆盘数据写进三张独立纹理（每帧每灯 3 次 glTexSubImage2D）。 */
     private void uploadOcclusion(ConeOcclusion2D.Grid grid) {
         int size = grid.size();
-        uploadTextureUnit(GL13.GL_TEXTURE1, occCutTexture, grid.cutCross(), size);
-        uploadTextureUnit(GL13.GL_TEXTURE2, occCol1Texture, grid.color1(), size);
-        uploadTextureUnit(GL13.GL_TEXTURE3, occCol2Texture, grid.color2(), size);
-        GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+        int prevPbo = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
+        if (prevPbo != 0) {
+            // ImmediatelyFast / Sodium / MC 26.2 可能残留已绑定的 PBO，不解绑直接传客户端指针会在驱动内崩溃！
+            GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
+        }
+        try {
+            resetUnpackState();
+            uploadTextureUnit(GL13.GL_TEXTURE1, occCutTexture, grid.cutCross(), size);
+            uploadTextureUnit(GL13.GL_TEXTURE2, occCol1Texture, grid.color1(), size);
+            uploadTextureUnit(GL13.GL_TEXTURE3, occCol2Texture, grid.color2(), size);
+        } finally {
+            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
+            if (prevPbo != 0) {
+                GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, prevPbo);
+            }
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+        }
     }
 
-    private static void uploadTextureUnit(int unit, int texture, float[] data, int size) {
+    private void uploadTextureUnit(int unit, int texture, float[] data, int size) {
+        int expected = size * size * 4;
+        if (data == null || data.length < expected || texture <= 0) {
+            return;
+        }
+        if (occUploadBuffer.capacity() < expected) {
+            occUploadBuffer = BufferUtils.createFloatBuffer(expected);
+        }
+        occUploadBuffer.clear();
+        occUploadBuffer.put(data, 0, expected);
+        occUploadBuffer.flip();
         GlStateManager._activeTexture(unit);
         GlStateManager._bindTexture(0);
         GlStateManager._bindTexture(texture);
-        FloatBuffer buffer = BufferUtils.createFloatBuffer(data.length);
-        buffer.put(data);
-        buffer.flip();
         GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, size, size,
-                GL11.GL_RGBA, GL11.GL_FLOAT, buffer);
+                GL11.GL_RGBA, GL11.GL_FLOAT, occUploadBuffer);
     }
 
     private GpuTexture selectDepthTexture(RenderTargets targets) {

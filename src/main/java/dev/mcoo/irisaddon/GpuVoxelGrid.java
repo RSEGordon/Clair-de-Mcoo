@@ -30,6 +30,8 @@ import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
+import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -227,6 +229,15 @@ public final class GpuVoxelGrid {
                 traceMaxX + 1, traceMaxY + 1, traceMaxZ + 1).inflate(2).minmax(fallback);
     }
 
+    // DDA visits many adjacent cells per section. Retain only this pass's section
+    // references, never encoded state across block changes or chunk unloads.
+    private final LevelChunkSection[] traceSections = new LevelChunkSection[512];
+    private final long[] traceKeys = new long[traceSections.length];
+
+    void clearTraceSections() {
+        java.util.Arrays.fill(traceSections, null);
+    }
+
     public int blockCodeAt(ClientLevel level, int x, int y, int z) {
         if (level == null) {
             return 0;
@@ -234,8 +245,19 @@ public final class GpuVoxelGrid {
         traceMinX = Math.min(traceMinX,x); traceMaxX = Math.max(traceMaxX,x);
         traceMinY = Math.min(traceMinY,y); traceMaxY = Math.max(traceMaxY,y);
         traceMinZ = Math.min(traceMinZ,z); traceMaxZ = Math.max(traceMaxZ,z);
-        mutablePos.set(x, y, z);
-        BlockState state = level.getBlockState(mutablePos);
+        int sx = x >> 4, sy = y >> 4, sz = z >> 4;
+        int slot = (sx * 31 + sy * 113 + sz) & (traceSections.length - 1);
+        long key = sectionKey(sx, sy, sz);
+        LevelChunkSection section = traceSections[slot];
+        if (section == null || traceKeys[slot] != key) {
+            int index = level.getSectionIndexFromSectionY(sy);
+            if (index < 0 || index >= level.getSectionsCount()) return 0;
+            section = level.getChunk(sx, sz).getSection(index);
+            traceKeys[slot] = key;
+            traceSections[slot] = section;
+        }
+        if (section.hasOnlyAir()) return 0;
+        BlockState state = section.getBlockState(x & 15, y & 15, z & 15);
         return encode(level, state, x, y, z);
     }
 
@@ -813,6 +835,7 @@ public final class GpuVoxelGrid {
 
     /** Clear any stale pixel-unpack state left by engine/mod uploads (row length/skip rows). */
     private static void resetUnpackState() {
+        GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
         GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
         GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
         GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);

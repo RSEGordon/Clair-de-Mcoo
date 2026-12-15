@@ -40,8 +40,10 @@ public abstract class ProxyModelRendererIrisMixin {
                 && IrisCompat.shadersActive()
                 && IrisAddonConfig.flymeEnabled()) {
             if (FlyMeLightBridge.isCurrentVehicleGround()) {
-                if (IrisAddonConfig.flymeGroundEffectsEnabled()) {
-                    FlyMeLightBridge.beginGroundWheels(state, poseStack);
+                if (IrisAddonConfig.flymeGroundEffectsEnabled()
+                        || IrisAddonConfig.flymeTaillightTrailEnabled()) {
+                    FlyMeLightBridge.beginGroundWheels(state, poseStack,
+                            cameraState != null ? cameraState.pos : null);
                 }
             } else if (IrisAddonConfig.flymeTrailEnabled()) {
                 FlyMeLightBridge.beginNozzles(state);
@@ -63,7 +65,8 @@ public abstract class ProxyModelRendererIrisMixin {
                     && !IrisCompat.shadowPass()
                     && IrisCompat.shadersActive()
                     && IrisAddonConfig.flymeEnabled()
-                    && IrisAddonConfig.flymeGroundEffectsEnabled()) {
+                    && (IrisAddonConfig.flymeGroundEffectsEnabled()
+                            || IrisAddonConfig.flymeTaillightTrailEnabled())) {
                 FlyMeLightBridge.sampleGroundEffects(state, poseStack);
             }
         } else {

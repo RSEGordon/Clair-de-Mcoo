@@ -78,6 +78,7 @@ public final class IrisAddonConfig {
     private static final String KEY_FLYME_TIRE_SMOKE_INTENSITY = "flyme.tireSmokeIntensity";
     private static final String KEY_FLYME_TIRE_SMOKE_SPREAD = "flyme.tireSmokeSpread";
     private static final String KEY_FLYME_ROAD_DUST_INTENSITY = "flyme.roadDustIntensity";
+    private static final String KEY_FLYME_TAILLIGHT_TRAIL = "flyme.taillightTrailEnabled";
     private static final String KEY_FLYME_TRAIL_INTENSITY = "flyme.trailIntensity";
     private static final String KEY_FLYME_TRAIL_WIDTH = "flyme.trailWidth";
     private static final String KEY_FLYME_TRAIL_LENGTH = "flyme.trailLength";
@@ -184,6 +185,8 @@ public final class IrisAddonConfig {
     private static volatile float flymeTireSmokeIntensity = 1.0f;
     private static volatile float flymeTireSmokeSpread = 1.0f;
     private static volatile float flymeRoadDustIntensity = 1.0f;
+    /** 地面载具高速（>= 27 m/s）尾灯流光拖尾开关。 */
+    private static volatile boolean flymeTaillightTrailEnabled = true;
     private static volatile float flymeTrailIntensity = 1.0f;
     private static volatile float flymeTrailWidth = 1.0f;
     private static volatile float flymeTrailLength = 1.25f;
@@ -469,8 +472,8 @@ public final class IrisAddonConfig {
         switch (preset) {
             case POTATO -> {
                 beamEnabled = true;
-                beamOcclusionGpu = false;
-                beamGridSize = 32;
+                beamOcclusionGpu = true;
+                beamGridSize = 16;
                 beamEntityOcclusionEnabled = false;
                 beamSurfaceLightEnabled = false;
                 beamRefractionEnabled = false;
@@ -495,6 +498,7 @@ public final class IrisAddonConfig {
                 wingVapor = false;
                 flymeContrailAmount = 0.0f;
                 flymeGroundEffectsEnabled = false;
+                flymeTaillightTrailEnabled = false;
             }
             case LOW -> {
                 beamEnabled = true;
@@ -528,6 +532,7 @@ public final class IrisAddonConfig {
                 flymeSkidLifetimeSec = 20.0f;
                 flymeTireSmokeIntensity = 0.70f;
                 flymeRoadDustIntensity = 0.70f;
+                flymeTaillightTrailEnabled = true;
             }
             case MEDIUM -> {
                 beamEnabled = true;
@@ -561,6 +566,7 @@ public final class IrisAddonConfig {
                 flymeSkidLifetimeSec = 28.0f;
                 flymeTireSmokeIntensity = 0.90f;
                 flymeRoadDustIntensity = 0.90f;
+                flymeTaillightTrailEnabled = true;
             }
             case HIGH -> {
                 beamEnabled = true;
@@ -597,6 +603,7 @@ public final class IrisAddonConfig {
                 flymeTireSmokeIntensity = 1.0f;
                 flymeTireSmokeSpread = 1.0f;
                 flymeRoadDustIntensity = 1.0f;
+                flymeTaillightTrailEnabled = true;
             }
             case ULTRA -> {
                 beamEnabled = true;
@@ -633,6 +640,7 @@ public final class IrisAddonConfig {
                 flymeTireSmokeIntensity = 1.25f;
                 flymeTireSmokeSpread = 1.20f;
                 flymeRoadDustIntensity = 1.25f;
+                flymeTaillightTrailEnabled = true;
             }
             default -> {
             }
@@ -670,6 +678,10 @@ public final class IrisAddonConfig {
 
     public static float flymeRoadDustIntensity() {
         return flymeRoadDustIntensity;
+    }
+
+    public static boolean flymeTaillightTrailEnabled() {
+        return flymeTaillightTrailEnabled;
     }
 
     public static float flymeTrailIntensity() {
@@ -860,6 +872,10 @@ public final class IrisAddonConfig {
         flymeRoadDustIntensity = clamp(value, 0.00f, 2.00f, 1.0f);
     }
 
+    public static void setFlymeTaillightTrailEnabled(boolean value) {
+        flymeTaillightTrailEnabled = value;
+    }
+
     public static void setFlymeTrailIntensity(float value) {
         flymeTrailIntensity = clamp(value, 0.20f, 2.50f, 1.0f);
     }
@@ -988,6 +1004,7 @@ public final class IrisAddonConfig {
         flymeTireSmokeIntensity = clamp(parseFloat(values.get(KEY_FLYME_TIRE_SMOKE_INTENSITY), 1.0f), 0.00f, 2.00f, 1.0f);
         flymeTireSmokeSpread = clamp(parseFloat(values.get(KEY_FLYME_TIRE_SMOKE_SPREAD), 1.0f), 0.50f, 2.00f, 1.0f);
         flymeRoadDustIntensity = clamp(parseFloat(values.get(KEY_FLYME_ROAD_DUST_INTENSITY), 1.0f), 0.00f, 2.00f, 1.0f);
+        flymeTaillightTrailEnabled = parseBoolean(values.get(KEY_FLYME_TAILLIGHT_TRAIL), true);
         flymeTrailIntensity = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_INTENSITY), 1.0f), 0.20f, 2.50f, 1.0f);
         flymeTrailWidth = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_WIDTH), 1.0f), 0.40f, 2.50f, 1.0f);
         flymeTrailLength = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_LENGTH), 1.25f), 0.40f, 4.00f, 1.25f);
@@ -1047,6 +1064,7 @@ public final class IrisAddonConfig {
         flymeTireSmokeIntensity = 1.0f;
         flymeTireSmokeSpread = 1.0f;
         flymeRoadDustIntensity = 1.0f;
+        flymeTaillightTrailEnabled = true;
         flymeTrailIntensity = 1.0f;
         flymeTrailWidth = 1.0f;
         flymeTrailLength = 1.25f;
@@ -1069,7 +1087,7 @@ public final class IrisAddonConfig {
                 .append("#   GPU 3D DDA and CPU 2D paths both honour it\n")
                 .append("# beam.refractionEnabled: Snell refraction / Fresnel reflection in water & glass\n")
                 .append("# beam.waterScatterBoost: underwater volumetric scattering multiplier (1.0 .. 3.5)\n")
-                .append("# beam.opticalRays: Vogel-spiral per-ray optical engine ray count (64 / 144 / 256)\n")
+                .append("# beam.opticalRays: base rays (64 fixed / 144 or 256 adapt up to 4x for wide beams)\n")
                 .append("# starburst.enabled: camera aperture-diffraction starburst on point lights\n")
                 .append("# starburst.apertureBlades: 4 / 5 / 6 / 7 / 8 / 9 (even -> N spikes, odd -> 2N spikes)\n")
                 .append("# starburst.intensity: spike radiance (0.10 .. 2.50)\n")
@@ -1128,6 +1146,7 @@ public final class IrisAddonConfig {
         out.append(KEY_FLYME_TIRE_SMOKE_INTENSITY).append('=').append(flymeTireSmokeIntensity).append('\n');
         out.append(KEY_FLYME_TIRE_SMOKE_SPREAD).append('=').append(flymeTireSmokeSpread).append('\n');
         out.append(KEY_FLYME_ROAD_DUST_INTENSITY).append('=').append(flymeRoadDustIntensity).append('\n');
+        out.append(KEY_FLYME_TAILLIGHT_TRAIL).append('=').append(flymeTaillightTrailEnabled).append('\n');
         out.append(KEY_FLYME_TRAIL_INTENSITY).append('=').append(flymeTrailIntensity).append('\n');
         out.append(KEY_FLYME_TRAIL_WIDTH).append('=').append(flymeTrailWidth).append('\n');
         out.append(KEY_FLYME_TRAIL_LENGTH).append('=').append(flymeTrailLength).append('\n');

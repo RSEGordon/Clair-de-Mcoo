@@ -204,13 +204,22 @@ public final class FlyMeLightBridge {
         }
         axisWorld.normalize();
         // Vehicle lamps illuminate the medium even when the lens faces away from the eye.
-        if (currentVehicleGround && brightness > 0.0F && IrisAddonConfig.flymeGroundEffectsEnabled()
+        if (currentVehicleGround && brightness > 0.0F
                 && !isCockpitIndicator(currentObjectName, rawMaxFlare, center.length(), true)) {
             float size = FLARE_SIZE_SCALE * uniformScale(linear);
-            IrisPointLightCollector.addScatter(new IrisPointLightCollector.PointLight(
-                    center.x, center.y, center.z, axisWorld.x, axisWorld.y, axisWorld.z,
-                    flareWidth * size, flareHeight * size, clamp(r, 0, 1), clamp(g, 0, 1), clamp(b, 0, 1),
-                    clamp(brightness, 0, 1), 0, false, false, true));
+            if (IrisAddonConfig.flymeGroundEffectsEnabled()) {
+                IrisPointLightCollector.addScatter(new IrisPointLightCollector.PointLight(
+                        center.x, center.y, center.z, axisWorld.x, axisWorld.y, axisWorld.z,
+                        flareWidth * size, flareHeight * size, clamp(r, 0, 1), clamp(g, 0, 1), clamp(b, 0, 1),
+                        clamp(brightness, 0, 1), 0, false, false, true));
+            }
+            // 仅记录纯红色尾灯 / 刹车灯（严格排除琥珀色转向灯：g 必须极低且对象名非转向灯！）
+            if (invChassisValid && brightness > 0.05F && IrisAddonConfig.flymeTaillightTrailEnabled()
+                    && r > 0.55F && g < 0.28F && b < 0.28F
+                    && r > g * 2.8F && r > b * 2.5F
+                    && !isTurnSignalName(currentObjectName)) {
+                recordFrameTaillight(center, axisWorld, flareHeight * size, r, g, b, brightness);
+            }
         }
         float facing = axisWorld.dot(toward);
         if (!(facing > 0.0F)) {
@@ -658,10 +667,108 @@ public final class FlyMeLightBridge {
         final boolean[] valid = new boolean[4];
     }
 
-    public static void beginGroundWheels(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack) {
+    private static final int MAX_FRAME_TAILLIGHTS = 12;
+    private static int frameTaillightCount;
+    private static Vec3 currentGroundCamPos;
+    private static final int[] TAIL_KEY = new int[MAX_FRAME_TAILLIGHTS];
+    private static final double[] TAIL_WX = new double[MAX_FRAME_TAILLIGHTS];
+    private static final double[] TAIL_WY = new double[MAX_FRAME_TAILLIGHTS];
+    private static final double[] TAIL_WZ = new double[MAX_FRAME_TAILLIGHTS];
+    private static final float[] TAIL_LX = new float[MAX_FRAME_TAILLIGHTS];
+    private static final float[] TAIL_LY = new float[MAX_FRAME_TAILLIGHTS];
+    private static final float[] TAIL_LZ = new float[MAX_FRAME_TAILLIGHTS];
+    private static final float[] TAIL_AX = new float[MAX_FRAME_TAILLIGHTS];
+    private static final float[] TAIL_AY = new float[MAX_FRAME_TAILLIGHTS];
+    private static final float[] TAIL_AZ = new float[MAX_FRAME_TAILLIGHTS];
+    private static final float[] TAIL_H = new float[MAX_FRAME_TAILLIGHTS];
+    private static final float[] TAIL_R = new float[MAX_FRAME_TAILLIGHTS];
+    private static final float[] TAIL_G = new float[MAX_FRAME_TAILLIGHTS];
+    private static final float[] TAIL_B = new float[MAX_FRAME_TAILLIGHTS];
+    private static final float[] TAIL_BRIGHT = new float[MAX_FRAME_TAILLIGHTS];
+
+    private static boolean isTurnSignalName(String objectName) {
+        if (objectName == null || objectName.isEmpty()) {
+            return false;
+        }
+        String lower = objectName.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("turn") || lower.contains("blink") || lower.contains("signal")
+                || lower.contains("amber") || lower.contains("hazard") || lower.contains("indicator");
+    }
+
+    private static void recordFrameTaillight(Vector3f camRelCenter, Vector3f axisWorld,
+                                             float halfHeight, float r, float g, float b, float brightness) {
+        if (currentGroundCamPos == null) {
+            return;
+        }
+        Vector3f local = INV_CHASSIS_MAT.transformPosition(new Vector3f(camRelCenter));
+        if (!finite(local)) {
+            return;
+        }
+        // 使用 cameraState.pos + camRelCenter 算出本帧尾灯灯罩的像素级精确世界坐标（含车身侧倾/俯仰，0 脱节！）
+        double wx = currentGroundCamPos.x + camRelCenter.x;
+        double wy = currentGroundCamPos.y + camRelCenter.y;
+        double wz = currentGroundCamPos.z + camRelCenter.z;
+        // 用稳定的左右/中位集群槽位（绝不因过弯侧倾/颠簸改变 ID 导致丝带断线！）
+        int sideSlot = local.x < -0.15F ? 0 : (local.x > 0.15F ? 1 : 2);
+        for (int i = 0; i < frameTaillightCount; i++) {
+            if (TAIL_KEY[i] == sideSlot) {
+                float dx = local.x - TAIL_LX[i];
+                float dy = local.y - TAIL_LY[i];
+                float dz = local.z - TAIL_LZ[i];
+                if (dx * dx + dy * dy + dz * dz < 0.45F * 0.45F) {
+                    TAIL_LX[i] = 0.5F * (TAIL_LX[i] + local.x);
+                    TAIL_LY[i] = 0.5F * (TAIL_LY[i] + local.y);
+                    TAIL_LZ[i] = 0.5F * (TAIL_LZ[i] + local.z);
+                    TAIL_WX[i] = 0.5D * (TAIL_WX[i] + wx);
+                    TAIL_WY[i] = 0.5D * (TAIL_WY[i] + wy);
+                    TAIL_WZ[i] = 0.5D * (TAIL_WZ[i] + wz);
+                    if (brightness > TAIL_BRIGHT[i]) {
+                        TAIL_BRIGHT[i] = brightness;
+                        TAIL_R[i] = clamp(r, 0.0F, 1.0F);
+                        TAIL_G[i] = clamp(g, 0.0F, 1.0F);
+                        TAIL_B[i] = clamp(b, 0.0F, 1.0F);
+                    }
+                    if (halfHeight > TAIL_H[i]) {
+                        TAIL_H[i] = halfHeight;
+                    }
+                    return;
+                }
+            }
+        }
+        if (frameTaillightCount >= MAX_FRAME_TAILLIGHTS) {
+            return;
+        }
+        int key = sideSlot;
+        for (int i = 0; i < frameTaillightCount; i++) {
+            if (TAIL_KEY[i] == key) {
+                key += 10;
+            }
+        }
+        int slot = frameTaillightCount++;
+        TAIL_KEY[slot] = key;
+        TAIL_WX[slot] = wx;
+        TAIL_WY[slot] = wy;
+        TAIL_WZ[slot] = wz;
+        TAIL_LX[slot] = local.x;
+        TAIL_LY[slot] = local.y;
+        TAIL_LZ[slot] = local.z;
+        TAIL_AX[slot] = axisWorld.x;
+        TAIL_AY[slot] = axisWorld.y;
+        TAIL_AZ[slot] = axisWorld.z;
+        TAIL_H[slot] = halfHeight;
+        TAIL_R[slot] = clamp(r, 0.0F, 1.0F);
+        TAIL_G[slot] = clamp(g, 0.0F, 1.0F);
+        TAIL_B[slot] = clamp(b, 0.0F, 1.0F);
+        TAIL_BRIGHT[slot] = brightness;
+    }
+
+    public static void beginGroundWheels(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack,
+                                         Vec3 cameraPos) {
         collectingGroundWheels = false;
         wheelStackDepth = 0;
         invChassisValid = false;
+        frameTaillightCount = 0;
+        currentGroundCamPos = cameraPos != null ? cameraPos : cameraPosition();
         currentWheelModelKey = null;
         if (state == null || poseStack == null) {
             return;
@@ -671,15 +778,15 @@ public final class FlyMeLightBridge {
         currentWheelModelKey = key;
         CHASSIS_MAT.set(poseStack.last().pose())
                 .rotate(Axis.YP.rotationDegrees(-state.yaw));
-        if (WHEEL_RIG_CACHE.containsKey(key)) {
-            // 已经缓存了该车型的精确底盘局部 4 轮坐标，无需每帧重算旋转车轮顶点（彻底消灭车轮自转抖动！）
-            return;
-        }
         try {
             CHASSIS_MAT.invert(INV_CHASSIS_MAT);
             invChassisValid = true;
         } catch (Throwable ignored) {
             invChassisValid = false;
+            return;
+        }
+        if (WHEEL_RIG_CACHE.containsKey(key)) {
+            // 已经缓存了该车型的精确底盘局部 4 轮坐标，无需每帧重算旋转车轮顶点（彻底消灭车轮自转抖动！）
             return;
         }
         collectingGroundWheels = true;
@@ -910,6 +1017,14 @@ public final class FlyMeLightBridge {
                 yaw = ent.getYRot();
             }
 
+            double baseWX = Double.isFinite(state.x) ? state.x : cx;
+            double baseWY = Double.isFinite(state.y) ? state.y : cy;
+            double baseWZ = Double.isFinite(state.z) ? state.z : cz;
+            float smoothYaw = Float.isFinite(state.yaw) ? state.yaw : yaw;
+            double yawRad = Math.toRadians(smoothYaw);
+            double yCos = Math.cos(yawRad);
+            double ySin = Math.sin(yawRad);
+
             // 纯世界坐标计算 4 个车轮位置（state.x/y/z + -state.yaw 旋转缓存的车型底盘局部坐标），
             // 彻底脱离 camera.position() 与 PoseStack 相机相对偏移：哪怕 CPU 满载掉帧，车辙印也绝不抖动错位！
             CachedWheelRig cachedRig = currentWheelModelKey != null ? WHEEL_RIG_CACHE.get(currentWheelModelKey) : null;
@@ -918,13 +1033,6 @@ public final class FlyMeLightBridge {
             double[] exactWZ = null;
             boolean[] exactValid = null;
             if (cachedRig != null) {
-                double baseWX = Double.isFinite(state.x) ? state.x : cx;
-                double baseWY = Double.isFinite(state.y) ? state.y : cy;
-                double baseWZ = Double.isFinite(state.z) ? state.z : cz;
-                float smoothYaw = Float.isFinite(state.yaw) ? state.yaw : yaw;
-                double yawRad = Math.toRadians(smoothYaw);
-                double yCos = Math.cos(yawRad);
-                double ySin = Math.sin(yawRad);
                 exactWX = new double[4];
                 exactWY = new double[4];
                 exactWZ = new double[4];
@@ -943,11 +1051,31 @@ public final class FlyMeLightBridge {
                 }
             }
 
-            IrisGroundEffectsCollector.sampleGroundVehicle(mc.level, ent.getId(),
-                    cx, cy, cz, yaw, trackWidth, wheelbase,
-                    exactWX, exactWY, exactWZ, exactValid,
-                    speedMps, driftAngleDeg, launchCharge,
-                    onGround, braking, handbraking, drifting, reversing);
+            if (IrisAddonConfig.flymeGroundEffectsEnabled()) {
+                IrisGroundEffectsCollector.sampleGroundVehicle(mc.level, ent.getId(),
+                        cx, cy, cz, yaw, trackWidth, wheelbase,
+                        exactWX, exactWY, exactWZ, exactValid,
+                        speedMps, driftAngleDeg, launchCharge,
+                        onGround, braking, handbraking, drifting, reversing);
+            }
+            // 高速尾灯流光（>= 27 m/s 点燃，22..27 m/s 时保持吸附灯罩平滑淡出，绝不在灯后脱节悬空！）
+            float absSpeed = Math.abs(speedMps);
+            if (frameTaillightCount > 0 && absSpeed >= 22.0F
+                    && !reversing && IrisAddonConfig.flymeTaillightTrailEnabled()) {
+                float backX = (float) ySin;
+                float backZ = (float) -yCos;
+                for (int i = 0; i < frameTaillightCount; i++) {
+                    float rearDot = TAIL_AX[i] * backX + TAIL_AZ[i] * backZ;
+                    if (rearDot < 0.20F) {
+                        continue; // 仅车尾朝后的红尾灯 / 刹车灯拖出流光
+                    }
+                    IrisGroundEffectsCollector.sampleTaillightTrail(ent.getId(), TAIL_KEY[i],
+                            TAIL_WX[i], TAIL_WY[i], TAIL_WZ[i], absSpeed, TAIL_H[i],
+                            TAIL_R[i], TAIL_G[i], TAIL_B[i], TAIL_BRIGHT[i], braking);
+                }
+            }
+            frameTaillightCount = 0;
+            currentGroundCamPos = null;
         } catch (Throwable throwable) {
             if (!loggedGroundFxError) {
                 loggedGroundFxError = true;

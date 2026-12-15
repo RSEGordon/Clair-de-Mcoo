@@ -32,6 +32,7 @@ import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 import org.slf4j.Logger;
@@ -41,7 +42,7 @@ import org.slf4j.LoggerFactory;
  * v1.12.0 — True Dynamic Per-Ray Volumetric Optical Engine.
  *
  * <p>For beams that actually encounter an optical interface (water, glass, or a specular
- * vanilla block), a Vogel-spiral bundle of {@code K = 64 / 144 / 256} rays is traced through
+ * vanilla block), a Vogel-spiral bundle of up to 1024 rays is traced through
  * the real 3D block / 16³ micro-voxel grid and through the frame's real animated entity
  * model triangles. Each ray bounces through Snell refraction, Fresnel reflection, total
  * internal reflection, stained-glass Beacon mixing, and continuous 5-band prism dispersion
@@ -49,7 +50,7 @@ import org.slf4j.LoggerFactory;
  * Gaussian capsules + deferred surface splash splats and rendered in three GPU passes:</p>
  * <ol>
  *   <li>Instanced analytic Gaussian capsules into a half-res linear RGBA16F HDR buffer,
- *       integrated with 4-point Gauss-Legendre quadrature along each capsule chord;</li>
+ *       integrated over the visible chord of each tapered ray segment;</li>
  *   <li>Instanced deferred surface spotlights / underwater caustics into a half-res RGBA16F
  *       additive buffer;</li>
  *   <li>One unified Beer-Lambert screen-blend composite onto {@code mainRenderTarget}.</li>
@@ -69,11 +70,6 @@ public final class DynamicOpticalRayPass {
     private static final int SEG_TEX_H = 128;
     private static final int SPLAT_TEX_W = 256;
     private static final int SPLAT_TEX_H = 64;
-    /** 4-point Gauss-Legendre nodes / weights on [-1, 1]. */
-    private static final double[] GL_NODES = {-0.8611363115940526, -0.3399810435848563,
-            0.3399810435848563, 0.8611363115940526};
-    private static final double[] GL_WEIGHTS = {0.3478548451374538, 0.6521451548625461,
-            0.6521451548625461, 0.3478548451374538};
 
     private static final double GOLDEN_ANGLE = 2.399963229728653;
     private static final double IOR_AIR = 1.0;
@@ -114,12 +110,12 @@ public final class DynamicOpticalRayPass {
     private int segmentCount;
     private final float[] splats = new float[MAX_SPLATS * SPLAT_STRIDE];
     private int splatCount;
-    private float eyeX;
-    private float eyeY;
-    private float eyeZ;
+    private int extraRaysRemaining;
+    private double eyeX;
+    private double eyeY;
+    private double eyeZ;
     private final TraceContext ctx = new TraceContext();
     private final double[] microOut = new double[4];
-    private final BlockPos.MutableBlockPos tracePos = new BlockPos.MutableBlockPos();
 
     // ------------------------------------------------------------------
     // GL resources
@@ -232,18 +228,15 @@ public final class DynamicOpticalRayPass {
                 float r0 = t0.w;
                 vec3 p1 = t1.xyz;
                 float r1 = t1.w;
-                float maxR = max(r0, r1);
-                float margin = max(maxR * 1.45, 0.04);
                 vec3 seg = p1 - p0;
                 float len = length(seg);
                 vec3 dir = len > 1.0e-5 ? seg / len : vec3(0.0, 1.0, 0.0);
                 vec3 up = abs(dir.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
                 vec3 u = normalize(cross(dir, up));
                 vec3 v = cross(dir, u);
-                vec3 center = 0.5 * (p0 + p1);
-                float halfLen = 0.5 * len + margin;
-                vec3 p = center + dir * (aPos.z * halfLen)
-                        + u * (aPos.x * margin) + v * (aPos.y * margin);
+                // Bound each end separately, especially for long rays starting near the eye.
+                float margin = 1.45 * (aPos.z < 0.0 ? r0 : r1);
+                vec3 p = (aPos.z < 0.0 ? p0 : p1) + (u * aPos.x + v * aPos.y) * margin;
                 vIndex = gl_InstanceID;
                 gl_Position = uViewProj * vec4(p, 1.0);
             }
@@ -315,21 +308,12 @@ public final class DynamicOpticalRayPass {
                 return clamp(0.78 + 0.57 * smoothstep(0.15, 0.95, curtain), 0.78, 1.35);
             }
 
-            bool intersectSlab(float o, float d, float bmin, float bmax,
-                               inout float tMin, inout float tMax) {
-                if (abs(d) < 1.0e-8) {
-                    return o >= bmin && o <= bmax;
-                }
-                float inv = 1.0 / d;
-                float t1 = (bmin - o) * inv;
-                float t2 = (bmax - o) * inv;
-                if (t1 > t2) {
-                    float tmp = t1;
-                    t1 = t2;
-                    t2 = tmp;
-                }
-                tMin = max(tMin, t1);
-                tMax = min(tMax, t2);
+            // Intersect the current view interval with o + t*d >= 0.
+            bool clipPlane(float o, float d, inout float tMin, inout float tMax) {
+                if (abs(d) < 1.0e-8) return o >= 0.0;
+                float t = -o / d;
+                if (d > 0.0) tMin = max(tMin, t);
+                else tMax = min(tMax, t);
                 return tMin <= tMax;
             }
 
@@ -386,76 +370,47 @@ public final class DynamicOpticalRayPass {
                 vec3 rayViewDir = farView.xyz / max(farView.w, 1.0e-8);
                 vec3 rayDir = normalize((uInvView * vec4(rayViewDir, 0.0)).xyz);
 
-                // ---- analytic oriented-box chord around the capsule ----
+                // Clip to the tapered segment in local coordinates. A closest-point window
+                // is ill-conditioned along the axis and can drop half of the visible chord.
                 vec3 segVec = p1 - p0;
                 float segLen = length(segVec);
-                vec3 segDir = segLen > 1.0e-5 ? segVec / segLen : vec3(0.0, 1.0, 0.0);
+                if (segLen <= 1.0e-5) discard;
+                vec3 segDir = segVec / segLen;
                 vec3 up = abs(segDir.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
                 vec3 su = normalize(cross(segDir, up));
                 vec3 sv = cross(segDir, su);
-                vec3 center = 0.5 * (p0 + p1);
-                float maxR = max(r0, r1);
-                float margin = max(maxR * 1.45, 0.04);
-                float halfLen = 0.5 * segLen + margin;
-                vec3 rel = camOrigin - center;
+                vec3 rel = camOrigin - p0;
                 vec3 roL = vec3(dot(rel, su), dot(rel, sv), dot(rel, segDir));
                 vec3 rdL = vec3(dot(rayDir, su), dot(rayDir, sv), dot(rayDir, segDir));
                 float tEnter = 0.0;
                 float tExit = min(tScene, 1.0e6);
-                if (!intersectSlab(roL.x, rdL.x, -margin, margin, tEnter, tExit)) discard;
-                if (!intersectSlab(roL.y, rdL.y, -margin, margin, tEnter, tExit)) discard;
-                if (!intersectSlab(roL.z, rdL.z, -halfLen, halfLen, tEnter, tExit)) discard;
-                tEnter = max(tEnter, 0.0);
-                tExit = min(tExit, tScene);
+                if (!clipPlane(roL.z, rdL.z, tEnter, tExit)) discard;
+                if (!clipPlane(segLen - roL.z, -rdL.z, tEnter, tExit)) discard;
+                // |x(t)| and |y(t)| must both be inside 1.44 times the local radius.
+                float slope = (r1 - r0) / segLen;
+                float width = 1.44 * (r0 + slope * roL.z);
+                float growth = 1.44 * slope * rdL.z;
+                if (!clipPlane(width + roL.x, growth + rdL.x, tEnter, tExit)) discard;
+                if (!clipPlane(width - roL.x, growth - rdL.x, tEnter, tExit)) discard;
+                if (!clipPlane(width + roL.y, growth + rdL.y, tEnter, tExit)) discard;
+                if (!clipPlane(width - roL.y, growth - rdL.y, tEnter, tExit)) discard;
                 if (tExit <= tEnter + 1.0e-5) discard;
 
-                // Exact closest-approach windowing: centers all 8 samples strictly on the
-                // actual capsule crossing so long/oblique beams never show concentric rings
-                // or disappear when viewed near-parallel!
-                vec3 w0 = camOrigin - p0;
-                float b = dot(rayDir, segDir);
-                float c0 = dot(w0, rayDir);
-                float e0 = dot(w0, segDir);
-                float denom = max(1.0 - b * b, 0.0);
-                float sClosest;
-                if (denom > 1.0e-4) {
-                    sClosest = clamp((e0 - b * c0) / denom, 0.0, segLen);
-                } else {
-                    sClosest = clamp(dot(camOrigin + rayDir * (0.5 * (tEnter + tExit)) - p0, segDir), 0.0, segLen);
-                }
-                float tClosest = clamp(dot(p0 + segDir * sClosest - camOrigin, rayDir), tEnter, tExit);
-                float rLocal = mix(r0, r1, segLen > 1.0e-5 ? (sClosest / segLen) : 0.0);
-                float sinAlpha = sqrt(denom);
-                // When looking nearly parallel down a ray into the sky (sinAlpha -> 0),
-                // span the entire box chord so rays NEVER get cut into circular end-cap discs!
-                float halfWin = (sinAlpha > 0.04)
-                        ? min(0.5 * (tExit - tEnter), max(rLocal * 2.8 / sinAlpha, 0.35))
-                        : 0.5 * (tExit - tEnter);
-                float tWin0 = max(tEnter, tClosest - halfWin);
-                float tWin1 = min(tExit, tClosest + halfWin);
-                if (tWin1 <= tWin0 + 1.0e-5) discard;
-
-                float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-                // Adaptive quadrature: thin capsules (< 1.8 blocks) use 4 samples (2x faster),
-                // grazing/parallel sky chords use 8 samples -> zero rings & zero circles!
-                float winLen = tWin1 - tWin0;
+                // Stable midpoints keep adjacent sky pixels on the same sampling pattern.
+                float winLen = tExit - tEnter;
                 int steps = (winLen < 1.8) ? 4 : 8;
-                float invSteps = 1.0 / float(steps);
-                float dt = winLen * invSteps;
+                float dt = winLen / float(steps);
                 vec3 accum = vec3(0.0);
                 for (int i = 0; i < 8; i++) {
                     if (i >= steps) {
                         break;
                     }
-                    float t = mix(tWin0, tWin1, (float(i) + ign) * invSteps);
-                    vec3 p = camOrigin + rayDir * t;
-                    float s = segLen > 1.0e-5 ? clamp(dot(p - p0, segDir) / segLen, 0.0, 1.0) : 0.0;
-                    vec3 closest = p0 + segDir * (s * segLen);
-                    float d = length(p - closest);
+                    float t = tEnter + (float(i) + 0.5) * dt;
+                    vec3 local = roL + rdL * t;
+                    float s = clamp(local.z / segLen, 0.0, 1.0);
                     float r = mix(r0, r1, s);
-                    float dNorm = d / max(r, 1.0e-4);
-                    // Smooth wide zero-edge fade before box boundary -> zero circles & zero spikes!
-                    float edgeFade = smoothstep(1.44, 0.55, dNorm);
+                    float dNorm = length(local.xy) / max(r, 1.0e-4);
+                    float edgeFade = 1.0 - smoothstep(0.55, 1.44, dNorm);
                     if (edgeFade <= 0.0) {
                         continue;
                     }
@@ -476,6 +431,7 @@ public final class DynamicOpticalRayPass {
                         c = mix(c, c * vec3(0.88, 0.97, 1.05), 0.25);
                     }
                     if (inWater) {
+                        vec3 p = camOrigin + rayDir * t;
                         float waterDepth = waterDepthStart + s * segLen;
                         float waterExtinction = exp(-0.032 * waterDepth);
                         c = mix(c, c * vec3(0.62, 0.94, 1.00), 0.42);
@@ -743,8 +699,9 @@ public final class DynamicOpticalRayPass {
                             + texture(uSurfaceLitTex, uv01).rgb * w01
                             + texture(uSurfaceLitTex, uv11).rgb * w11) * invW;
                 } else {
-                    radiance = texture(uRadianceTex, uv).rgb;
-                    rawSpot = texture(uSurfaceLitTex, uv).rgb;
+                    // All four neighbours are on another surface. A plain bilinear
+                    // fallback would paste background light onto a thin foreground limb.
+                    discard;
                 }
 
                 float peak = max(max(radiance.r, radiance.g), radiance.b);
@@ -777,14 +734,13 @@ public final class DynamicOpticalRayPass {
 
     private boolean loggedFirstComposite;
     private int debugWaterSplats;
-    private int debugAllSplats;
     private long lastDebugLogNanos;
 
-    public void beginFrame() {
+    public void beginFrame(int lightCount) {
         segmentCount = 0;
         splatCount = 0;
+        extraRaysRemaining = OpticalRaySampling.extraBudget(IrisAddonConfig.beamOpticalRays(), lightCount);
         debugWaterSplats = 0;
-        debugAllSplats = 0;
         frameCounter++;
         if ((frameCounter & 31) == 0 && !beamCache.isEmpty()) {
             Iterator<Map.Entry<Long, CachedBeamTrace>> it = beamCache.entrySet().iterator();
@@ -804,8 +760,9 @@ public final class DynamicOpticalRayPass {
         int lastUsedFrame;
         int segCount;
         int splatCount;
-        float[] worldSegs;
-        float[] worldSplats;
+        Vec3 origin;
+        float[] relativeSegments;
+        float[] relativeSplats;
     }
 
     private static long computeBeamKey(VolumetricBeam beam, int rayCount, float edgeSharpness,
@@ -866,28 +823,31 @@ public final class DynamicOpticalRayPass {
     }
 
     private void replayCached(CachedBeamTrace cached) {
+        // Subtract world positions in double precision before rebasing the local geometry.
+        float dx = (float) (cached.origin.x - eyeX);
+        float dy = (float) (cached.origin.y - eyeY);
+        float dz = (float) (cached.origin.z - eyeZ);
         int copySegs = Math.min(cached.segCount, MAX_SEGMENTS - segmentCount);
-        for (int i = 0; i < copySegs; i++) {
-            int src = i * SEG_STRIDE;
-            int dst = segmentCount * SEG_STRIDE;
-            System.arraycopy(cached.worldSegs, src, segments, dst, SEG_STRIDE);
-            segments[dst] -= eyeX;
-            segments[dst + 1] -= eyeY;
-            segments[dst + 2] -= eyeZ;
-            segments[dst + 4] -= eyeX;
-            segments[dst + 5] -= eyeY;
-            segments[dst + 6] -= eyeZ;
-            segmentCount++;
-        }
         int copySplats = Math.min(cached.splatCount, MAX_SPLATS - splatCount);
-        for (int i = 0; i < copySplats; i++) {
-            int src = i * SPLAT_STRIDE;
-            int dst = splatCount * SPLAT_STRIDE;
-            System.arraycopy(cached.worldSplats, src, splats, dst, SPLAT_STRIDE);
-            splats[dst] -= eyeX;
-            splats[dst + 1] -= eyeY;
-            splats[dst + 2] -= eyeZ;
-            splatCount++;
+        int firstSeg = segmentCount * SEG_STRIDE;
+        int firstSplat = splatCount * SPLAT_STRIDE;
+        System.arraycopy(cached.relativeSegments, 0, segments, firstSeg, copySegs * SEG_STRIDE);
+        System.arraycopy(cached.relativeSplats, 0, splats, firstSplat, copySplats * SPLAT_STRIDE);
+        segmentCount += copySegs;
+        splatCount += copySplats;
+        if (dx == 0 && dy == 0 && dz == 0) return;
+        for (int dst = firstSeg; dst < segmentCount * SEG_STRIDE; dst += SEG_STRIDE) {
+            segments[dst] += dx;
+            segments[dst + 1] += dy;
+            segments[dst + 2] += dz;
+            segments[dst + 4] += dx;
+            segments[dst + 5] += dy;
+            segments[dst + 6] += dz;
+        }
+        for (int dst = firstSplat; dst < splatCount * SPLAT_STRIDE; dst += SPLAT_STRIDE) {
+            splats[dst] += dx;
+            splats[dst + 1] += dy;
+            splats[dst + 2] += dz;
         }
     }
 
@@ -1075,10 +1035,10 @@ public final class DynamicOpticalRayPass {
                     }
                     sectionBudget--;
                     PalettedContainer<BlockState> states = section.getStates();
-                    if (!states.maybeHas(state -> !state.isAir() && (
-                            state.getFluidState().is(FluidTags.WATER)
-                            || BeamRefractionHelper.glassCode(state.getBlock()) != 0
-                            || reflective(state)))) continue;
+                    boolean refract = IrisAddonConfig.beamRefractionEnabled();
+                    if (!states.maybeHas(state -> !state.isAir() && (reflective(state) ||
+                            (refract && (state.getFluidState().is(FluidTags.WATER)
+                            || BeamRefractionHelper.glassCode(state.getBlock()) != 0))))) continue;
                     int baseX = sx << 4;
                     int baseY = sy << 4;
                     int baseZ = sz << 4;
@@ -1089,14 +1049,8 @@ public final class DynamicOpticalRayPass {
                                 if (state.isAir()) {
                                     continue;
                                 }
-                                if (IrisAddonConfig.beamRefractionEnabled() && !state.getFluidState().isEmpty()
-                                        && state.getFluidState().is(FluidTags.WATER)) {
-                                    return true;
-                                }
-                                if (IrisAddonConfig.beamRefractionEnabled() && BeamRefractionHelper.glassCode(state.getBlock()) != 0) {
-                                    return true;
-                                }
-                                if (reflective(state)) {
+                                if (reflective(state) || (refract && (state.getFluidState().is(FluidTags.WATER)
+                                        || BeamRefractionHelper.glassCode(state.getBlock()) != 0))) {
                                     double cx = baseX + x + 0.5 - originX;
                                     double cy = baseY + y + 0.5 - originY;
                                     double cz = baseZ + z + 0.5 - originZ;
@@ -1107,10 +1061,9 @@ public final class DynamicOpticalRayPass {
                                     double px = cx - axis.x * axial;
                                     double py = cy - axis.y * axial;
                                     double pz = cz - axis.z * axial;
-                                    double lateral = Math.sqrt(px * px + py * py + pz * pz);
                                     double radius = tanHalf * Math.max(0.0, axial - startOffset)
                                             * aspect + 1.2;
-                                    if (lateral <= radius) {
+                                    if (px * px + py * py + pz * pz <= radius * radius) {
                                         return true;
                                     }
                                 }
@@ -1227,15 +1180,22 @@ public final class DynamicOpticalRayPass {
         if (!(brightness > 0.0f) || !Float.isFinite(brightness)) {
             return;
         }
-        eyeX = (float) eye.x;
-        eyeY = (float) eye.y;
-        eyeZ = (float) eye.z;
+        eyeX = eye.x;
+        eyeY = eye.y;
+        eyeZ = eye.z;
 
         if (level != cachedLevel) {
             beamCache.clear();
             cachedLevel = level;
         }
-        int rayCountCfg = IrisAddonConfig.beamOpticalRays();
+        int baseRays = IrisAddonConfig.beamOpticalRays();
+        // Reserve before looking up the trace so cache hits and refreshes get identical
+        // layouts. Leave headroom for later lights and long reflection chains.
+        int available = Math.min(extraRaysRemaining,
+                Math.min((MAX_SEGMENTS - segmentCount) / 8, (MAX_SPLATS - splatCount) / 4));
+        int rayCount = OpticalRaySampling.count(baseRays, beam.range(), beam.startOffset(),
+                beam.tanHalf(), available);
+        extraRaysRemaining -= rayCount - baseRays;
         float edgeSharpCfg = Math.max(0.30f, Math.min(0.92f, IrisAddonConfig.beamEdgeSharpness()));
         boolean surfEnabledCfg = IrisAddonConfig.beamSurfaceLightEnabled();
         long voxelGen = voxelGrid.modificationGeneration();
@@ -1247,7 +1207,7 @@ public final class DynamicOpticalRayPass {
                     BeamEntityOccluder.isBeamOccluder(e,origin,beam.ignoreRootEntityId(),tick))
                 : List.of();
         long entityHash = computeEntityPoseHash(occluders);
-        long beamKey = computeBeamKey(beam, rayCountCfg, edgeSharpCfg, surfEnabledCfg);
+        long beamKey = mixHash(computeBeamKey(beam, baseRays, edgeSharpCfg, surfEnabledCfg), rayCount);
         CachedBeamTrace cached = beamCache.get(beamKey);
         if (cached != null
                 && voxelGrid.unchanged(cached.voxelGen, cached.dependencies)
@@ -1284,7 +1244,6 @@ public final class DynamicOpticalRayPass {
         c.baseR = clamp01(beam.baseR());
         c.baseG = clamp01(beam.baseG());
         c.baseB = clamp01(beam.baseB());
-        c.rayCount = IrisAddonConfig.beamOpticalRays();
         c.ignoreRoot = beam.ignoreRootEntityId();
         float intensity = INTENSITY_BASE * IrisAddonConfig.beamIntensity();
         c.globalScale = intensity * brightness / c.norm;
@@ -1297,12 +1256,58 @@ public final class DynamicOpticalRayPass {
             c.entities.captureEntities(level, occluders);
         }
 
+        int waterBefore = debugWaterSplats;
+        traceDisk(c, baseRays, rayCount);
+        if (rayCount > baseRays && (segmentCount >= MAX_SEGMENTS || splatCount >= MAX_SPLATS)) {
+            // Highly branching paths can exceed the estimate. Cache a complete base
+            // disk for this tier instead of showing just its center or retrying every frame.
+            segmentCount = segStartIdx;
+            splatCount = splatStartIdx;
+            debugWaterSplats = waterBefore;
+            traceDisk(c, baseRays, baseRays);
+        }
+
+        // Keep the trace relative to its original camera, even far from the world origin.
+        if (beamCache.size() >= MAX_CACHED_BEAMS && cached == null) {
+            beamCache.remove(beamCache.keySet().iterator().next());
+        }
+        CachedBeamTrace store = cached != null ? cached : new CachedBeamTrace();
+        store.dependencies = voxelGrid.traceBounds(entityBounds);
+        if (segmentCount >= MAX_SEGMENTS || splatCount >= MAX_SPLATS) {
+            beamCache.remove(beamKey);
+            return;
+        }
+        store.voxelGen = voxelGen;
+        store.entityHash = entityHash;
+        store.lastTracedFrame = frameCounter;
+        store.lastUsedFrame = frameCounter;
+        store.segCount = segmentCount - segStartIdx;
+        store.splatCount = splatCount - splatStartIdx;
+        store.origin = eye;
+        int segFloats = store.segCount * SEG_STRIDE;
+        if (store.relativeSegments == null || store.relativeSegments.length < segFloats) {
+            store.relativeSegments = new float[segFloats];
+        }
+        System.arraycopy(segments, segStartIdx * SEG_STRIDE, store.relativeSegments, 0, segFloats);
+        int splatFloats = store.splatCount * SPLAT_STRIDE;
+        if (store.relativeSplats == null || store.relativeSplats.length < splatFloats) {
+            store.relativeSplats = new float[splatFloats];
+        }
+        System.arraycopy(splats, splatStartIdx * SPLAT_STRIDE, store.relativeSplats, 0, splatFloats);
+        beamCache.put(beamKey, store);
+    }
+
+    private void traceDisk(TraceContext c, int baseRays, int rayCount) {
+        c.rayCount = rayCount;
+        c.invSqrtRays = (float) (1.0 / Math.sqrt(rayCount));
+        // Scale the footprint floors too, so nearby samples don't stack at full brightness.
+        c.radiusScale = (float) Math.sqrt((double) baseRays / rayCount);
+        VolumetricBeam beam = c.beam;
         Vector3f axis = c.axis;
         Vector3f side = c.side;
         Vector3f side2 = c.side2;
         float tanHalf = c.tanHalf;
         double mouthR = Math.max(0.0, -c.startOffset) * tanHalf;
-        int rayCount = c.rayCount;
         for (int i = 0; i < rayCount; i++) {
             if (segmentCount >= MAX_SEGMENTS) {
                 break;
@@ -1313,8 +1318,7 @@ public final class DynamicOpticalRayPass {
             double uy = rr * Math.sin(theta);
             double rim = 1.0 - smoothstep01(c.edgeSharpness, 1.0, rr);
             double core = 0.76 + 0.24 * (1.0 - rr * rr);
-            // Spec rayWeight = (rim*core)/K; we fold the K factor into the emitted energy
-            // below so the continuous kernel sum stays partition-of-unity for every K.
+            // Each kernel's area already scales as 1/K via its radius.
             float weight = (float) (rim * core);
             double ox = beam.originX() + mouthR * (ux * side.x + uy * side2.x);
             double oy = beam.originY() + mouthR * (ux * side.y + uy * side2.y);
@@ -1354,7 +1358,7 @@ public final class DynamicOpticalRayPass {
             st.rayIndex = i;
             st.weight = weight;
             st.freeStart = true;
-            int startCode = blockCode(level, voxelGrid,
+            int startCode = blockCode(c.level, c.grid,
                     floorInt(ox + dx * 1.0e-6), floorInt(oy + dy * 1.0e-6),
                     floorInt(oz + dz * 1.0e-6));
             if (startCode == 19) {
@@ -1373,52 +1377,6 @@ public final class DynamicOpticalRayPass {
             traceInitialState(c, st);
         }
 
-        // Snapshot traced segments/splats in world-space for stationary beam reuse.
-        int addedSegs = segmentCount - segStartIdx;
-        int addedSplats = splatCount - splatStartIdx;
-        if (beamCache.size() >= MAX_CACHED_BEAMS && !beamCache.containsKey(beamKey)) {
-            beamCache.remove(beamCache.keySet().iterator().next());
-        }
-        CachedBeamTrace store = cached != null ? cached : new CachedBeamTrace();
-        store.dependencies = voxelGrid.traceBounds(entityBounds);
-        if (segmentCount >= MAX_SEGMENTS || splatCount >= MAX_SPLATS) {
-            beamCache.remove(beamKey);
-            return; // Never cache a partial trace after exhausting the frame budget.
-        }
-        store.voxelGen = voxelGen;
-        store.entityHash = entityHash;
-        store.lastTracedFrame = frameCounter;
-        store.lastUsedFrame = frameCounter;
-        store.segCount = addedSegs;
-        store.splatCount = addedSplats;
-        int segFloats = addedSegs * SEG_STRIDE;
-        if (store.worldSegs == null || store.worldSegs.length < segFloats) {
-            store.worldSegs = new float[Math.max(segFloats, 1)];
-        }
-        for (int i = 0; i < addedSegs; i++) {
-            int src = (segStartIdx + i) * SEG_STRIDE;
-            int dst = i * SEG_STRIDE;
-            System.arraycopy(segments, src, store.worldSegs, dst, SEG_STRIDE);
-            store.worldSegs[dst] += eyeX;
-            store.worldSegs[dst + 1] += eyeY;
-            store.worldSegs[dst + 2] += eyeZ;
-            store.worldSegs[dst + 4] += eyeX;
-            store.worldSegs[dst + 5] += eyeY;
-            store.worldSegs[dst + 6] += eyeZ;
-        }
-        int splatFloats = addedSplats * SPLAT_STRIDE;
-        if (store.worldSplats == null || store.worldSplats.length < splatFloats) {
-            store.worldSplats = new float[Math.max(splatFloats, 1)];
-        }
-        for (int i = 0; i < addedSplats; i++) {
-            int src = (splatStartIdx + i) * SPLAT_STRIDE;
-            int dst = i * SPLAT_STRIDE;
-            System.arraycopy(splats, src, store.worldSplats, dst, SPLAT_STRIDE);
-            store.worldSplats[dst] += eyeX;
-            store.worldSplats[dst + 1] += eyeY;
-            store.worldSplats[dst + 2] += eyeZ;
-        }
-        beamCache.put(beamKey, store);
     }
 
     // ==================================================================
@@ -1426,6 +1384,7 @@ public final class DynamicOpticalRayPass {
     // ==================================================================
 
     private static final class TraceContext {
+        final ArrayDeque<RayState> pending = new ArrayDeque<>();
         VolumetricBeam beam;
         ClientLevel level;
         GpuVoxelGrid grid;
@@ -1443,6 +1402,8 @@ public final class DynamicOpticalRayPass {
         float baseG;
         float baseB;
         int rayCount;
+        float invSqrtRays;
+        float radiusScale;
         int ignoreRoot;
         float globalScale;
         float beamBrightness;
@@ -1470,7 +1431,8 @@ public final class DynamicOpticalRayPass {
     }
 
     private void traceInitialState(TraceContext c, RayState initial) {
-        ArrayDeque<RayState> stack = new ArrayDeque<>();
+        ArrayDeque<RayState> stack = c.pending;
+        stack.clear();
         stack.addLast(initial);
         while (!stack.isEmpty()) {
             if (segmentCount >= MAX_SEGMENTS || c.currentRaySegments >= MAX_SEGMENTS_PER_RAY) {
@@ -1771,7 +1733,7 @@ public final class DynamicOpticalRayPass {
             BlockState state = c.level.getBlockState(tracePosSet(cellX,cellY,cellZ));
             if (!IrisAddonConfig.pbr() || IrisAddonConfig.fallback())
                 spec = specularInfo(BeamRefractionHelper.specularProps(state.getBlock()));
-            double footprint = Math.min(.125, (pathBase+hitT)*c.tanHalf / Math.sqrt(c.rayCount));
+            double footprint = Math.min(.125, (pathBase+hitT)*c.tanHalf * c.invSqrtRays);
             PbrOptics.Sample material = LabMaterials.sample(state,pHx-cellX,pHy-cellY,pHz-cellZ,
                     nx,ny,nz,dx,dy,dz,footprint,spec.reflectivity);
             if (material != null) {
@@ -1982,7 +1944,7 @@ public final class DynamicOpticalRayPass {
             // Continuous rainbow prism dispersion (zero discrete 5-stripe banding!):
             // - narrow beams emit 11 finely spaced continuous wavelengths across [0, 1];
             // - wider beams assign every ray a unique golden-ratio continuous wavelength in [0, 1].
-            boolean narrow = c.tanHalf < 0.12f || c.rayCount <= 64;
+            boolean narrow = c.tanHalf < OpticalRaySampling.PRISM_THRESHOLD || c.rayCount <= 64;
             if (narrow) {
                 final int bandCount = 7;
                 boolean any = false;
@@ -2140,8 +2102,7 @@ public final class DynamicOpticalRayPass {
 
     private float capsuleRadius(TraceContext c, double pathDist) {
         float coneR = Math.max(0.16f, c.tanHalf * (float) (pathDist - c.startOffset));
-        float spacing = coneR / (float) Math.sqrt(Math.max(1, c.rayCount));
-        return Math.max(0.11f, 2.45f * spacing);
+        return Math.max(0.11f * c.radiusScale, 2.45f * coneR * c.invSqrtRays);
     }
 
     private float spreadNorm(TraceContext c, double pathDist, float tanHalf, float startOffset) {
@@ -2207,8 +2168,7 @@ public final class DynamicOpticalRayPass {
         float uSurf = clamp01((float) (pathEnd / c.totalRange));
         double atten = (1.0 - uSurf) / (1.0 + 0.0016 * pathEnd * pathEnd);
         float coneR = Math.max(0.16f, c.tanHalf * (float) (pathEnd - c.startOffset));
-        float spacing = coneR / (float) Math.sqrt(Math.max(1, c.rayCount));
-        float splatRadius = Math.max(0.14f, 2.35f * spacing);
+        float splatRadius = Math.max(0.14f * c.radiusScale, 2.35f * coneR * c.invSqrtRays);
         float scale = energy * weight * c.beamBrightness
                 * ndotl * (float) atten / SPLAT_NORM;
         if (scale <= 0.0f) {
@@ -2225,7 +2185,6 @@ public final class DynamicOpticalRayPass {
         int enc = (normalIndex & 7) | (inWater ? 8 : 0);
         splats[o + 7] = (float) enc;
         splatCount++;
-        debugAllSplats++;
         if (inWater) {
             debugWaterSplats++;
         }
@@ -2632,6 +2591,7 @@ public final class DynamicOpticalRayPass {
     }
 
     private static void resetUnpackState() {
+        GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
         GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
         GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
         GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);

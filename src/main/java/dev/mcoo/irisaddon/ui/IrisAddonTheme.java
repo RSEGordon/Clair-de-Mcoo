@@ -13,6 +13,8 @@ final class IrisAddonTheme {
 
     static final OreTheme DARK_GLOW = OreTokens.DARK.derive()
             .override(ColorRole.ACCENT_LIP, LIP_COLOR)
+            .override(ColorRole.TEXT_SECONDARY, 0xFFE4E7EB)
+            .override(ColorRole.TEXT_MUTED, 0xFFCDD2D8)
             .build();
 
     private IrisAddonTheme() {

@@ -7,7 +7,7 @@ import org.slf4j.LoggerFactory;
 /** Delayed timestamp pairs. Never wait for a busy GPU or nest an Iris timer query. */
 final class PassTimings {
     private static final boolean ENABLED = Boolean.getBoolean("mcoo.irisaddon.benchLog");
-    private static final String[] LABELS = {"grid","beams","trails","lamps","stars","points","bloom"};
+    private static final String[] LABELS = {"grid","wheelPrep","beams","trails","smokeDust","lamps","stars","points","bloom"};
     private static final int N = LABELS.length + 1;
     private static final int[][] ids = new int[8][N];
     private static final long[] gpu = new long[N], cpu = new long[N];

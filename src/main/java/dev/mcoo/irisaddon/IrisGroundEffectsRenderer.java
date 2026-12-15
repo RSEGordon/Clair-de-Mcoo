@@ -44,9 +44,12 @@ public final class IrisGroundEffectsRenderer {
     private static final int SKID_VERTICES_PER_SEG = 6;
 
     // Pass B: True 3D ray-marched evolving ellipsoid smoke/dust cloud:
-    //   posCamRel(3) + centerCamRel(3) + rgba(4) + radius(1) + ageNorm(1) + seed(1) + spin(1) + meta(2: isDust, blockLight) = 16 floats
-    private static final int PUFF_FLOATS_PER_VERTEX = 16;
+    // Position, centre, colour, radius, age, seed, spin, material and half-span of wheel track.
+    private static final int PUFF_FLOATS_PER_VERTEX = 19;
     private static final int PUFF_VERTICES_PER_PUFF = 6;
+    // Pass C: High-speed (>= 27 m/s) taillight light-stream ribbon:
+    // pos(3) + rgb(3) + meta(4: side -1..+1, ageNorm 0..1, intensity, arcLen) = 10 floats
+    private static final int TAIL_FLOATS_PER_VERTEX = 10;
     private static final int MAX_SCATTER_POINTS = 16;
     private static final int MAX_SCATTER_BEAMS = 8;
 
@@ -140,6 +143,7 @@ public final class IrisGroundEffectsRenderer {
             layout(location = 5) in float aSeed;
             layout(location = 6) in float aSpin;
             layout(location = 7) in vec2 aMeta;
+            layout(location = 8) in vec3 aSpan;
 
             uniform mat4 uViewProj;
 
@@ -152,6 +156,11 @@ public final class IrisGroundEffectsRenderer {
             out float vIsDust;
             out float vBlockLight;
             flat out int vLightMask;
+            flat out int vBeamMask;
+            flat out vec3 vSpan;
+            uniform int uBeamCount;
+            uniform vec4 uBeamApex[8];
+            uniform vec4 uBeamAxis[8];
             uniform int uPointCount;
             uniform vec4 uPointPos[16];
 
@@ -166,9 +175,20 @@ public final class IrisGroundEffectsRenderer {
                 vBlockLight = aMeta.y;
                 // Reject lights outside the entire puff before the fragment integration.
                 vLightMask = 0;
+                vSpan = aSpan;
+                float extent = 1.15 * max(aRadius, 0.05) + length(aSpan);
+                vBeamMask = 0;
+                for (int j = 0; j < uBeamCount; ++j) {
+                    vec3 rel = aCenter - uBeamApex[j].xyz;
+                    float axial = dot(rel, uBeamAxis[j].xyz);
+                    if (axial < -extent || axial > uBeamAxis[j].w + extent) continue;
+                    float reach = extent + 1.15 * max(0.16, (axial + extent) * uBeamApex[j].w);
+                    vec3 across = rel - uBeamAxis[j].xyz * axial;
+                    if (dot(across, across) <= reach * reach) vBeamMask |= 1 << j;
+                }
                 for (int i = 0; i < uPointCount; ++i) {
                     vec3 delta = aCenter - uPointPos[i].xyz;
-                    float reach = uPointPos[i].w + 1.15 * max(aRadius, 0.05);
+                    float reach = uPointPos[i].w + extent;
                     if (dot(delta, delta) < reach * reach) vLightMask |= 1 << i;
                 }
                 gl_Position = uViewProj * vec4(aPos, 1.0);
@@ -187,6 +207,8 @@ public final class IrisGroundEffectsRenderer {
             in float vIsDust;
             in float vBlockLight;
             flat in int vLightMask;
+            flat in int vBeamMask;
+            flat in vec3 vSpan;
             layout(location = 0) out vec4 fragColor;
 
             uniform sampler2D uFullDepth;
@@ -278,6 +300,7 @@ public final class IrisGroundEffectsRenderer {
                 vec3 scatter = vec3(0.0);
                 for (int j = 0; j < 8; j++) {
                     if (j >= uBeamCount) break;
+                    if ((vBeamMask & (1 << j)) == 0) continue;
                     vec3 rel = pCamRel - uBeamApex[j].xyz;
                     vec3 axis = uBeamAxis[j].xyz;
                     float axial = dot(rel, axis);
@@ -330,6 +353,14 @@ public final class IrisGroundEffectsRenderer {
                 vec3 invScale = 1.0 / eScale;
                 vec3 ocS = (camOrigin - vCenter) * invScale;
                 vec3 rdS = rayDir * invScale;
+                // Stretch only along this wheel's path. The same transform is applied
+                // to the view ray and density samples, including end-on views.
+                vec3 span = vSpan * invScale;
+                float halfLength = length(span);
+                vec3 along = span / max(halfLength, 1e-5);
+                vec3 shrink = along * (halfLength / (1.0 + halfLength));
+                ocS -= shrink * dot(ocS, along);
+                rdS -= shrink * dot(rdS, along);
                 float a = dot(rdS, rdS);
                 float b = dot(ocS, rdS);
                 float c = dot(ocS, ocS) - 1.0;
@@ -345,7 +376,8 @@ public final class IrisGroundEffectsRenderer {
                 }
 
                 float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-                float dt = (tExit - tEnter) / 4.0;
+                int steps = (length(vCenter) > 55.0 || vAgeNorm > 0.68) ? 2 : 4;
+                float dt = (tExit - tEnter) / float(steps);
                 // 抬高侵蚀阈值，让每一团烟都有清晰的卷曲絮状空隙与纹理层次，绝不糊成实心蛋！
                 float erosion = 0.32 + 0.45 * smoothstep(0.04, 1.0, vAgeNorm);
 
@@ -363,9 +395,10 @@ public final class IrisGroundEffectsRenderer {
                 float freq = 1.66 / max(0.55, pow(vRadius, 0.34));
 
                 for (int i = 0; i < 4; i++) {
-                    float t = mix(tEnter, tExit, (float(i) + ign) / 4.0);
+                    if (i >= steps) break;
+                    float t = tEnter + (float(i) + ign) * dt;
                     vec3 p = camOrigin + rayDir * t;
-                    vec3 local = (p - vCenter) * invScale;
+                    vec3 local = ocS + rdS * t;
                     float r2 = dot(local, local);
                     if (r2 >= 1.0) {
                         continue;
@@ -377,6 +410,7 @@ public final class IrisGroundEffectsRenderer {
                     float n = fbm3D(pNoise + vec3(w * 1.5, -w * 1.1, w * 1.3));
 
                     float cloud = smoothstep(erosion, min(0.98, erosion + 0.32), n + radial * 0.14);
+                    cloud = max(cloud, 0.45 * (1.0 - smoothstep(0.03, 0.24, vAgeNorm)));
                     float softWall = smoothstep(0.0, 0.24, tScene - t);
                     float sigma = cloud * radial * softWall * vColor.a * (1.42 / max(0.46, vRadius));
                     if (sigma <= 1.0e-4) {
@@ -387,7 +421,7 @@ public final class IrisGroundEffectsRenderer {
                     float heightFactor = clamp(local.y * 0.52 + 0.48 + (n - 0.5) * 0.55, 0.0, 1.0);
                     float internalShade = mix(1.09, 0.82, cloud * 0.62);
                     vec3 sampleCol = mix(baseBot, baseTop, heightFactor) * internalShade;
-                    if (uBeamCount > 0) {
+                    if (vBeamMask != 0) {
                         sampleCol += vColor.rgb * evalBeamScatter(p, rayDir);
                     }
                     // Bound ambient radiance first. Local in-scatter adds light without
@@ -448,6 +482,90 @@ public final class IrisGroundEffectsRenderer {
                 }
                 float finalA = 0.82 * (1.0 - exp(-c.a * 1.55));
                 fragColor = vec4(rgb * finalA, finalA);
+            }
+            """;
+
+    // Pass C: High-speed (>= 27 m/s) taillight long-exposure neon light-ribbon (depthtex0 occluded, HDR Screen Blend)
+    private static final String TAIL_VERTEX_SHADER = """
+            #version 330 core
+            layout(location = 0) in vec3 aPos;
+            layout(location = 1) in vec3 aColor;
+            layout(location = 2) in vec4 aMeta; // x=side(-1..+1), y=ageNorm(0..1), z=intensity, w=arcLen
+
+            uniform mat4 uViewProj;
+
+            out vec3 vCamRelPos;
+            out vec3 vColor;
+            out vec4 vMeta;
+
+            void main() {
+                vCamRelPos = aPos;
+                vColor = aColor;
+                vMeta = aMeta;
+                gl_Position = uViewProj * vec4(aPos, 1.0);
+            }
+            """;
+
+    private static final String TAIL_FRAGMENT_SHADER = """
+            #version 330 core
+            in vec3 vCamRelPos;
+            in vec3 vColor;
+            in vec4 vMeta;
+            layout(location = 0) out vec4 fragColor;
+
+            uniform sampler2D uFullDepth;
+            uniform mat4 uInvProj;
+            uniform vec2 uResolution;
+            uniform int uReverseZ;
+            uniform float uTime;
+            uniform float uAmbient;
+
+            float linearSceneDist(vec2 uv) {
+                float d = texture(uFullDepth, uv).r;
+                float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
+                if (abs(d - farValue) <= 1.0e-7) {
+                    return 1.0e6;
+                }
+                vec2 ndcXY = uv * 2.0 - 1.0;
+                float ndcZ = (uReverseZ != 0) ? (1.0 - d) * 2.0 - 1.0 : d * 2.0 - 1.0;
+                vec4 viewPos = uInvProj * vec4(ndcXY, ndcZ, 1.0);
+                if (viewPos.w <= 1.0e-6) {
+                    return 1.0e6;
+                }
+                return length(viewPos.xyz / viewPos.w);
+            }
+
+            void main() {
+                vec2 uv = gl_FragCoord.xy / uResolution;
+                float tScene = linearSceneDist(uv);
+                float tFrag = length(vCamRelPos);
+                // 严格被车体/墙壁遮挡，同时在紧贴尾灯罩处留自然过渡（绝不在灯后削出断隙）
+                float depthSoft = smoothstep(-0.12, 0.08, tScene - tFrag);
+                if (depthSoft <= 0.002) {
+                    discard;
+                }
+
+                float side = vMeta.x;
+                float age = clamp(vMeta.y, 0.0, 1.0);
+                float intensity = vMeta.z;
+                float arcLen = vMeta.w;
+
+                // 长曝光尾灯流光截面：灼热白红 LED 纤芯 + 鲜亮绯红霓虹外晕
+                float s2 = side * side;
+                float core = exp(-14.0 * s2);
+                float aura = exp(-3.2 * s2) * smoothstep(1.0, 0.18, abs(side));
+                float tailFade = pow(max(0.0, 1.0 - age), 1.45);
+                float flow = 0.91 + 0.09 * sin(arcLen * 2.2 - uTime * 24.0);
+                float nightBoost = mix(1.32, 0.76, uAmbient);
+
+                vec3 hotCore = mix(vColor, vec3(1.0, 0.80, 0.74), 0.60);
+                vec3 energy = (vColor * aura * 1.20 + hotCore * core * 1.08)
+                        * (intensity * tailFade * flow * nightBoost * depthSoft);
+                vec3 outRgb = 1.0 - exp(-energy);
+                if (max(outRgb.r, max(outRgb.g, outRgb.b)) < 0.003) {
+                    discard;
+                }
+                fragColor = vec4(outRgb, 0.0);
             }
             """;
 
@@ -688,6 +806,16 @@ public final class IrisGroundEffectsRenderer {
 
     private int puffCompProgram = -1;
     private int uPuffCompTex = -1;
+    private int tailProgram = -1;
+    private int tailVao = -1;
+    private int tailVbo = -1;
+    private int uTailViewProj = -1;
+    private int uTailFullDepth = -1;
+    private int uTailInvProj = -1;
+    private int uTailResolution = -1;
+    private int uTailReverseZ = -1;
+    private int uTailTime = -1;
+    private int uTailAmbient = -1;
     private int emptyVao = -1;
     private int puffFbo = -1;
     private int puffTex = -1;
@@ -701,6 +829,25 @@ public final class IrisGroundEffectsRenderer {
     private FloatBuffer skidBuf = BufferUtils.createFloatBuffer(0);
     private float[] puffVerts = new float[0];
     private FloatBuffer puffBuf = BufferUtils.createFloatBuffer(0);
+    private float[] tailVerts = new float[4096];
+    private FloatBuffer tailBuf = BufferUtils.createFloatBuffer(4096);
+    private static final int TAIL_SUBSTEPS = 3;
+    private static final int MAX_TAIL_SMOOTH_PTS = IrisGroundEffectsCollector.MAX_TAILLIGHT_NODES * TAIL_SUBSTEPS + 2;
+    private final IrisGroundEffectsCollector.TaillightNode[] tailNodesScratch =
+            new IrisGroundEffectsCollector.TaillightNode[IrisGroundEffectsCollector.MAX_TAILLIGHT_NODES];
+    private final float[] tailPx = new float[MAX_TAIL_SMOOTH_PTS];
+    private final float[] tailPy = new float[MAX_TAIL_SMOOTH_PTS];
+    private final float[] tailPz = new float[MAX_TAIL_SMOOTH_PTS];
+    private final float[] tailR = new float[MAX_TAIL_SMOOTH_PTS];
+    private final float[] tailG = new float[MAX_TAIL_SMOOTH_PTS];
+    private final float[] tailB = new float[MAX_TAIL_SMOOTH_PTS];
+    private final float[] tailW = new float[MAX_TAIL_SMOOTH_PTS];
+    private final float[] tailAge = new float[MAX_TAIL_SMOOTH_PTS];
+    private final float[] tailInt = new float[MAX_TAIL_SMOOTH_PTS];
+    private final float[] tailArc = new float[MAX_TAIL_SMOOTH_PTS];
+    private final float[] tailNx = new float[MAX_TAIL_SMOOTH_PTS];
+    private final float[] tailNy = new float[MAX_TAIL_SMOOTH_PTS];
+    private final float[] tailNz = new float[MAX_TAIL_SMOOTH_PTS];
     private final int[] puffOrder = new int[IrisGroundEffectsCollector.MAX_PUFFS];
     private final float[] puffDistSq = new float[IrisGroundEffectsCollector.MAX_PUFFS];
     private final FloatBuffer matrixBuffer = BufferUtils.createFloatBuffer(16);
@@ -749,14 +896,27 @@ public final class IrisGroundEffectsRenderer {
             puffCompProgram = GlShaders.link("mcoo_ground_puff_comp", cv, cf);
             uPuffCompTex = GlStateManager._glGetUniformLocation(puffCompProgram, "uPuffTex");
 
-            if (skidProgram <= 0 || puffProgram <= 0 || puffCompProgram <= 0
+            int tv = GlShaders.compile(GL20.GL_VERTEX_SHADER, "mcoo_ground_tail.vsh", TAIL_VERTEX_SHADER);
+            int tf = GlShaders.compile(GL20.GL_FRAGMENT_SHADER, "mcoo_ground_tail.fsh", TAIL_FRAGMENT_SHADER);
+            tailProgram = GlShaders.link("mcoo_ground_tail", tv, tf);
+            uTailViewProj = GlStateManager._glGetUniformLocation(tailProgram, "uViewProj");
+            uTailFullDepth = GlStateManager._glGetUniformLocation(tailProgram, "uFullDepth");
+            uTailInvProj = GlStateManager._glGetUniformLocation(tailProgram, "uInvProj");
+            uTailResolution = GlStateManager._glGetUniformLocation(tailProgram, "uResolution");
+            uTailReverseZ = GlStateManager._glGetUniformLocation(tailProgram, "uReverseZ");
+            uTailTime = GlStateManager._glGetUniformLocation(tailProgram, "uTime");
+            uTailAmbient = GlStateManager._glGetUniformLocation(tailProgram, "uAmbient");
+
+            if (skidProgram <= 0 || puffProgram <= 0 || puffCompProgram <= 0 || tailProgram <= 0
                     || uSkidViewProj < 0 || uSkidFullDepth < 0 || uSkidOpaqueDepth < 0
                     || uSkidInvProj < 0 || uSkidResolution < 0 || uSkidReverseZ < 0 || uSkidAmbient < 0
                     || uPuffViewProj < 0 || uPuffFullDepth < 0 || uPuffInvProj < 0 || uPuffInvView < 0
                     || uPuffResolution < 0 || uPuffReverseZ < 0
                     || uPuffAmbient < 0 || uPuffFogColor < 0
                     || uPuffPointCount < 0 || uPuffBeamCount < 0
-                    || uPuffCompTex < 0) {
+                    || uPuffCompTex < 0
+                    || uTailViewProj < 0 || uTailFullDepth < 0 || uTailInvProj < 0
+                    || uTailResolution < 0 || uTailReverseZ < 0 || uTailTime < 0 || uTailAmbient < 0) {
                 throw new IllegalStateException("IrisGroundEffectsRenderer uniform missing");
             }
             emptyVao = GlStateManager._glGenVertexArrays();
@@ -786,14 +946,27 @@ public final class IrisGroundEffectsRenderer {
             GlStateManager._vertexAttribPointer(5, 1, GL11.GL_FLOAT, false, puffStride, 12L * Float.BYTES);
             GlStateManager._vertexAttribPointer(6, 1, GL11.GL_FLOAT, false, puffStride, 13L * Float.BYTES);
             GlStateManager._vertexAttribPointer(7, 2, GL11.GL_FLOAT, false, puffStride, 14L * Float.BYTES);
-            for (int i = 0; i <= 7; i++) {
+            GlStateManager._vertexAttribPointer(8, 3, GL11.GL_FLOAT, false, puffStride, 16L * Float.BYTES);
+            for (int i = 0; i <= 8; i++) {
+                GlStateManager._enableVertexAttribArray(i);
+            }
+
+            tailVao = GlStateManager._glGenVertexArrays();
+            tailVbo = GlStateManager._glGenBuffers();
+            int tailStride = TAIL_FLOATS_PER_VERTEX * Float.BYTES;
+            GlStateManager._glBindVertexArray(tailVao);
+            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, tailVbo);
+            GlStateManager._vertexAttribPointer(0, 3, GL11.GL_FLOAT, false, tailStride, 0L);
+            GlStateManager._vertexAttribPointer(1, 3, GL11.GL_FLOAT, false, tailStride, 3L * Float.BYTES);
+            GlStateManager._vertexAttribPointer(2, 4, GL11.GL_FLOAT, false, tailStride, 6L * Float.BYTES);
+            for (int i = 0; i <= 2; i++) {
                 GlStateManager._enableVertexAttribArray(i);
             }
 
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
             initialized = true;
-            LOGGER.info("IrisGroundEffectsRenderer 已就绪：刹车印/漂移印 + 3D 体积烧胎烟与彩色路面扬尘");
+            LOGGER.info("IrisGroundEffectsRenderer 已就绪：刹车印/漂移印 + 3D 体积烧胎烟/扬尘 + 高速尾灯流光");
             return true;
         } catch (Throwable throwable) {
             failed = true;
@@ -805,29 +978,36 @@ public final class IrisGroundEffectsRenderer {
 
     /** Pass A（在 BEAM 之前绘制）：地面刹车印先贴到路面，后续车灯体积光束与地面光斑自然照在刹车印上！ */
     public void renderSkids(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets) {
-        if (!IrisAddonConfig.flymeEnabled() || !IrisAddonConfig.flymeGroundEffectsEnabled()) {
+        if (!IrisAddonConfig.flymeEnabled()
+                || (!IrisAddonConfig.flymeGroundEffectsEnabled() && !IrisAddonConfig.flymeTaillightTrailEnabled())) {
             return;
         }
         IrisGroundEffectsCollector.stepSimulation();
-        if (IrisGroundEffectsCollector.aliveSkidCount() <= 0 || pipeline == null || renderTargets == null) {
+        if (!IrisAddonConfig.flymeGroundEffectsEnabled()
+                || IrisGroundEffectsCollector.aliveSkidCount() <= 0
+                || pipeline == null || renderTargets == null) {
             return;
         }
-        renderInternal(pipeline, renderTargets, true, false);
+        renderInternal(pipeline, renderTargets, true, false, false);
     }
 
-    /** Pass B（在 BEAM 之后、LAMP/POINT_LIGHT 之前绘制）：3D 体积烧胎浓烟与路面彩色扬尘。 */
+    /** Pass B+C（在 BEAM 之后、LAMP/POINT_LIGHT 之前绘制）：3D 体积烧胎浓烟/路面扬尘 + 高速尾灯流光。 */
     public void renderPuffs(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets) {
-        if (!IrisAddonConfig.flymeEnabled() || !IrisAddonConfig.flymeGroundEffectsEnabled()) {
+        if (!IrisAddonConfig.flymeEnabled() || pipeline == null || renderTargets == null) {
             return;
         }
-        if (IrisGroundEffectsCollector.alivePuffCount() <= 0 || pipeline == null || renderTargets == null) {
+        boolean wantPuffs = IrisAddonConfig.flymeGroundEffectsEnabled()
+                && IrisGroundEffectsCollector.alivePuffCount() > 0;
+        boolean wantTails = IrisAddonConfig.flymeTaillightTrailEnabled()
+                && IrisGroundEffectsCollector.aliveTaillightRibbonCount() > 0;
+        if (!wantPuffs && !wantTails) {
             return;
         }
-        renderInternal(pipeline, renderTargets, false, true);
+        renderInternal(pipeline, renderTargets, false, wantPuffs, wantTails);
     }
 
     private void renderInternal(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets,
-                                boolean drawSkids, boolean drawPuffs) {
+                                boolean drawSkids, boolean drawPuffs, boolean drawTails) {
         if (!ensureInitialized()) {
             return;
         }
@@ -887,8 +1067,9 @@ public final class IrisGroundEffectsRenderer {
         float fogB = 0.14F + 0.72F * ambient;
 
         int skidVertCount = drawSkids ? buildSkidVertices(eye, now) : 0;
-        int puffVertCount = drawPuffs ? buildPuffVertices(eye, view) : 0;
-        if (skidVertCount <= 0 && puffVertCount <= 0) {
+        int puffVertCount = drawPuffs ? buildPuffVertices(eye, view, viewProj) : 0;
+        int tailVertCount = drawTails ? buildTailVertices(eye, now) : 0;
+        if (skidVertCount <= 0 && puffVertCount <= 0 && tailVertCount <= 0) {
             return;
         }
 
@@ -1015,6 +1196,44 @@ public final class IrisGroundEffectsRenderer {
                     GlStateManager._activeTexture(GL13.GL_TEXTURE0);
                 }
             }
+
+            // ---- Pass C: High-Speed (>= 27 m/s) Taillight Light-Stream Ribbons ----
+            if (tailVertCount > 0) {
+                int floats = tailVertCount * TAIL_FLOATS_PER_VERTEX;
+                if (tailBuf.capacity() < floats) {
+                    tailBuf = BufferUtils.createFloatBuffer(Math.max(floats, 1024));
+                }
+                tailBuf.clear();
+                tailBuf.put(tailVerts, 0, floats);
+                tailBuf.flip();
+
+                IrisPipelineAccess.forceBindFramebuffer(screenTarget);
+                GlStateManager._viewport(0, 0, width, height);
+                GlStateManager._colorMask(0, 0x7);
+                GlStateManager._enableBlend(0);
+                // HDR-safe Screen Blend：发光艳丽且多条流光交叉时不发白糊屏！
+                GlStateManager._blendFuncSeparate(
+                        GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_COLOR,
+                        GL11.GL_ZERO, GL11.GL_ONE);
+
+                GlStateManager._glUseProgram(tailProgram);
+                GlStateManager._glBindVertexArray(tailVao);
+                GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, tailVbo);
+                GL15.glBufferData(GL15.GL_ARRAY_BUFFER, tailBuf, GL15.GL_STREAM_DRAW);
+
+                matrixBuffer.clear();
+                viewProj.get(matrixBuffer);
+                GL20.glUniformMatrix4fv(uTailViewProj, false, matrixBuffer);
+                matrixBuffer.clear();
+                invProj.get(matrixBuffer);
+                GL20.glUniformMatrix4fv(uTailInvProj, false, matrixBuffer);
+                GL20.glUniform1i(uTailFullDepth, 0);
+                GL20.glUniform2f(uTailResolution, (float) width, (float) height);
+                GL20.glUniform1i(uTailReverseZ, reverseZ ? 1 : 0);
+                GL20.glUniform1f(uTailTime, now);
+                GL20.glUniform1f(uTailAmbient, ambient);
+                GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, tailVertCount);
+            }
         } catch (Throwable throwable) {
             LOGGER.error("IrisGroundEffectsRenderer 渲染失败", throwable);
         } finally {
@@ -1119,7 +1338,10 @@ public final class IrisGroundEffectsRenderer {
         return i + SKID_FLOATS_PER_VERTEX;
     }
 
-    private int buildPuffVertices(Vec3 eye, Matrix4f view) {
+    private final org.joml.FrustumIntersection puffFrustum = new org.joml.FrustumIntersection();
+
+    private int buildPuffVertices(Vec3 eye, Matrix4f view, Matrix4f viewProj) {
+        puffFrustum.set(viewProj);
         IrisGroundEffectsCollector.VolumetricPuff[] puffs = IrisGroundEffectsCollector.puffs();
         int count = 0;
         for (int i = 0; i < puffs.length; i++) {
@@ -1131,7 +1353,7 @@ public final class IrisGroundEffectsRenderer {
             float dy = (float) (p.y - eye.y);
             float dz = (float) (p.z - eye.z);
             float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 > 144.0F * 144.0F) {
+            if (d2 > 144.0F * 144.0F || !puffFrustum.testSphere(dx, dy, dz, 1.16f * p.radius + 5f)) {
                 continue;
             }
             puffOrder[count] = i;
@@ -1176,7 +1398,7 @@ public final class IrisGroundEffectsRenderer {
             float cz = (float) (p.z - eye.z);
             float ageNorm = Math.max(0.0F, Math.min(1.0F, p.age / Math.max(0.05F, p.lifetime)));
             // 按秒淡入，避免不同寿命的烟团在轮后留下空隙
-            float fadeIn = Math.min(1.0F, p.age / 0.115F);
+            float fadeIn = p.atWheel || p.connected ? 1f : Math.min(1.0F, p.age / 0.055F);
             // 平滑高次方渐消尾，配合着色器 3D 丝缕侵蚀，绝不突然弹出消失！
             float fadeOut = (float) Math.pow(1.0F - ageNorm, 1.7D);
             float alpha = p.peakAlpha * fadeIn * fadeOut;
@@ -1185,11 +1407,25 @@ public final class IrisGroundEffectsRenderer {
             }
             // 包围面片覆盖最长半轴及近景余量
             float r = p.radius;
-            float dist = (float) Math.sqrt(puffDistSq[k]);
-            float quadR = r * 1.24F;
-            float rx = rightX * quadR, ry = rightY * quadR, rz = rightZ * quadR;
-            float ux = upX * quadR, uy = upY * quadR, uz = upZ * quadR;
-            float pull = Math.min(r * 1.15F, Math.max(0.0F, dist - 0.15F));
+            float sx = p.atWheel ? (float) (p.wheelX - eye.x) : cx;
+            float sy = p.atWheel ? (float) (p.wheelY - eye.y) : cy;
+            float sz = p.atWheel ? (float) (p.wheelZ - eye.z) : cz;
+            float ex = p.connected ? (float) (p.tailX - eye.x) : cx;
+            float ey = p.connected ? (float) (p.tailY - eye.y) : cy;
+            float ez = p.connected ? (float) (p.tailZ - eye.z) : cz;
+            float spanX = (ex-sx)*.5f, spanY = (ey-sy)*.5f, spanZ = (ez-sz)*.5f;
+            float stretch = (float) Math.sqrt(spanX*spanX + spanY*spanY + spanZ*spanZ);
+            if (stretch > 2.5f) {
+                spanX = spanY = spanZ = stretch = 0;
+            } else {
+                cx = sx + spanX; cy = sy + spanY; cz = sz + spanZ;
+            }
+            float dist = (float) Math.sqrt(cx*cx + cy*cy + cz*cz);
+            float quadX = r * 1.24F + Math.abs(rightX*spanX + rightY*spanY + rightZ*spanZ);
+            float quadY = r * 1.24F + Math.abs(upX*spanX + upY*spanY + upZ*spanZ);
+            float rx = rightX * quadX, ry = rightY * quadX, rz = rightZ * quadX;
+            float ux = upX * quadY, uy = upY * quadY, uz = upZ * quadY;
+            float pull = Math.min(r * 1.15F + stretch, Math.max(0.0F, dist - 0.15F));
             float invD = dist > 1.0E-4F ? (pull / dist) : 0.0F;
             float qx = cx - cx * invD;
             float qy = cy - cy * invD;
@@ -1209,6 +1445,9 @@ public final class IrisGroundEffectsRenderer {
                     p.r, p.g, p.b, alpha, r, ageNorm, p.seed, p.spinRate, isDustF, blkL);
             idx = putPuffVert(idx, qx - rx + ux, qy - ry + uy, qz - rz + uz, cx, cy, cz,
                     p.r, p.g, p.b, alpha, r, ageNorm, p.seed, p.spinRate, isDustF, blkL);
+            for (int j = idx - PUFF_VERTICES_PER_PUFF * PUFF_FLOATS_PER_VERTEX; j < idx; j += PUFF_FLOATS_PER_VERTEX) {
+                puffVerts[j+16] = spanX; puffVerts[j+17] = spanY; puffVerts[j+18] = spanZ;
+            }
             vertCount += PUFF_VERTICES_PER_PUFF;
         }
         return vertCount;
@@ -1235,6 +1474,169 @@ public final class IrisGroundEffectsRenderer {
         puffVerts[i + 14] = isDust;
         puffVerts[i + 15] = blockLight;
         return i + PUFF_FLOATS_PER_VERTEX;
+    }
+
+    /** Catmull-Rom 样条插值辅助（零分配，让 30 FPS 高速急弯流光丝带如丝般圆润无折角）。 */
+    private static float catmullRom(float p0, float p1, float p2, float p3, float t) {
+        float t2 = t * t;
+        float t3 = t2 * t;
+        return 0.5F * ((2.0F * p1)
+                + (-p0 + p2) * t
+                + (2.0F * p0 - 5.0F * p1 + 4.0F * p2 - p3) * t2
+                + (-p0 + 3.0F * p1 - 3.0F * p2 + p3) * t3);
+    }
+
+    /** 构造全部高速尾灯流光丝带的 Catmull-Rom 平滑面向相机三角形带（零拐角裂纹、零折线）。 */
+    private int buildTailVertices(Vec3 eye, float now) {
+        int idx = 0;
+        int vertCount = 0;
+        for (IrisGroundEffectsCollector.TaillightRibbon ribbon : IrisGroundEffectsCollector.taillightRibbons()) {
+            int n = ribbon.nodes.size();
+            if (n < 2) {
+                continue;
+            }
+            int rawCount = 0;
+            for (IrisGroundEffectsCollector.TaillightNode node : ribbon.nodes) {
+                if (rawCount >= tailNodesScratch.length) {
+                    break;
+                }
+                tailNodesScratch[rawCount++] = node;
+            }
+            if (rawCount < 2) {
+                continue;
+            }
+            // Catmull-Rom 3 细分：把高速弯道相邻帧之间的弦长平滑成圆润弧线
+            int count = 0;
+            for (int seg = 0; seg < rawCount - 1; seg++) {
+                IrisGroundEffectsCollector.TaillightNode n0 = tailNodesScratch[Math.max(0, seg - 1)];
+                IrisGroundEffectsCollector.TaillightNode n1 = tailNodesScratch[seg];
+                IrisGroundEffectsCollector.TaillightNode n2 = tailNodesScratch[seg + 1];
+                IrisGroundEffectsCollector.TaillightNode n3 = tailNodesScratch[Math.min(rawCount - 1, seg + 2)];
+                float x0 = (float) (n0.x - eye.x), y0 = (float) (n0.y - eye.y), z0 = (float) (n0.z - eye.z);
+                float x1 = (float) (n1.x - eye.x), y1 = (float) (n1.y - eye.y), z1 = (float) (n1.z - eye.z);
+                float x2 = (float) (n2.x - eye.x), y2 = (float) (n2.y - eye.y), z2 = (float) (n2.z - eye.z);
+                float x3 = (float) (n3.x - eye.x), y3 = (float) (n3.y - eye.y), z3 = (float) (n3.z - eye.z);
+                float age1 = Math.max(0.0F, Math.min(1.0F, (now - n1.birthSec) / Math.max(0.05F, n1.lifetimeSec)));
+                float age2 = Math.max(0.0F, Math.min(1.0F, (now - n2.birthSec) / Math.max(0.05F, n2.lifetimeSec)));
+                int steps = (seg == rawCount - 2) ? TAIL_SUBSTEPS : (TAIL_SUBSTEPS - 1);
+                for (int s = 0; s <= steps; s++) {
+                    if (count >= MAX_TAIL_SMOOTH_PTS) {
+                        break;
+                    }
+                    float t = (float) s / (float) TAIL_SUBSTEPS;
+                    tailPx[count] = catmullRom(x0, x1, x2, x3, t);
+                    tailPy[count] = catmullRom(y0, y1, y2, y3, t);
+                    tailPz[count] = catmullRom(z0, z1, z2, z3, t);
+                    tailR[count] = n1.r + (n2.r - n1.r) * t;
+                    tailG[count] = n1.g + (n2.g - n1.g) * t;
+                    tailB[count] = n1.b + (n2.b - n1.b) * t;
+                    float age = age1 + (age2 - age1) * t;
+                    float hw = n1.halfWidth + (n2.halfWidth - n1.halfWidth) * t;
+                    tailAge[count] = age;
+                    tailW[count] = hw * (1.0F - 0.72F * age);
+                    tailInt[count] = n1.intensity + (n2.intensity - n1.intensity) * t;
+                    tailArc[count] = n1.arcLen + (n2.arcLen - n1.arcLen) * t;
+                    count++;
+                }
+            }
+            if (count < 2) {
+                continue;
+            }
+            // 逐细分点计算平滑切线并叉乘视线向量得到相机平面展开法向
+            for (int i = 0; i < count; i++) {
+                int iPrev = Math.max(0, i - 1);
+                int iNext = Math.min(count - 1, i + 1);
+                float tx = tailPx[iNext] - tailPx[iPrev];
+                float ty = tailPy[iNext] - tailPy[iPrev];
+                float tz = tailPz[iNext] - tailPz[iPrev];
+                float tLen = (float) Math.sqrt(tx * tx + ty * ty + tz * tz);
+                if (tLen > 1.0E-5F) {
+                    tx /= tLen;
+                    ty /= tLen;
+                    tz /= tLen;
+                } else {
+                    tx = 0.0F;
+                    ty = 0.0F;
+                    tz = 1.0F;
+                }
+                float vx = -tailPx[i];
+                float vy = -tailPy[i];
+                float vz = -tailPz[i];
+                float vLen = (float) Math.sqrt(vx * vx + vy * vy + vz * vz);
+                if (vLen > 1.0E-5F) {
+                    vx /= vLen;
+                    vy /= vLen;
+                    vz /= vLen;
+                } else {
+                    vx = 0.0F;
+                    vy = 1.0F;
+                    vz = 0.0F;
+                }
+                float nx = ty * vz - tz * vy;
+                float ny = tz * vx - tx * vz;
+                float nz = tx * vy - ty * vx;
+                float nLen = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+                if (nLen > 1.0E-5F) {
+                    nx /= nLen;
+                    ny /= nLen;
+                    nz /= nLen;
+                } else {
+                    nx = 0.0F;
+                    ny = 1.0F;
+                    nz = 0.0F;
+                }
+                if (i > 0 && (nx * tailNx[i - 1] + ny * tailNy[i - 1] + nz * tailNz[i - 1]) < 0.0F) {
+                    nx = -nx;
+                    ny = -ny;
+                    nz = -nz;
+                }
+                tailNx[i] = nx;
+                tailNy[i] = ny;
+                tailNz[i] = nz;
+            }
+
+            int needed = idx + (count - 1) * 6 * TAIL_FLOATS_PER_VERTEX;
+            if (tailVerts.length < needed) {
+                int newLen = tailVerts.length;
+                while (newLen < needed) {
+                    newLen *= 2;
+                }
+                tailVerts = java.util.Arrays.copyOf(tailVerts, newLen);
+            }
+
+            for (int i = 0; i < count - 1; i++) {
+                float wA = tailW[i], wB = tailW[i + 1];
+                float ax = tailPx[i], ay = tailPy[i], az = tailPz[i];
+                float bx = tailPx[i + 1], by = tailPy[i + 1], bz = tailPz[i + 1];
+                float oxA = tailNx[i] * wA, oyA = tailNy[i] * wA, ozA = tailNz[i] * wA;
+                float oxB = tailNx[i + 1] * wB, oyB = tailNy[i + 1] * wB, ozB = tailNz[i + 1] * wB;
+
+                idx = putTailVert(idx, ax - oxA, ay - oyA, az - ozA, tailR[i], tailG[i], tailB[i], -1.0F, tailAge[i], tailInt[i], tailArc[i]);
+                idx = putTailVert(idx, ax + oxA, ay + oyA, az + ozA, tailR[i], tailG[i], tailB[i], 1.0F, tailAge[i], tailInt[i], tailArc[i]);
+                idx = putTailVert(idx, bx + oxB, by + oyB, bz + ozB, tailR[i + 1], tailG[i + 1], tailB[i + 1], 1.0F, tailAge[i + 1], tailInt[i + 1], tailArc[i + 1]);
+                idx = putTailVert(idx, ax - oxA, ay - oyA, az - ozA, tailR[i], tailG[i], tailB[i], -1.0F, tailAge[i], tailInt[i], tailArc[i]);
+                idx = putTailVert(idx, bx + oxB, by + oyB, bz + ozB, tailR[i + 1], tailG[i + 1], tailB[i + 1], 1.0F, tailAge[i + 1], tailInt[i + 1], tailArc[i + 1]);
+                idx = putTailVert(idx, bx - oxB, by - oyB, bz - ozB, tailR[i + 1], tailG[i + 1], tailB[i + 1], -1.0F, tailAge[i + 1], tailInt[i + 1], tailArc[i + 1]);
+                vertCount += 6;
+            }
+        }
+        return vertCount;
+    }
+
+    private int putTailVert(int i, float x, float y, float z,
+                            float r, float g, float b,
+                            float side, float ageNorm, float intensity, float arcLen) {
+        tailVerts[i] = x;
+        tailVerts[i + 1] = y;
+        tailVerts[i + 2] = z;
+        tailVerts[i + 3] = r;
+        tailVerts[i + 4] = g;
+        tailVerts[i + 5] = b;
+        tailVerts[i + 6] = side;
+        tailVerts[i + 7] = ageNorm;
+        tailVerts[i + 8] = intensity;
+        tailVerts[i + 9] = arcLen;
+        return i + TAIL_FLOATS_PER_VERTEX;
     }
 
     private boolean ensurePuffTarget(int w, int h) {
@@ -1325,6 +1727,18 @@ public final class IrisGroundEffectsRenderer {
         if (puffProgram > 0) {
             try { GlStateManager.glDeleteProgram(puffProgram); } catch (Throwable ignored) { }
             puffProgram = -1;
+        }
+        if (tailVao > 0) {
+            try { GL30.glDeleteVertexArrays(tailVao); } catch (Throwable ignored) { }
+            tailVao = -1;
+        }
+        if (tailVbo > 0) {
+            try { GlStateManager._glDeleteBuffers(tailVbo); } catch (Throwable ignored) { }
+            tailVbo = -1;
+        }
+        if (tailProgram > 0) {
+            try { GlStateManager.glDeleteProgram(tailProgram); } catch (Throwable ignored) { }
+            tailProgram = -1;
         }
         initialized = false;
     }

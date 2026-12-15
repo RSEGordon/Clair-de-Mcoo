@@ -18,6 +18,7 @@ public final class MicroVoxelRayChecks {
     }
 
     public static void main(String[] args) {
+        checkOpticalSampling();
         for (int y=0; y<16; y++) for (int z=0; z<16; z++)
             rows[20*256 + y*16 + z] = (short)(y < 8 ? 0xffff : 0);
         check(.25,3,.25,0,-1,0,2,3,2.5,0,1,0);
@@ -64,5 +65,30 @@ public final class MicroVoxelRayChecks {
             throw new AssertionError("wing vapor / exhaust separation");
         System.out.println("LabPBR and contrail weather checks passed");
         System.out.println("MicroVoxelRay passed " + checks + " cases");
+    }
+
+    private static void checkOpticalSampling() {
+        for (float slope : new float[]{.05f, .1f, .12f, .25f, .65f}) {
+            int previous = 0;
+            for (int base : new int[]{64, 144, 256}) {
+                int budget = OpticalRaySampling.extraBudget(base, 1);
+                int count = OpticalRaySampling.count(base, 120, -.5f, slope, budget);
+                if (count < previous || count < base || count - base > budget
+                        || (base == 64 && count != base) || (slope < .12f && count > 256))
+                    throw new AssertionError("Non-monotonic or unbounded optical sampling");
+                previous = count;
+            }
+        }
+        if (OpticalRaySampling.count(256, 120, -.5f, .3f, 768) != 1024
+                || OpticalRaySampling.count(144, 10, -.5f, .3f, 768) != 144)
+            throw new AssertionError("Near and far beam footprint selection");
+        for (int lights = 1; lights <= 32; lights++) {
+            int budget = OpticalRaySampling.extraBudget(144, lights);
+            for (int i = 0; i < lights; i++) {
+                budget -= OpticalRaySampling.count(144, 160, -.5f, .4f, budget) - 144;
+                if (budget < 0) throw new AssertionError("Optical frame budget overrun");
+            }
+        }
+        System.out.println("Optical sampling and multi-light budget checks passed");
     }
 }

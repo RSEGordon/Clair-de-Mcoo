@@ -155,6 +155,7 @@ public final class EntityModelShadowPass {
     private final float[] combined = new float[MAX_COMBINED_FLOATS];
     private int combinedSize;
     private final Map<Integer, float[]> capturedByEntity = new HashMap<>();
+    private final BeamSceneDepth sceneDepth = new BeamSceneDepth();
     /**
      * v1.12.0: frame's extracted entity models exposed as world-space triangles for the
      * dynamic per-ray optical tracer. Triangles are packed {@code v0.xyz, v1.xyz, v2.xyz}
@@ -164,7 +165,31 @@ public final class EntityModelShadowPass {
     private float partialTick = 1.0F;
 
     /** Public read-only view of one frame entity's real animated 3D model triangles. */
-    public record EntityTriangles(AABB worldBounds, float[] triangles, int rootEntityId) {
+    public record EntityTriangles(AABB worldBounds, float[] triangles, int rootEntityId, AABB[] groups) {
+        private static final int GROUP_FLOATS = 24 * 9;
+
+        public EntityTriangles(AABB worldBounds, float[] triangles, int rootEntityId) {
+            this(worldBounds, triangles, rootEntityId, groupBounds(triangles));
+        }
+
+        // Adjacent triangles are usually from the same model part. Small meshes only
+        // need their entity bound. Keep the original triangle order for nearest hits.
+        private static AABB[] groupBounds(float[] vertices) {
+            if (vertices.length < 4 * GROUP_FLOATS) return null;
+            AABB[] groups = new AABB[(vertices.length + GROUP_FLOATS - 1) / GROUP_FLOATS];
+            for (int g = 0; g < groups.length; g++) {
+                int start = g * GROUP_FLOATS, end = Math.min(start + GROUP_FLOATS, vertices.length);
+                float x0 = vertices[start], y0 = vertices[start + 1], z0 = vertices[start + 2];
+                float x1 = x0, y1 = y0, z1 = z0;
+                for (int i = start + 3; i + 2 < end; i += 3) {
+                    x0 = Math.min(x0, vertices[i]); x1 = Math.max(x1, vertices[i]);
+                    y0 = Math.min(y0, vertices[i+1]); y1 = Math.max(y1, vertices[i+1]);
+                    z0 = Math.min(z0, vertices[i+2]); z1 = Math.max(z1, vertices[i+2]);
+                }
+                groups[g] = new AABB(x0, y0, z0, x1, y1, z1).inflate(0.001);
+            }
+            return groups;
+        }
     }
     private double captureOriginX;
     private double captureOriginY;
@@ -204,6 +229,37 @@ public final class EntityModelShadowPass {
         captureOriginY = oy;
         captureOriginZ = oz;
         frameActive = true;
+    }
+
+    int mergeSceneDepth(ClientLevel level, Camera camera, Vec3 eye, Matrix4f viewProjection,
+                        int opaque, int width, int height, boolean reverse) {
+        if (level == null) return opaque;
+        Matrix4f transform = new Matrix4f(viewProjection).translate((float) (captureOriginX - eye.x),
+                (float) (captureOriginY - eye.y), (float) (captureOriginZ - eye.z));
+        var frustum = new org.joml.FrustumIntersection(transform);
+        dataBuffer.clear();
+        Entity observer = camera.entity();
+        if (observer != null && camera.isDetached() && !observer.isInvisible()) appendVisible(observer);
+        for (Entity entity : level.getEntities(observer, new AABB(eye, eye).inflate(96), e ->
+                (e instanceof net.minecraft.world.entity.LivingEntity || e.isVehicle()
+                        || e instanceof net.minecraft.world.entity.vehicle.VehicleEntity)
+                        && !e.isInvisible() && e.shouldRender(eye.x, eye.y, eye.z))) {
+            AABB b = entity.getBoundingBox().inflate(0.75);
+            if (frustum.testAab((float) (b.minX-captureOriginX), (float) (b.minY-captureOriginY),
+                    (float) (b.minZ-captureOriginZ), (float) (b.maxX-captureOriginX),
+                    (float) (b.maxY-captureOriginY), (float) (b.maxZ-captureOriginZ))) appendVisible(entity);
+        }
+        dataBuffer.flip();
+        if (!dataBuffer.hasRemaining() || !ensureInitialized()) return opaque;
+        return sceneDepth.merge(opaque, width, height, reverse, transform, vao, vbo, dataBuffer);
+    }
+
+    private void appendVisible(Entity entity) {
+        if (dataBuffer.remaining() < 18) return;
+        float[] model = captureModel(entity);
+        if (model == null) return; // A fallback box must never mask the gaps between limbs.
+        capturedByEntity.put(entity.getId(), model);
+        if (model.length <= dataBuffer.remaining()) dataBuffer.put(model);
     }
 
     /**
@@ -383,7 +439,13 @@ public final class EntityModelShadowPass {
                 continue;
             }
             float[] tri = entity.triangles();
+            AABB[] groups = entity.groups();
             for (int i = 0; i + 8 < tri.length; i += 9) {
+                if (groups != null && i % EntityTriangles.GROUP_FLOATS == 0
+                        && !rayHitsAabb(groups[i / EntityTriangles.GROUP_FLOATS], ox, oy, oz, dx, dy, dz, best)) {
+                    i += EntityTriangles.GROUP_FLOATS - 9;
+                    continue;
+                }
                 double v0x = tri[i];
                 double v0y = tri[i + 1];
                 double v0z = tri[i + 2];
@@ -419,6 +481,7 @@ public final class EntityModelShadowPass {
                 if (t > 1.0e-5 && t < best) {
                     best = t;
                     found = true;
+                    if (outNormal == null) continue;
                     double nx = e1y * e2z - e1z * e2y;
                     double ny = e1z * e2x - e1x * e2z;
                     double nz = e1x * e2y - e1y * e2x;
@@ -505,6 +568,11 @@ public final class EntityModelShadowPass {
     // ------------------------------------------------------------------
 
     private float[] captureEntity(Entity entity) {
+        float[] model = captureModel(entity);
+        return model != null ? model : captureAabbFallback(entity);
+    }
+
+    private float[] captureModel(Entity entity) {
         float[] result = null;
         try {
             Minecraft minecraft = Minecraft.getInstance();
@@ -539,9 +607,6 @@ public final class EntityModelShadowPass {
             }
         } catch (Throwable ignored) {
             result = null;
-        }
-        if (result == null || result.length < 18) {
-            result = captureAabbFallback(entity);
         }
         return result;
     }
@@ -1040,6 +1105,7 @@ public final class EntityModelShadowPass {
     }
 
     public void destroy() {
+        sceneDepth.destroy();
         if (program > 0) {
             try {
                 GlStateManager.glDeleteProgram(program);

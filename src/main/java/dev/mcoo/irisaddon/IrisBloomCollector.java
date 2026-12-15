@@ -3,6 +3,11 @@ package dev.mcoo.irisaddon;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.WeakHashMap;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.block.BlockStateModelSet;
+import net.minecraft.client.renderer.block.dispatch.SingleVariant;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -91,6 +96,55 @@ public final class IrisBloomCollector {
     private static final Field FIELD_MESH = findField("mesh");
 
     private static final List<BloomCandidate> CANDIDATES = new ArrayList<>();
+    private static final WeakHashMap<Display, Lamp> LAMPS = new WeakHashMap<>();
+    private static final IdentityHashMap<BlockState, Geometry> MODELS = new IdentityHashMap<>();
+    private static BlockStateModelSet modelSet;
+    private static final int[] NO_TINT = new int[0];
+    private static final boolean BENCH = Boolean.getBoolean("mcoo.irisaddon.benchLog");
+    private static long modelHits, modelMisses, poseHits, collectNanos;
+
+    private record Geometry(float[] vertices, int quads, boolean frapi) {}
+
+    public static final class Lamp {
+        private BlockState block;
+        private int color;
+        private long position;
+        private Geometry model;
+        private final Matrix4f rotation = new Matrix4f();
+        private float[] oriented;
+        private final float[] light = new float[7];
+    }
+
+    public static void extract(Display display, BloomCarrier carrier) {
+        carrier.mcooIris$setLamp(null);
+        carrier.mcooIris$setEmissiveColor(0);
+        carrier.mcooIris$setBloomIntensity(0);
+        if (!(display instanceof Display.BlockDisplay block) || display.renderState() == null
+                || display.renderState().brightnessOverride() < 0
+                || (!IrisAddonConfig.bloomEnabled() && !IrisAddonConfig.starburstEnabled())
+                || !IrisCompat.shadersActive() || IrisCompat.shadowPass()) return;
+        float intensity = computeIntensity(display);
+        if (!(intensity > 0)) return;
+        var current = block.blockRenderState();
+        if (current == null || current.blockState() == null) return;
+        Lamp lamp = LAMPS.computeIfAbsent(display, ignored -> new Lamp());
+        long position = display.blockPosition().asLong();
+        if (lamp.block != current.blockState() || lamp.position != position) {
+            lamp.block = current.blockState();
+            lamp.position = position;
+            lamp.color = emissiveColor(display, lamp.block);
+            lamp.model = null;
+        }
+        carrier.mcooIris$setBloomIntensity(intensity);
+        carrier.mcooIris$setEmissiveColor(lamp.color);
+        carrier.mcooIris$setLamp(lamp);
+    }
+
+    static void resetCache() {
+        LAMPS.clear();
+        MODELS.clear();
+        modelSet = null;
+    }
     /** 同一帧同一个 renderState 只登记一次，避免 Iris 多 pass 时重复叠光。 */
     private static final Set<BlockDisplayEntityRenderState> SEEN =
             Collections.newSetFromMap(new IdentityHashMap<>());
@@ -162,6 +216,16 @@ public final class IrisBloomCollector {
 
     /** 新的一帧：清空上一帧候选与顶点流。 */
     public static void beginFrame() {
+        var current = Minecraft.getInstance().getModelManager().getBlockStateModelSet();
+        if (current != modelSet) {
+            resetCache();
+            modelSet = current;
+        }
+        if (BENCH && frame > 0 && frame % 120 == 0) {
+            LOGGER.info("[Lamps] 120 frames: cachedModels={} modelHits={} modelBuilds={} poseHits={} collectUs/frame={}",
+                    MODELS.size(), modelHits, modelMisses, poseHits, collectNanos / 120000);
+            modelHits = modelMisses = poseHits = collectNanos = 0;
+        }
         CANDIDATES.clear();
         SEEN.clear();
         meshFloatCount = 0;
@@ -317,6 +381,14 @@ public final class IrisBloomCollector {
             if (blockState == null) {
                 return 0;
             }
+            return emissiveColor(display, blockState);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static int emissiveColor(Display display, BlockState blockState) {
+        try {
             MapColor mapColor = blockState.getMapColor(display.level(), display.blockPosition());
             int rgb = mapColor == null ? 0 : (mapColor.col & 0xFFFFFF);
             if (rgb == 0) {
@@ -354,6 +426,16 @@ public final class IrisBloomCollector {
      * 因此提取到的每个顶点与屏幕上原模型的位置逐像素一致。</p>
      */
     public static void collect(BlockDisplayEntityRenderState state, PoseStack poseStack, float intensity) {
+        if (!(intensity > 0)) return;
+        long start = BENCH ? System.nanoTime() : 0;
+        try {
+            collectGeometry(state, poseStack, intensity);
+        } finally {
+            if (BENCH) collectNanos += System.nanoTime() - start;
+        }
+    }
+
+    private static void collectGeometry(BlockDisplayEntityRenderState state, PoseStack poseStack, float intensity) {
         if (state == null || poseStack == null) {
             return;
         }
@@ -407,14 +489,27 @@ public final class IrisBloomCollector {
             return;
         }
         BlockModelRenderStateAccessor accessor = (BlockModelRenderStateAccessor) (Object) blockModel;
-        int[] tints = blockModel.tintLayers() == null ? new int[0] : blockModel.tintLayers().toIntArray();
+        int[] tints = blockModel.tintLayers() == null || blockModel.tintLayers().isEmpty()
+                ? NO_TINT : blockModel.tintLayers().toIntArray();
         Matrix4f pose = new Matrix4f(poseStack.last().pose());
         List<BlockStateModelPart> parts = accessor.mcooIris$modelParts();
-        Object reflectedParts = readField(blockModel, FIELD_MODEL_PARTS);
-        if (parts == null && reflectedParts instanceof List<?> list) {
+        if (parts == null && readField(blockModel, FIELD_MODEL_PARTS) instanceof List<?> list) {
             @SuppressWarnings("unchecked")
             List<BlockStateModelPart> cast = (List<BlockStateModelPart>) list;
             parts = cast;
+        }
+        Lamp lamp = state instanceof BloomCarrier carrier ? carrier.mcooIris$lamp() : null;
+        // Only share un-tinted, single-variant baked models. Dynamic and weighted
+        // models keep the original per-submit geometry and tint path.
+        if (lamp != null && modelSet != null && tints.length == 0 && modelSet.get(lamp.block) instanceof SingleVariant) {
+            boolean frapi = parts == null || parts.isEmpty();
+            Object source = frapi ? readField(blockModel, FIELD_MESH) : null;
+            if (!frapi || source != null) {
+                Matrix4fc transform = accessor.mcooIris$transformation();
+                if (!frapi && transform != null) pose.mul(transform);
+                if (collectCached(lamp, state, pose, intensity, parts, source)) return;
+                if (!frapi && transform != null) pose.set(poseStack.last().pose());
+            }
         }
         if (parts == null || parts.isEmpty()) {
             // Sodium / Fabric FRAPI 运行期会把真实模型烘焙进 BlockModelRenderState.mesh，
@@ -428,7 +523,7 @@ public final class IrisBloomCollector {
                 if (addedVertexCount > 0) {
                     int emCol = state instanceof BloomCarrier carrier ? carrier.mcooIris$emissiveColor() : 0;
                     CANDIDATES.add(new BloomCandidate(intensity, firstFloat, meshFloatCount - firstFloat,
-                            startVertex, addedVertexCount, emCol));
+                            startVertex, addedVertexCount, emCol, null));
                     registerStarburst(state, firstFloat, meshFloatCount);
                     if (!loggedFirstCandidate) {
                         loggedFirstCandidate = true;
@@ -476,7 +571,7 @@ public final class IrisBloomCollector {
         }
         int emCol = state instanceof BloomCarrier carrier ? carrier.mcooIris$emissiveColor() : 0;
         CANDIDATES.add(new BloomCandidate(intensity, firstFloat, meshFloatCount - firstFloat,
-                startVertex, addedVertexCount, emCol));
+                startVertex, addedVertexCount, emCol, null));
         registerStarburst(state, firstFloat, meshFloatCount);
         if (!loggedFirstCandidate) {
             loggedFirstCandidate = true;
@@ -485,6 +580,59 @@ public final class IrisBloomCollector {
                     intensity, parts.size(), addedVertexCount, lastBlockLight, lastSkyLight,
                     lastEffectiveLight);
         }
+    }
+
+    private static boolean collectCached(Lamp lamp, BlockDisplayEntityRenderState state, Matrix4f pose,
+                                         float intensity, List<BlockStateModelPart> parts, Object source) {
+        int start = meshFloatCount;
+        if (source != null) initMeshReflection();
+        int count = source == null ? -1 : meshSize(source);
+        if (source != null && count <= 0) return false;
+        Geometry model = MODELS.get(lamp.block);
+        if (model == null || model.frapi != (source != null) || model.quads != count) {
+            if (MODELS.size() >= 512 || count > 128) return false;
+            Matrix4f identity = new Matrix4f();
+            int n = source == null ? appendPartQuads(parts, identity, NO_TINT, 1)
+                    : appendMeshQuads(source, identity, NO_TINT, 1);
+            int end = meshFloatCount;
+            meshFloatCount = start;
+            if (n <= 0 || n > 768) return false;
+            model = new Geometry(Arrays.copyOfRange(mesh, start, end), count, source != null);
+            MODELS.put(lamp.block, model);
+            modelMisses++;
+        } else modelHits++;
+        float tx = pose.m30(), ty = pose.m31(), tz = pose.m32();
+        pose.setTranslation(0, 0, 0);
+        int size = model.vertices.length;
+        if (model != lamp.model || !pose.equals(lamp.rotation)) {
+            lamp.model = model;
+            lamp.rotation.set(pose);
+            if (lamp.oriented == null || lamp.oriented.length != size) lamp.oriented = new float[size];
+            System.arraycopy(model.vertices, 0, lamp.oriented, 0, size);
+            Vector3f v = new Vector3f();
+            for (int i = 0; i < size; i += FLOATS_PER_VERTEX) {
+                float[] g = lamp.oriented;
+                pose.transformPosition(g[i], g[i+1], g[i+2], v);
+                g[i] = v.x; g[i+1] = v.y; g[i+2] = v.z;
+            }
+            measureLight(lamp.oriented, 0, size, lamp.color, lamp.light);
+        } else poseHits++;
+        ensureCapacity(start + size);
+        System.arraycopy(lamp.oriented, 0, mesh, start, size);
+        meshFloatCount += size;
+        for (int i = start; i < meshFloatCount; i += FLOATS_PER_VERTEX) {
+            mesh[i] += tx; mesh[i+1] += ty; mesh[i+2] += tz; mesh[i+8] = intensity;
+        }
+        float[] light = lamp.light;
+        float x = tx + light[0], y = ty + light[1], z = tz + light[2];
+        CANDIDATES.add(new BloomCandidate(intensity, start, size, start / FLOATS_PER_VERTEX,
+                size / FLOATS_PER_VERTEX, lamp.color, new Light(x,y,z,light[3],light[4],light[5],light[6])));
+        if (IrisAddonConfig.starburstEnabled() && light[3] > 0.01f && light[3] <= 2 && state.renderState != null) {
+            float star = starburstIntensityFor(state.renderState.brightnessOverride());
+            if (star > 0) IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(x,y,z,
+                    0,0,1,light[3],light[3],light[4],light[5],light[6],star,1,true));
+        }
+        return true;
     }
 
     /**
@@ -793,8 +941,20 @@ private MeshConsumer(Matrix4f pose, int[] tints, float intensity) {
         if (candidate == null || out7 == null || out7.length < 7) {
             return false;
         }
+        Light cached = candidate.light();
+        if (cached != null) {
+            out7[0]=cached.x; out7[1]=cached.y; out7[2]=cached.z; out7[3]=Math.max(.25f,cached.radius);
+            out7[4]=cached.r; out7[5]=cached.g; out7[6]=cached.b;
+            return true;
+        }
         int start = candidate.firstFloat();
         int end = Math.min(meshFloatCount, start + candidate.floatCount());
+        if (!measureLight(mesh, start, end, candidate.emissiveColor(), out7)) return false;
+        out7[3] = Math.max(.25f, out7[3]);
+        return true;
+    }
+
+    private static boolean measureLight(float[] mesh, int start, int end, int base, float[] out7) {
         if (end <= start) {
             return false;
         }
@@ -802,10 +962,7 @@ private MeshConsumer(Matrix4f pose, int[] tints, float intensity) {
         float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
         float sumR = 0.0F, sumG = 0.0F, sumB = 0.0F;
         int vertices = 0;
-        // 步进采样：大模型只需抽样即可算出准确质心与平均色，零性能负担
-        int totalVerts = (end - start) / FLOATS_PER_VERTEX;
-        int step = Math.max(1, totalVerts / 24) * FLOATS_PER_VERTEX;
-        for (int i = start; i + FLOATS_PER_VERTEX <= end; i += step) {
+        for (int i = start; i + FLOATS_PER_VERTEX <= end; i += FLOATS_PER_VERTEX) {
             float x = mesh[i];
             float y = mesh[i + 1];
             float z = mesh[i + 2];
@@ -828,7 +985,6 @@ private MeshConsumer(Matrix4f pose, int[] tints, float intensity) {
         }
         float dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
         float radius = 0.5F * (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
-        int base = candidate.emissiveColor();
         if (base == 0) {
             base = 0xFFE8C8;
         }
@@ -848,7 +1004,7 @@ private MeshConsumer(Matrix4f pose, int[] tints, float intensity) {
         out7[0] = (minX + maxX) * 0.5F;
         out7[1] = (minY + maxY) * 0.5F;
         out7[2] = (minZ + maxZ) * 0.5F;
-        out7[3] = Math.max(0.25F, radius);
+        out7[3] = radius;
         out7[4] = clamp(tr, 0.0F, 1.0F);
         out7[5] = clamp(tg, 0.0F, 1.0F);
         out7[6] = clamp(tb, 0.0F, 1.0F);
@@ -860,11 +1016,14 @@ private MeshConsumer(Matrix4f pose, int[] tints, float intensity) {
      * {@link IrisBloomCollector#mesh()}；这里只记录 offset/length，避免每帧复制大数组。
      */
     public record BloomCandidate(float intensity, int firstFloat, int floatCount,
-                                 int firstVertex, int vertexCount, int emissiveColor) {
+                                 int firstVertex, int vertexCount, int emissiveColor, Light light) {
     }
+    public record Light(float x,float y,float z,float radius,float r,float g,float b) {}
 
     /** 由 {@code DisplayEntityRenderStateMixin} 实现，把 extract 阶段算好的强度/颜色带到 submit。 */
     public interface BloomCarrier {
+        Lamp mcooIris$lamp();
+        void mcooIris$setLamp(Lamp lamp);
         float mcooIris$bloomIntensity();
 
         void mcooIris$setBloomIntensity(float intensity);

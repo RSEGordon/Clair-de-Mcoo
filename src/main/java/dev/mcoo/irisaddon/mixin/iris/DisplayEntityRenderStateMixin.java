@@ -18,6 +18,10 @@ public abstract class DisplayEntityRenderStateMixin implements IrisBloomCollecto
     private float mcooIris$bloomIntensity;
     @Unique
     private int mcooIris$emissiveColor;
+    @Unique private IrisBloomCollector.Lamp mcooIris$lamp;
+
+    @Override public IrisBloomCollector.Lamp mcooIris$lamp() { return mcooIris$lamp; }
+    @Override public void mcooIris$setLamp(IrisBloomCollector.Lamp lamp) { mcooIris$lamp = lamp; }
 
     @Override
     public float mcooIris$bloomIntensity() {

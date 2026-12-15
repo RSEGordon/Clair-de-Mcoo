@@ -35,6 +35,10 @@ public final class IrisGroundEffectsCollector {
     public static final int MAX_SKID_SEGMENTS = 2048;
     /** 上限 280 团宽幅 3D 体积云团：更少重叠、更广扩散、GPU 负担直降 3× 以上！ */
     public static final int MAX_PUFFS = 280;
+    /** 高速尾灯流光触发速度门槛（格/秒，约 97.2 km/h）。 */
+    public static final float TAILLIGHT_SPEED_THRESHOLD = 27.0F;
+    public static final int MAX_TAILLIGHT_RIBBONS = 48;
+    public static final int MAX_TAILLIGHT_NODES = 96;
 
     public static final float SKID_LIFETIME_SEC = 34.0F;
     public static final float SKID_FADE_SEC = 8.0F;
@@ -77,6 +81,14 @@ public final class IrisGroundEffectsCollector {
         public float buoyancy;
         public float drag;
         public float blockLight;
+        public double tailX, tailY, tailZ;
+        public boolean connected;
+        public boolean atWheel;
+        public double wheelX, wheelY, wheelZ;
+        private long serial;
+        private VolumetricPuff older;
+        private long olderSerial;
+        private Plume emitter;
         public boolean isDust;
         public boolean alive;
     }
@@ -100,8 +112,8 @@ public final class IrisGroundEffectsCollector {
         final float[] prevHalfW = new float[4];
         final boolean[] hasPrev = new boolean[4];
         final boolean[] hasPrevDir = new boolean[4];
-        float smokeAccum;
-        float dustAccum;
+        final Plume[] smoke = {new Plume(), new Plume()};
+        final Plume[] dust = {new Plume(), new Plume()};
         float burnoutSkidAccum;
         float prevLaunchCharge;
         float prevAbsSpeed;
@@ -109,12 +121,74 @@ public final class IrisGroundEffectsCollector {
         float lastSampleSec;
     }
 
+    // One independent track per rear wheel and medium. Store the fractional distance
+    // from the previous emission, including when a single frame spans several nodes.
+    private static final class Plume {
+        double x, y, z, dx, dy, dz, phase, first, step;
+        SurfaceMaterial surface;
+        VolumetricPuff head;
+        long headSerial;
+
+        void reset() { head = null; surface = null; phase = 0; }
+
+        int advance(double wx, double wy, double wz, SurfaceMaterial mat, float dt, float rate, float spacing) {
+            dx = wx - x; dy = wy - y; dz = wz - z;
+            x = wx; y = wy; z = wz;
+            double distance = Math.sqrt(dx * dx + dz * dz);
+            if (surface != mat || Math.abs(dy) > 0.65 || distance > 7 || head == null
+                    || !head.alive || head.serial != headSerial || head.age > .35f) {
+                reset();
+                surface = mat;
+                first = 1; step = 0;
+                return 1;
+            }
+            double advance = Math.max(dt * rate, distance / spacing);
+            if (advance <= 0) return 0;
+            step = 1 / advance;
+            first = (1 - phase) * step;
+            phase += advance;
+            int count = (int) phase;
+            phase -= count;
+            return count;
+        }
+
+        void link(VolumetricPuff node) {
+            node.older = head;
+            node.olderSerial = headSerial;
+            node.emitter = this;
+            head = node;
+            headSerial = node.serial;
+        }
+    }
+
+    /** 单条高速尾灯流光丝带的采样节点（按时间顺序从尾部到车灯端）。 */
+    public static final class TaillightNode {
+        public double x, y, z;
+        public float birthSec;
+        public float lifetimeSec;
+        public float halfWidth;
+        public float r, g, b;
+        public float intensity;
+        public float arcLen;
+    }
+
+    /** 单颗尾灯对应的一条连续流光丝带。 */
+    public static final class TaillightRibbon {
+        public final java.util.ArrayDeque<TaillightNode> nodes = new java.util.ArrayDeque<>(MAX_TAILLIGHT_NODES);
+        public double lastSampleX, lastSampleY, lastSampleZ;
+        public float lastSampleSec;
+        public float totalArcLen;
+        public boolean hasLast;
+    }
+
     private static final SkidSegment[] SKIDS = new SkidSegment[MAX_SKID_SEGMENTS];
     private static final VolumetricPuff[] PUFFS = new VolumetricPuff[MAX_PUFFS];
+    private static final Map<Long, TaillightRibbon> TAILLIGHTS = new HashMap<>();
     private static int nextSkidSlot;
     private static int nextPuffSlot;
     private static int aliveSkidCount;
     private static int alivePuffCount;
+    private static int aliveTaillightRibbonCount;
 
     private static final Map<Integer, VehicleTrack> VEHICLES = new HashMap<>();
     private static final Map<Block, SurfaceMaterial> SURFACE_CACHE = new ConcurrentHashMap<>();
@@ -147,7 +221,129 @@ public final class IrisGroundEffectsCollector {
     }
 
     public static boolean hasActiveEffects() {
-        return aliveSkidCount > 0 || alivePuffCount > 0;
+        return aliveSkidCount > 0 || alivePuffCount > 0 || aliveTaillightRibbonCount > 0;
+    }
+
+    public static java.util.Collection<TaillightRibbon> taillightRibbons() {
+        return TAILLIGHTS.values();
+    }
+
+    public static int aliveTaillightRibbonCount() {
+        return aliveTaillightRibbonCount;
+    }
+
+    /**
+     * 高速（>= 27 m/s）尾灯流光采样：为每辆车每颗红色后尾灯记录连续平滑的 3D 轨迹节点。
+     * 尾灯端永远吸附当前灯罩位置，转弯/漂移/急刹时丝滑拉出长曝光霓虹流光！
+     */
+    public static void sampleTaillightTrail(int entityId, int lampKey,
+                                            double worldX, double worldY, double worldZ,
+                                            float absSpeedMps, float lensHalfHeight,
+                                            float r, float g, float b,
+                                            float brightness, boolean braking) {
+        if (!IrisAddonConfig.flymeEnabled() || !IrisAddonConfig.flymeTaillightTrailEnabled()) {
+            return;
+        }
+        float now = nowSec();
+        long ribbonId = (((long) entityId) << 32) ^ (lampKey & 0xFFFFFFFFL);
+        TaillightRibbon ribbon = TAILLIGHTS.get(ribbonId);
+        // 超过 27 m/s 点燃新丝带；减速到 22..27 m/s 时仅对已有丝带延续吸附灯罩并平滑淡出，绝不脱节！
+        if (absSpeedMps < TAILLIGHT_SPEED_THRESHOLD) {
+            if (ribbon == null || ribbon.nodes.isEmpty() || absSpeedMps < 22.0F) {
+                return;
+            }
+        }
+        if (ribbon == null) {
+            if (TAILLIGHTS.size() >= MAX_TAILLIGHT_RIBBONS) {
+                return;
+            }
+            ribbon = new TaillightRibbon();
+            TAILLIGHTS.put(ribbonId, ribbon);
+        }
+        float speedFactor = clamp01((absSpeedMps - TAILLIGHT_SPEED_THRESHOLD) / 14.0F);
+        float belowFade = absSpeedMps < TAILLIGHT_SPEED_THRESHOLD
+                ? clamp01((absSpeedMps - 22.0F) / (TAILLIGHT_SPEED_THRESHOLD - 22.0F))
+                : 1.0F;
+        float intensity = (0.48F + 0.62F * speedFactor) * belowFade
+                * Math.min(1.60F, brightness * (braking ? 1.40F : 1.0F))
+                * Math.min(1.6F, Math.max(0.35F, IrisAddonConfig.flymeFlareIntensity()));
+        // 长曝光更修长优雅：27 m/s 持续 0.60 秒（~16 格），40+ m/s 持续 1.15 秒（~45 格连贯弧光！）
+        float lifetime = 0.60F + 0.55F * speedFactor;
+        float halfW = Math.max(0.060F, Math.min(0.16F, lensHalfHeight * 1.18F));
+
+        if (ribbon.hasLast) {
+            double dx = worldX - ribbon.lastSampleX;
+            double dy = worldY - ribbon.lastSampleY;
+            double dz = worldZ - ribbon.lastSampleZ;
+            double distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq > 12.0D * 12.0D || (now - ribbon.lastSampleSec) > 0.30F) {
+                ribbon.nodes.clear();
+                ribbon.totalArcLen = 0.0F;
+                ribbon.hasLast = false;
+            }
+        }
+        if (!ribbon.hasLast || ribbon.nodes.isEmpty()) {
+            TaillightNode node = makeTaillightNode(worldX, worldY, worldZ, now, lifetime,
+                    halfW, r, g, b, intensity, 0.0F);
+            ribbon.nodes.addLast(node);
+            ribbon.lastSampleX = worldX;
+            ribbon.lastSampleY = worldY;
+            ribbon.lastSampleZ = worldZ;
+            ribbon.lastSampleSec = now;
+            ribbon.hasLast = true;
+            aliveTaillightRibbonCount = TAILLIGHTS.size();
+            return;
+        }
+
+        TaillightNode head = ribbon.nodes.peekLast();
+        double dx = worldX - ribbon.lastSampleX;
+        double dy = worldY - ribbon.lastSampleY;
+        double dz = worldZ - ribbon.lastSampleZ;
+        double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist >= 0.14D) {
+            ribbon.totalArcLen += (float) dist;
+            // 把当前活动头部固化为节点并追加新头部，确保丝带永不与灯罩脱节
+            if (ribbon.nodes.size() >= MAX_TAILLIGHT_NODES) {
+                ribbon.nodes.pollFirst();
+            }
+            ribbon.nodes.addLast(makeTaillightNode(worldX, worldY, worldZ, now, lifetime,
+                    halfW, r, g, b, intensity, ribbon.totalArcLen));
+            ribbon.lastSampleX = worldX;
+            ribbon.lastSampleY = worldY;
+            ribbon.lastSampleZ = worldZ;
+        } else if (head != null) {
+            head.x = worldX;
+            head.y = worldY;
+            head.z = worldZ;
+            head.birthSec = now;
+            head.lifetimeSec = lifetime;
+            head.halfWidth = halfW;
+            head.r = r;
+            head.g = g;
+            head.b = b;
+            head.intensity = intensity;
+        }
+        ribbon.lastSampleSec = now;
+        aliveTaillightRibbonCount = TAILLIGHTS.size();
+    }
+
+    private static TaillightNode makeTaillightNode(double x, double y, double z, float birthSec,
+                                                   float lifetimeSec, float halfWidth,
+                                                   float r, float g, float b,
+                                                   float intensity, float arcLen) {
+        TaillightNode n = new TaillightNode();
+        n.x = x;
+        n.y = y;
+        n.z = z;
+        n.birthSec = birthSec;
+        n.lifetimeSec = lifetimeSec;
+        n.halfWidth = halfWidth;
+        n.r = clamp01(r);
+        n.g = clamp01(g);
+        n.b = clamp01(b);
+        n.intensity = intensity;
+        n.arcLen = arcLen;
+        return n;
     }
 
     public static SkidSegment[] skids() {
@@ -185,7 +381,12 @@ public final class IrisGroundEffectsCollector {
             vt.lastSampleSec = now;
             return vt;
         });
-        float dt = Math.max(0.0F, Math.min(0.10F, now - track.lastSampleSec));
+        float elapsed = now - track.lastSampleSec;
+        if (!onGround || elapsed > 0.22F) {
+            for (Plume p : track.smoke) p.reset();
+            for (Plume p : track.dust) p.reset();
+        }
+        float dt = Math.max(0.0F, Math.min(0.10F, elapsed));
         track.lastSampleSec = now;
         if (dt <= 1.0E-4F) {
             return;
@@ -419,20 +620,19 @@ public final class IrisGroundEffectsCollector {
             if (hardBrake) {
                 smokeRate = Math.max(smokeRate, 3.8F + 3.2F * Math.min(1.0F, (absSpeed - 4.5F) / 14.0F));
             }
-            track.smokeAccum += dt * smokeRate;
             ThreadLocalRandom rng = ThreadLocalRandom.current();
-            while (track.smokeAccum >= 1.0F) {
-                track.smokeAccum -= 1.0F;
-                for (int w = 2; w < 4; w++) {
-                    if (!wheelGrounded[w]) {
-                        continue;
-                    }
+            for (int w = 2; w < 4; w++) {
+                Plume path = track.smoke[w - 2];
+                if (!wheelGrounded[w]) { path.reset(); continue; }
+                int nodes = path.advance(wheelWX[w], wheelWY[w], wheelWZ[w], wheelMat[w], dt, smokeRate, 1.65f);
+                for (int i = 0; i < nodes; i++) {
+                    double lag = 1 - (path.first + i * path.step);
                     SurfaceMaterial mat = wheelMat[w];
                     float sideSign = (w == 2) ? -1.0F : 1.0F;
                     // 真实烧胎烟从后轮轮拱外侧与胎底同时涌出并向车尾翻滚扩散，绝不在原地堆成死板一团！
-                    double sx = wheelWX[w] + backX * 0.28 + rightX * sideSign * 0.16 + (rng.nextDouble() - 0.5) * 0.22;
-                    double sy = wheelWY[w] + 0.22 + rng.nextDouble() * 0.14;
-                    double sz = wheelWZ[w] + backZ * 0.28 + rightZ * sideSign * 0.16 + (rng.nextDouble() - 0.5) * 0.22;
+                    double sx = path.x - lag * path.dx + backX * 0.16 + rightX * sideSign * 0.10;
+                    double sy = path.y - lag * path.dy + 0.22;
+                    double sz = path.z - lag * path.dz + backZ * 0.16 + rightZ * sideSign * 0.10;
                     CURSOR.set(floorInt(sx), floorInt(sy + 0.5D), floorInt(sz));
                     float blkLight = level.getBrightness(LightLayer.BLOCK, CURSOR) / 15.0F;
 
@@ -463,11 +663,11 @@ public final class IrisGroundEffectsCollector {
                     float life = (burnout || launchSpin)
                             ? (5.2F + rng.nextFloat() * 2.4F)
                             : (4.4F + rng.nextFloat() * 1.8F);
-                    addPuff(sx, sy, sz, wheelWY[w], vx, vy, vz, startR, maxR, sr, sg, sb, alpha, life,
-                            0.76F, 1.42F, blkLight, false, rng);
+                    path.link(addPuff(sx, sy, sz, sy - .22, vx, vy, vz, startR, maxR, sr, sg, sb, alpha, life,
+                            0.76F, 1.42F, blkLight, false, rng));
                 }
             }
-        }
+        } else for (Plume p : track.smoke) p.reset();
 
         // ---- 3. 路面颗粒卷吸：沙砾 / 沙子 / 16 色混凝土粉末 / 泥土 / 雪地扬尘 ----
         float dustUserInt = IrisAddonConfig.flymeRoadDustIntensity();
@@ -476,51 +676,53 @@ public final class IrisGroundEffectsCollector {
             float speedNorm = Math.min(1.0F, absSpeed / 18.0F);
             float dustRate = 4.4F + 9.6F * speedNorm + (driftSlide ? 4.5F : 0.0F)
                     + ((burnout || launchSpin) ? 4.0F : 0.0F);
-            track.dustAccum += dt * dustRate;
             ThreadLocalRandom rng = ThreadLocalRandom.current();
-            while (track.dustAccum >= 1.0F) {
-                track.dustAccum -= 1.0F;
-                // Keep at least one fine plume per pair, even at low emission rates.
-                int fineWheel = !wheelGrounded[2] || !wheelMat[2].dusty ? 3
-                        : !wheelGrounded[3] || !wheelMat[3].dusty ? 2 : (rng.nextBoolean() ? 2 : 3);
-                for (int w = 2; w < 4; w++) {
-                    SurfaceMaterial mat = wheelMat[w];
-                    if (!wheelGrounded[w] || !mat.dusty) {
-                        continue;
-                    }
+            for (int w = 2; w < 4; w++) {
+                Plume path = track.dust[w - 2];
+                SurfaceMaterial mat = wheelMat[w];
+                if (!wheelGrounded[w] || !mat.dusty) { path.reset(); continue; }
+                int nodes = path.advance(wheelWX[w], wheelWY[w], wheelWZ[w], mat, dt, dustRate * .7f, 1.55f);
+                for (int i = 0; i < nodes; i++) {
+                    double lag = 1 - (path.first + i * path.step);
                     float sideSign = (w == 2) ? -1.0F : 1.0F;
                     float dirSign = reversing ? -1.0F : 1.0F;
-                    double sx = wheelWX[w] + backX * dirSign * 0.30 + (rng.nextDouble() - 0.5) * 0.22;
-                    double sy = wheelWY[w] + 0.22 + rng.nextDouble() * 0.10;
-                    double sz = wheelWZ[w] + backZ * dirSign * 0.30 + (rng.nextDouble() - 0.5) * 0.22;
+                    double sx = path.x - lag * path.dx + backX * dirSign * 0.16;
+                    double sy = path.y - lag * path.dy + 0.22;
+                    double sz = path.z - lag * path.dz + backZ * dirSign * 0.16;
                     CURSOR.set(floorInt(sx), floorInt(sy + 0.5D), floorInt(sz));
                     float blkLight = level.getBrightness(LightLayer.BLOCK, CURSOR) / 15.0F;
 
-                    // Split the existing emission budget between lofted fines and settling grit.
-                    boolean fine = w == fineWheel || rng.nextFloat() < 0.60F;
                     float kickSpeed = (0.85F + 0.10F * absSpeed + ((burnout || launchSpin) ? 2.4F : 0.0F)) * dirSign;
                     float wakePull = sideSign * (0.35F + rng.nextFloat() * 0.95F) * spreadMul;
                     float vx = backX * kickSpeed + rightX * wakePull;
                     float vz = backZ * kickSpeed + rightZ * wakePull;
                     float lift = speedNorm + (driftSlide || burnout || launchSpin ? 0.43F : 0.0F);
-                    float vy = (fine ? 1.08F + 1.68F * lift : 0.55F + 0.65F * lift) + rng.nextFloat() * 0.65F;
+                    float vy = 1.08F + 1.68F * lift + rng.nextFloat() * 0.65F;
 
                     float shade = 0.94F + rng.nextFloat() * 0.10F;
                     float alpha = Math.min(0.55F, (0.26F + 0.16F * speedNorm) * mat.dustScale * dustUserInt);
                     float startR = (0.34F + 0.12F * speedNorm) * (0.78F + 0.22F * spreadMul);
                     float maxR = (2.25F + 1.00F * speedNorm + rng.nextFloat() * 0.55F) * mat.dustScale * spreadMul;
                     float life = 4.2F + 1.8F * speedNorm + rng.nextFloat() * 1.2F;
-                    addPuff(sx, sy, sz, wheelWY[w], vx, vy, vz, startR, fine ? maxR : maxR * 0.32F,
+                    path.link(addPuff(sx, sy, sz, sy - .22, vx, vy, vz, startR, maxR,
                             clamp01(mat.dustR * shade), clamp01(mat.dustG * shade), clamp01(mat.dustB * shade),
-                            alpha, fine ? life * 0.84F : 1.15F + speedNorm * 0.48F,
-                            fine ? -0.24F : -2.6F, fine ? 1.28F : 1.65F, blkLight, true, rng);
+                            alpha, life * .84f, -.24f, 1.28f, blkLight, true, rng));
+                    if (rng.nextFloat() < .16f) {
+                        addPuff(sx, sy, sz, sy - .22, vx, .55f + .65f * lift, vz, startR * .7f, maxR * .32f,
+                                mat.dustR, mat.dustG, mat.dustB, alpha * .7f, 1.15f + speedNorm * .48f,
+                                -2.6f, 1.65f, blkLight, true, rng);
+                    }
                 }
             }
-        }
+        } else for (Plume p : track.dust) p.reset();
     }
 
     /** 每帧推进物理模拟与老化清理（由渲染器在绘制前调用一次）。 */
     public static void stepSimulation() {
+        if (!hasActiveEffects() && VEHICLES.isEmpty()) {
+            lastStepSec = -1;
+            return;
+        }
         float now = nowSec();
         if (lastStepSec < 0.0F) {
             lastStepSec = now;
@@ -586,6 +788,45 @@ public final class IrisGroundEffectsCollector {
             puffsAlive++;
         }
         alivePuffCount = puffsAlive;
+        // Connect the advected centres, including the live contact patch. A recycled
+        // ring slot must not connect unrelated wheels or different vehicles.
+        for (VolumetricPuff p : PUFFS) {
+            p.connected = false;
+            p.atWheel = false;
+            if (!p.alive || p.emitter == null) continue;
+            Plume path = p.emitter;
+            VolumetricPuff older = p.older;
+            if (older != null && older.alive && older.serial == p.olderSerial) {
+                p.tailX = older.x; p.tailY = older.y; p.tailZ = older.z;
+                p.connected = true;
+            }
+            p.atWheel = p == path.head && p.serial == path.headSerial && p.age < .4f;
+            if (p.atWheel) {
+                p.wheelX = path.x; p.wheelY = path.y + .18; p.wheelZ = path.z;
+            }
+        }
+
+        // 推进并清理过期的高速尾灯流光节点
+        if (!TAILLIGHTS.isEmpty()) {
+            Iterator<Map.Entry<Long, TaillightRibbon>> tit = TAILLIGHTS.entrySet().iterator();
+            while (tit.hasNext()) {
+                TaillightRibbon ribbon = tit.next().getValue();
+                while (!ribbon.nodes.isEmpty()) {
+                    TaillightNode oldest = ribbon.nodes.peekFirst();
+                    if (now - oldest.birthSec >= oldest.lifetimeSec) {
+                        ribbon.nodes.pollFirst();
+                    } else {
+                        break;
+                    }
+                }
+                if (ribbon.nodes.isEmpty() || (now - ribbon.lastSampleSec > 1.0F && ribbon.nodes.size() < 2)) {
+                    tit.remove();
+                }
+            }
+            aliveTaillightRibbonCount = TAILLIGHTS.size();
+        } else {
+            aliveTaillightRibbonCount = 0;
+        }
 
         // 清理长时间未出现的车辆追踪器
         if (!VEHICLES.isEmpty()) {
@@ -605,10 +846,12 @@ public final class IrisGroundEffectsCollector {
         for (VolumetricPuff p : PUFFS) {
             p.alive = false;
         }
+        TAILLIGHTS.clear();
         nextSkidSlot = 0;
         nextPuffSlot = 0;
         aliveSkidCount = 0;
         alivePuffCount = 0;
+        aliveTaillightRibbonCount = 0;
         VEHICLES.clear();
         lastStepSec = -1.0F;
     }
@@ -646,7 +889,7 @@ public final class IrisGroundEffectsCollector {
         seg.alive = true;
     }
 
-    private static void addPuff(double x, double y, double z, double groundY,
+    private static VolumetricPuff addPuff(double x, double y, double z, double groundY,
                                 float vx, float vy, float vz,
                                 float startRadius, float maxRadius,
                                 float r, float g, float b, float peakAlpha,
@@ -680,7 +923,12 @@ public final class IrisGroundEffectsCollector {
         p.drag = drag;
         p.blockLight = clamp01(blockLight);
         p.isDust = isDust;
+        p.serial++;
+        p.older = null;
+        p.emitter = null;
+        p.atWheel = p.connected = false;
         p.alive = true;
+        return p;
     }
 
     /** 查找轮胎正下方最近的真实支撑方块顶面高度（适配整格方块与半砖路面）。 */

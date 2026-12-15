@@ -405,19 +405,19 @@ public final class IrisGroundEffectsCollector {
         if (rearSkidding && smokeUserInt > 0.01F) {
             float smokeRate = 0.0F;
             if (burnout) {
-                smokeRate = Math.max(smokeRate, 8.5F + 10.0F * Math.min(1.0F, launchCharge));
+                smokeRate = Math.max(smokeRate, 4.2F + 4.8F * Math.min(1.0F, launchCharge));
             }
             if (launchSpin) {
-                smokeRate = Math.max(smokeRate, 10.0F * Math.min(1.0F, track.launchSpinTimer / 0.75F));
+                smokeRate = Math.max(smokeRate, 6.0F * Math.min(1.0F, track.launchSpinTimer / 0.75F));
             }
             if (driftSlide) {
-                smokeRate = Math.max(smokeRate, 7.0F + 7.0F * Math.min(1.0F, absSpeed / 16.0F));
+                smokeRate = Math.max(smokeRate, 4.8F + 4.8F * Math.min(1.0F, absSpeed / 16.0F));
             }
             if (handbrakeSlide) {
-                smokeRate = Math.max(smokeRate, 8.0F);
+                smokeRate = Math.max(smokeRate, 5.2F);
             }
             if (hardBrake) {
-                smokeRate = Math.max(smokeRate, 5.5F + 4.5F * Math.min(1.0F, (absSpeed - 4.5F) / 14.0F));
+                smokeRate = Math.max(smokeRate, 3.8F + 3.2F * Math.min(1.0F, (absSpeed - 4.5F) / 14.0F));
             }
             track.smokeAccum += dt * smokeRate;
             ThreadLocalRandom rng = ThreadLocalRandom.current();
@@ -429,45 +429,45 @@ public final class IrisGroundEffectsCollector {
                     }
                     SurfaceMaterial mat = wheelMat[w];
                     float sideSign = (w == 2) ? -1.0F : 1.0F;
-                    // 真实烧胎烟从后轮轮拱外侧与胎底同时涌出并向车尾翻滚
-                    double sx = wheelWX[w] + backX * 0.20 + rightX * sideSign * 0.12 + (rng.nextDouble() - 0.5) * 0.14;
-                    double sy = wheelWY[w] + 0.22 + rng.nextDouble() * 0.10;
-                    double sz = wheelWZ[w] + backZ * 0.20 + rightZ * sideSign * 0.12 + (rng.nextDouble() - 0.5) * 0.14;
+                    // 真实烧胎烟从后轮轮拱外侧与胎底同时涌出并向车尾翻滚扩散，绝不在原地堆成死板一团！
+                    double sx = wheelWX[w] + backX * 0.28 + rightX * sideSign * 0.16 + (rng.nextDouble() - 0.5) * 0.22;
+                    double sy = wheelWY[w] + 0.22 + rng.nextDouble() * 0.14;
+                    double sz = wheelWZ[w] + backZ * 0.28 + rightZ * sideSign * 0.16 + (rng.nextDouble() - 0.5) * 0.22;
                     CURSOR.set(floorInt(sx), floorInt(sy + 0.5D), floorInt(sz));
                     float blkLight = level.getBrightness(LightLayer.BLOCK, CURSOR) / 15.0F;
 
                     float ejectSpeed = (burnout || launchSpin)
-                            ? (3.8F + 3.2F * Math.min(1.0F, Math.max(launchCharge, track.launchSpinTimer * 0.6F))
-                                + rng.nextFloat() * 1.4F)
-                            : (1.8F + 0.24F * absSpeed + rng.nextFloat() * 1.0F);
-                    // 强外扩侧喷，让烧胎烟在地面铺开成宽厚翻滚烟墙（区别于紧致尾迹云）
-                    float lateralSpray = sideSign * (0.75F + rng.nextFloat() * 1.25F) * spreadMul;
-                    float vx = backX * ejectSpeed + rightX * lateralSpray + (rng.nextFloat() - 0.5F) * 0.75F * spreadMul;
-                    float vz = backZ * ejectSpeed + rightZ * lateralSpray + (rng.nextFloat() - 0.5F) * 0.75F * spreadMul;
-                    float vy = 0.26F + rng.nextFloat() * 0.34F;
+                            ? (4.6F + 3.4F * Math.min(1.0F, Math.max(launchCharge, track.launchSpinTimer * 0.6F))
+                                + rng.nextFloat() * 1.8F)
+                            : (2.0F + 0.25F * absSpeed + rng.nextFloat() * 1.2F);
+                    // 强外扩侧喷 + 涡旋扰动，让烧胎烟真正向车后与两侧翻涌拉出宽阔的流动烟尾！
+                    float lateralSpray = sideSign * (1.05F + rng.nextFloat() * 1.65F) * spreadMul;
+                    float vx = backX * ejectSpeed + rightX * lateralSpray + (rng.nextFloat() - 0.5F) * 1.15F * spreadMul;
+                    float vz = backZ * ejectSpeed + rightZ * lateralSpray + (rng.nextFloat() - 0.5F) * 1.15F * spreadMul;
+                    float vy = 0.36F + rng.nextFloat() * 0.44F;
 
-                    // 浓郁乳银灰橡胶蒸汽（在夜间会被车尾灯与光束照亮成猩红/暖白！）
-                    float sr = 0.90F;
-                    float sg = 0.91F;
-                    float sb = 0.94F;
+                    // 沉稳自然的浅银灰橡胶烟（单团轻薄半透，多层翻滚叠加出真实层次，绝不堆成实心白蛋！）
+                    float sr = 0.84F;
+                    float sg = 0.86F;
+                    float sb = 0.89F;
                     if (mat.dusty) {
                         sr = sr * 0.35F + mat.dustR * 0.65F;
                         sg = sg * 0.35F + mat.dustG * 0.65F;
                         sb = sb * 0.35F + mat.dustB * 0.65F;
                     }
                     float baseAlpha = (burnout || launchSpin)
-                            ? (0.58F + 0.20F * Math.min(1.0F, Math.max(launchCharge, track.launchSpinTimer * 0.6F)))
-                            : (0.44F + 0.16F * Math.min(1.0F, absSpeed / 16.0F));
-                    float alpha = Math.min(0.88F, baseAlpha * smokeUserInt);
-                    float startR = ((burnout || launchSpin) ? 0.42F : 0.34F) * (0.78F + 0.22F * spreadMul);
+                            ? (0.28F + 0.12F * Math.min(1.0F, Math.max(launchCharge, track.launchSpinTimer * 0.6F)))
+                            : (0.24F + 0.10F * Math.min(1.0F, absSpeed / 16.0F));
+                    float alpha = Math.min(0.55F, baseAlpha * smokeUserInt);
+                    float startR = ((burnout || launchSpin) ? 0.38F : 0.32F) * (0.78F + 0.22F * spreadMul);
                     float maxR = ((burnout || launchSpin)
-                            ? (3.00F + rng.nextFloat() * 0.90F)
-                            : (2.40F + rng.nextFloat() * 0.70F)) * spreadMul;
+                            ? (2.55F + rng.nextFloat() * 0.85F)
+                            : (2.15F + rng.nextFloat() * 0.65F)) * spreadMul;
                     float life = (burnout || launchSpin)
-                            ? (9.0F + rng.nextFloat() * 3.8F)
-                            : (6.5F + rng.nextFloat() * 2.5F);
+                            ? (5.2F + rng.nextFloat() * 2.4F)
+                            : (4.4F + rng.nextFloat() * 1.8F);
                     addPuff(sx, sy, sz, wheelWY[w], vx, vy, vz, startR, maxR, sr, sg, sb, alpha, life,
-                            0.12F, 1.08F, blkLight, false, rng);
+                            0.18F, 0.86F, blkLight, false, rng);
                 }
             }
         }
@@ -477,8 +477,8 @@ public final class IrisGroundEffectsCollector {
         boolean anyDustyRear = (wheelGrounded[2] && wheelMat[2].dusty) || (wheelGrounded[3] && wheelMat[3].dusty);
         if (anyDustyRear && dustUserInt > 0.01F && (absSpeed > 2.4F || burnout || launchSpin || driftSlide)) {
             float speedNorm = Math.min(1.0F, absSpeed / 18.0F);
-            float dustRate = 5.0F + 11.5F * speedNorm + (driftSlide ? 6.5F : 0.0F)
-                    + ((burnout || launchSpin) ? 6.5F : 0.0F);
+            float dustRate = 3.8F + 7.5F * speedNorm + (driftSlide ? 4.5F : 0.0F)
+                    + ((burnout || launchSpin) ? 4.0F : 0.0F);
             track.dustAccum += dt * dustRate;
             ThreadLocalRandom rng = ThreadLocalRandom.current();
             while (track.dustAccum >= 1.0F) {
@@ -497,20 +497,20 @@ public final class IrisGroundEffectsCollector {
                     float blkLight = level.getBrightness(LightLayer.BLOCK, CURSOR) / 15.0F;
 
                     // 真实越野车尾低压尾流：先向车尾中线轻微汇聚（-sideSign），再随宽幅扁椭球贴地铺开成整面尘幕！
-                    float kickSpeed = (1.5F + 0.30F * absSpeed + ((burnout || launchSpin) ? 2.8F : 0.0F)) * dirSign;
-                    float wakePull = -sideSign * (0.28F + 0.35F * speedNorm) + (rng.nextFloat() - 0.5F) * 0.95F * spreadMul;
+                    float kickSpeed = (1.6F + 0.30F * absSpeed + ((burnout || launchSpin) ? 3.2F : 0.0F)) * dirSign;
+                    float wakePull = -sideSign * (0.28F + 0.35F * speedNorm) + (rng.nextFloat() - 0.5F) * 1.15F * spreadMul;
                     float vx = backX * kickSpeed + rightX * wakePull;
                     float vz = backZ * kickSpeed + rightZ * wakePull;
-                    float vy = 0.42F + 0.52F * speedNorm + rng.nextFloat() * 0.28F;
+                    float vy = 0.42F + 0.50F * speedNorm + rng.nextFloat() * 0.26F;
 
-                    float shade = 0.95F + rng.nextFloat() * 0.10F;
-                    float alpha = Math.min(0.84F, (0.42F + 0.24F * speedNorm) * mat.dustScale * dustUserInt);
-                    float startR = (0.36F + 0.14F * speedNorm) * (0.78F + 0.22F * spreadMul);
-                    float maxR = (2.45F + 1.15F * speedNorm + rng.nextFloat() * 0.60F) * mat.dustScale * spreadMul;
-                    float life = 5.4F + 2.4F * speedNorm + rng.nextFloat() * 1.5F;
+                    float shade = 0.94F + rng.nextFloat() * 0.10F;
+                    float alpha = Math.min(0.55F, (0.26F + 0.16F * speedNorm) * mat.dustScale * dustUserInt);
+                    float startR = (0.34F + 0.12F * speedNorm) * (0.78F + 0.22F * spreadMul);
+                    float maxR = (2.25F + 1.00F * speedNorm + rng.nextFloat() * 0.55F) * mat.dustScale * spreadMul;
+                    float life = 4.2F + 1.8F * speedNorm + rng.nextFloat() * 1.2F;
                     addPuff(sx, sy, sz, wheelWY[w], vx, vy, vz, startR, maxR,
                             clamp01(mat.dustR * shade), clamp01(mat.dustG * shade), clamp01(mat.dustB * shade),
-                            alpha, life, -0.09F, 1.25F, blkLight, true, rng);
+                            alpha, life, -0.09F, 1.05F, blkLight, true, rng);
                 }
             }
         }

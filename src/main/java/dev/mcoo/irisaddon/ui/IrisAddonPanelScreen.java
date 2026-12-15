@@ -831,7 +831,7 @@ public final class IrisAddonPanelScreen extends Screen {
 
     private static String addonVersion() {
         String version = modVersion(McooLightIrisAddon.MOD_ID);
-        return version == null ? "2.2.0+mc26.2" : version;
+        return version == null ? "2.2.1+mc26.2" : version;
     }
 
     private void resetDefaults() {

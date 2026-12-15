@@ -247,12 +247,17 @@ public final class IrisGroundEffectsRenderer {
                     if (uPointCol[i].w > 0.5) {
                         dirWeight = 0.24 + 0.76 * smoothstep(-0.25, 0.55, dot(uPointAxis[i].xyz, dirFromLight));
                     }
-                    float atten = 1.0 / (1.0 + 0.26 * d2);
-                    float rangeFade = smoothstep(maxR, maxR * 0.30, d);
+                    float atten = 1.0 / (1.0 + 0.45 * d2);
+                    float rangeFade = smoothstep(maxR, maxR * 0.25, d);
                     // Henyey-Greenstein 轻度前向散射，迎着尾灯或霓虹光晕看烟雾更有通透色彩
                     float cosTheta = dot(dirFromLight, rayDir);
-                    float phase = 0.72 + 0.58 * max(0.0, cosTheta);
-                    scatter += uPointCol[i].rgb * (atten * rangeFade * dirWeight * phase * 1.68);
+                    float phase = 0.65 + 0.45 * max(0.0, cosTheta);
+                    scatter += uPointCol[i].rgb * (atten * rangeFade * dirWeight * phase * 0.65);
+                }
+                // 保色软肩压缩：绝不把红尾灯冲白成“核弹白球”！
+                float maxP = max(scatter.r, max(scatter.g, scatter.b));
+                if (maxP > 1.0e-4) {
+                    scatter *= (0.72 * (maxP / (0.75 + maxP))) / maxP;
                 }
                 return scatter;
             }
@@ -272,13 +277,17 @@ public final class IrisGroundEffectsRenderer {
                     float coneR = max(uBeamApex[j].w * axial, 0.16);
                     float rNorm = length(perp) / coneR;
                     if (rNorm >= 1.15) continue;
-                    float radial = 1.0 - smoothstep(0.38, 1.15, rNorm);
+                    float radial = 1.0 - smoothstep(0.35, 1.15, rNorm);
                     float u = clamp((axial - axialStart) / max(coneLen - axialStart, 1.0), 0.0, 1.0);
-                    float falloff = pow(1.0 - u, 1.30) / (1.0 + 0.0018 * axial * axial);
-                    // 前向丁达尔散射相函数（光柱切入浓烟瞬间爆亮出立体光筒！）
+                    float falloff = pow(1.0 - u, 1.35) / (1.0 + 0.004 * axial * axial);
+                    // 前向丁达尔散射相函数（柔和照亮光柱穿过烟雾的区域，绝不过曝冲白）
                     float cosT = dot(axis, rayDir);
-                    float hg = 0.68 + 1.05 * pow(max(0.0, cosT * 0.5 + 0.5), 2.4);
-                    scatter += uBeamCol[j].rgb * (radial * falloff * hg * 1.65);
+                    float hg = 0.55 + 0.65 * pow(max(0.0, cosT * 0.5 + 0.5), 2.4);
+                    scatter += uBeamCol[j].rgb * (radial * falloff * hg * 0.42);
+                }
+                float maxB = max(scatter.r, max(scatter.g, scatter.b));
+                if (maxB > 1.0e-4) {
+                    scatter *= (0.58 * (maxB / (0.70 + maxB))) / maxB;
                 }
                 return scatter;
             }
@@ -328,20 +337,21 @@ public final class IrisGroundEffectsRenderer {
 
                 float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
                 float dt = (tExit - tEnter) / 4.0;
-                float erosion = 0.20 + 0.62 * smoothstep(0.06, 1.0, vAgeNorm);
+                // 抬高侵蚀阈值，让每一团烟都有清晰的卷曲絮状空隙与纹理层次，绝不糊成实心蛋！
+                float erosion = 0.34 + 0.54 * smoothstep(0.04, 1.0, vAgeNorm);
 
-                // 基础环境照明（天光 + 周围方块路灯亮度 + 点光源/光晕次表面散射）
-                float baseLight = mix(0.46, 1.08, uAmbient) + vBlockLight * (0.48 * (1.0 - 0.75 * uAmbient));
-                vec3 baseTop = vColor.rgb * (1.16 * baseLight) + vColor.rgb * pointLight * 1.05;
-                vec3 baseBot = vColor.rgb * (0.82 * baseLight) + vColor.rgb * pointLight * 0.88;
-                baseTop = mix(baseTop, max(baseTop, uFogColor * 0.90), 0.12 * (1.0 - uAmbient));
-                baseBot = mix(baseBot, max(baseBot, uFogColor * 0.75), 0.16 * (1.0 - uAmbient));
+                // 真实明暗反差：夜间未受照烟雾呈沉稳烟灰色（0.28..0.44），顶部受天光与散射照亮、底部带立体自阴影！
+                float baseLight = mix(0.32, 0.88, uAmbient) + vBlockLight * (0.28 * (1.0 - 0.75 * uAmbient));
+                vec3 baseTop = vColor.rgb * (1.06 * baseLight) + mix(vColor.rgb, vec3(1.0), 0.25) * pointLight * 0.85;
+                vec3 baseBot = vColor.rgb * (0.48 * baseLight) + vColor.rgb * pointLight * 0.55;
+                baseTop = mix(baseTop, max(baseTop, uFogColor * 0.65), 0.10 * (1.0 - uAmbient));
+                baseBot = mix(baseBot, max(baseBot, uFogColor * 0.45), 0.14 * (1.0 - uAmbient));
 
                 float transmittance = 1.0;
                 vec3 scattered = vec3(0.0);
-                vec3 drift = vec3(vSpin * 0.16, -0.20, -vSpin * 0.12) * uTime;
+                vec3 drift = vec3(vSpin * 0.24, -0.28, -vSpin * 0.18) * uTime;
                 vec3 seedOff = vec3(vSeed * 1.13, vSeed * 0.71, vSeed * 1.49);
-                float freq = 0.92 / max(0.60, pow(vRadius, 0.32));
+                float freq = 1.25 / max(0.55, pow(vRadius, 0.34));
 
                 for (int i = 0; i < 4; i++) {
                     float t = mix(tEnter, tExit, (float(i) + ign) / 4.0);
@@ -351,37 +361,49 @@ public final class IrisGroundEffectsRenderer {
                     if (r2 >= 1.0) {
                         continue;
                     }
-                    float radial = pow(1.0 - r2, 1.12);
+                    float radial = pow(1.0 - r2, 1.35);
                     vec3 pNoise = (p + uCamWorld) * freq + drift + seedOff;
-                    float w = noise3D(pNoise * 0.62) - 0.5;
-                    float n = fbm3D(pNoise + vec3(w * 1.3, -w * 0.9, w * 1.1));
+                    float w = noise3D(pNoise * 0.65) - 0.5;
+                    float n = fbm3D(pNoise + vec3(w * 1.5, -w * 1.1, w * 1.3));
 
-                    float cloud = smoothstep(erosion, min(0.98, erosion + 0.46), n + radial * 0.36);
+                    float cloud = smoothstep(erosion, min(0.98, erosion + 0.42), n + radial * 0.26);
                     float softWall = smoothstep(0.0, 0.24, tScene - t);
-                    float sigma = cloud * radial * softWall * vColor.a * (2.35 / max(0.60, vRadius));
+                    float sigma = cloud * radial * softWall * vColor.a * (1.15 / max(0.60, vRadius));
                     if (sigma <= 1.0e-4) {
                         continue;
                     }
 
-                    float heightFactor = clamp(local.y * 0.5 + 0.5 + (n - 0.5) * 0.40, 0.0, 1.0);
-                    vec3 sampleCol = mix(baseBot, baseTop, heightFactor);
+                    // 内部体积自阴影：浓核略暗、迎光边缘略亮，彻底凸显翻滚云团的 3D 凹凸纹理！
+                    float heightFactor = clamp(local.y * 0.52 + 0.48 + (n - 0.5) * 0.55, 0.0, 1.0);
+                    float internalShade = mix(1.08, 0.74, cloud * 0.65);
+                    vec3 sampleCol = mix(baseBot, baseTop, heightFactor) * internalShade;
                     if (uBeamCount > 0) {
-                        // 逐体素检测探照灯 / 汽车大灯光柱穿透，烟雾内部呈现真实的 3D 光柱切割！
                         sampleCol += vColor.rgb * evalBeamScatter(p, rayDir);
                     }
-                    sampleCol = sampleCol / (1.0 + 0.26 * sampleCol);
+                    // 严格保色物理限幅（<= 0.90）：彻底消灭核弹白球与屏幕过曝！
+                    float maxC = max(sampleCol.r, max(sampleCol.g, sampleCol.b));
+                    if (maxC > 0.001) {
+                        float mapped = 0.90 * (maxC / (0.78 + maxC));
+                        sampleCol *= mapped / maxC;
+                    }
                     float stepTrans = exp(-sigma * dt);
                     scattered += transmittance * sampleCol * (1.0 - stepTrans);
                     transmittance *= stepTrans;
-                    if (transmittance < 0.05) {
+                    if (transmittance < 0.08) {
                         break;
                     }
                 }
 
-                float outAlpha = clamp(1.0 - transmittance, 0.0, 0.80);
+                float rawAlpha = 1.0 - transmittance;
+                float outAlpha = clamp(rawAlpha, 0.0, 0.52);
                 if (outAlpha < 0.004) {
                     discard;
                 }
+                // 严格保持预乘 Alpha 合法（RGB <= outAlpha * 0.90），多层叠加绝不会越叠越亮发光！
+                if (rawAlpha > 1.0e-4) {
+                    scattered *= (outAlpha / rawAlpha);
+                }
+                scattered = min(scattered, vec3(outAlpha * 0.90));
                 fragColor = vec4(scattered, outAlpha);
             }
             """;
@@ -408,7 +430,14 @@ public final class IrisGroundEffectsRenderer {
                 if (c.a < 0.003) {
                     discard;
                 }
-                fragColor = c;
+                // 还原真实烟雾色并强制物理上限 + 柔和最大不透明度封顶（保留半透层次，绝不变成不透明实心白块！）
+                vec3 rgb = c.rgb / max(c.a, 1.0e-4);
+                float maxR = max(rgb.r, max(rgb.g, rgb.b));
+                if (maxR > 0.88) {
+                    rgb *= 0.88 / maxR;
+                }
+                float finalA = 0.82 * (1.0 - exp(-c.a * 1.55));
+                fragColor = vec4(rgb * finalA, finalA);
             }
             """;
 

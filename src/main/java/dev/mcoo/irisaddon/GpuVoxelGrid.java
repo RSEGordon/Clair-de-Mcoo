@@ -215,16 +215,39 @@ public final class GpuVoxelGrid {
      * uploaded to the GPU 3D texture (air 0, opaque 1, clear glass 2, stained glass 3..18,
      * water 19, baked 16³ model micro-voxels 20..4095). Used by the per-ray dynamic tracer.
      */
+    private int traceMinX, traceMinY, traceMinZ, traceMaxX, traceMaxY, traceMaxZ;
+    void startTraceBounds() {
+        traceMinX = traceMinY = traceMinZ = Integer.MAX_VALUE;
+        traceMaxX = traceMaxY = traceMaxZ = Integer.MIN_VALUE;
+    }
+
+    net.minecraft.world.phys.AABB traceBounds(net.minecraft.world.phys.AABB fallback) {
+        if (traceMinX > traceMaxX) return fallback;
+        return new net.minecraft.world.phys.AABB(traceMinX, traceMinY, traceMinZ,
+                traceMaxX + 1, traceMaxY + 1, traceMaxZ + 1).inflate(2).minmax(fallback);
+    }
+
     public int blockCodeAt(ClientLevel level, int x, int y, int z) {
         if (level == null) {
             return 0;
         }
+        traceMinX = Math.min(traceMinX,x); traceMaxX = Math.max(traceMaxX,x);
+        traceMinY = Math.min(traceMinY,y); traceMaxY = Math.max(traceMaxY,y);
+        traceMinZ = Math.min(traceMinZ,z); traceMaxZ = Math.max(traceMaxZ,z);
         mutablePos.set(x, y, z);
         BlockState state = level.getBlockState(mutablePos);
         return encode(level, state, x, y, z);
     }
 
     /** v1.11.0 CPU 侧 16×16×16 微体素查询（供 Milestone 2 动态光学射线复用）。 */
+    boolean intersectMicro(int code, int x, int y, int z, double ox, double oy, double oz,
+                           double dx, double dy, double dz, double start, double end,
+                           double nx, double ny, double nz, double[] out) {
+        return code >= FIRST_SHAPE_CODE && code <= MAX_SHAPE_CODE
+                && MicroVoxelRay.intersect(microVoxelRows, code, x,y,z, ox,oy,oz,
+                        dx,dy,dz, start,end, nx,ny,nz, out);
+    }
+
     public boolean isMicroVoxelSolid(int code, int mx, int my, int mz) {
         if (mx < 0 || mx >= MICRO_RES || my < 0 || my >= MICRO_RES
                 || mz < 0 || mz >= MICRO_RES) {
@@ -249,6 +272,8 @@ public final class GpuVoxelGrid {
     }
 
     private void invalidateModelCache() {
+        resetGeneration = ++modificationGeneration;
+        dirty.addAll(sections.values());
         blockStateMicroCode.clear();
     }
 
@@ -414,7 +439,8 @@ public final class GpuVoxelGrid {
         maxBlockX = minBlockX + SECTIONS_X * SECTION - 1;
         maxBlockY = minBlockY + windowSections * SECTION - 1;
         maxBlockZ = minBlockZ + SECTIONS_Z * SECTION - 1;
-        modificationGeneration++;
+        resetGeneration = ++modificationGeneration;
+        dirty.removeIf(section -> !section.inWindow(this));
         activeInstance = this;
         texelBaseX = minBlockX & (SIZE_X - 1);
         texelBaseY = minBlockY & (SIZE_Y - 1);
@@ -444,8 +470,8 @@ public final class GpuVoxelGrid {
             }
         }
         sortScratch.sort(Comparator.comparingLong(section -> section.distanceSq));
-        queue.addAll(sortScratch);
-        sortScratch.clear();
+        for (Section s : sortScratch) if (!s.uploaded) queue.addLast(s);
+        sweepCursor = 0;
         windowValid = true;
 
         if (!announcedWindow) {
@@ -463,12 +489,21 @@ public final class GpuVoxelGrid {
         long started = System.nanoTime();
         int visits = 0;
         int uploads = 0;
-        boolean rehashedAny = false;
+        // A small tick-limited audit catches updates from mods bypassing normal callbacks.
+        long tick = level.getGameTime();
+        if (queue.isEmpty() && tick != lastAuditTick && !sortScratch.isEmpty()) {
+            lastAuditTick = tick;
+            for (int i = 0; i < 16; i++) {
+                queue.addLast(sortScratch.get(sweepCursor++));
+                if (sweepCursor == sortScratch.size()) sweepCursor = 0;
+            }
+        }
         while (visits < MAX_VISITS_PER_FRAME && uploads < MAX_UPLOADS_PER_FRAME) {
             if (visits > 0 && System.nanoTime() - started > BUDGET_NANOS) {
                 break;
             }
-            Section section = queue.poll();
+            boolean forced = !dirty.isEmpty();
+            Section section = forced ? dirty.removeFirst() : queue.poll();
             if (section == null) {
                 break;
             }
@@ -476,9 +511,9 @@ public final class GpuVoxelGrid {
                 continue;
             }
             visits++;
-            rehashedAny = true;
+
             long hash = hashSection(level, section);
-            if (!section.uploaded || hash != section.hash) {
+            if (forced || !section.uploaded || hash != section.hash) {
                 if (uploadSection(level, section)) {
                     section.hash = hash;
                     section.uploaded = true;
@@ -488,19 +523,53 @@ public final class GpuVoxelGrid {
                 }
             }
         }
-        if (queue.isEmpty() && rehashedAny) {
-            // One full sweep done: re-arm the round-robin, nearest sections first.
-            rebuildQueueForSweep();
+        if (visits > 0) {
             lastSweepNanos = System.nanoTime() - started;
         }
     }
 
-    private void rebuildQueueForSweep() {
-        sortScratch.clear();
-        sortScratch.addAll(sections.values());
-        sortScratch.sort(Comparator.comparingLong(section -> section.distanceSq));
-        queue.addAll(sortScratch);
-        sortScratch.clear();
+    // ClientLevel callbacks and rendering run on the client thread. Coalesce block bursts.
+    private final java.util.LinkedHashSet<Section> dirty = new java.util.LinkedHashSet<>();
+    private int sweepCursor;
+    private long lastAuditTick = Long.MIN_VALUE;
+
+    public static void dirtyBlock(ClientLevel world, BlockPos pos) {
+        GpuVoxelGrid g = activeInstance;
+        if (g == null || g.level != world) return;
+        for (int x = (pos.getX()-1)>>4; x <= (pos.getX()+1)>>4; x++)
+            for (int y = (pos.getY()-1)>>4; y <= (pos.getY()+1)>>4; y++)
+                for (int z = (pos.getZ()-1)>>4; z <= (pos.getZ()+1)>>4; z++)
+                    g.markDirty(x,y,z);
+    }
+
+    public static void dirtyChunk(ClientLevel world, int x, int z) {
+        GpuVoxelGrid g = activeInstance;
+        if (g == null || g.level != world) return;
+        for (int y = g.minSectionY; y < g.minSectionY + g.windowSectionCount; y++)
+            g.markDirty(x,y,z);
+    }
+
+    private void markDirty(int x, int y, int z) {
+        Section section = sections.get(sectionKey(x,y,z));
+        if (section != null && dirty.add(section)) recordChange(section);
+    }
+
+    // A bounded journal makes unchanged frames O(1). Overflow and window shifts fail closed.
+    private final Section[] changes = new Section[1024];
+    private long resetGeneration;
+    private void recordChange(Section section) {
+        changes[(int)(++modificationGeneration & 1023)] = section;
+    }
+
+    boolean unchanged(long since, net.minecraft.world.phys.AABB bounds) {
+        if (since < resetGeneration || since > modificationGeneration
+                || modificationGeneration - since > changes.length) return false;
+        for (long i = since + 1; i <= modificationGeneration; i++) {
+            Section s = changes[(int)(i & 1023)];
+            int x = s.chunkX << 4, y = s.sectionY << 4, z = s.chunkZ << 4;
+            if (bounds.intersects(x,y,z,x+16,y+16,z+16)) return false;
+        }
+        return true;
     }
 
     /** 内容指纹：只用于“这一段的方块变了吗”，不要求密码学意义。 */
@@ -578,7 +647,7 @@ public final class GpuVoxelGrid {
         }
         uploadedSections++;
         uploadedBytes += SECTION * SECTION * SECTION * 2L;
-        modificationGeneration++;
+        recordChange(section);
         return true;
     }
 
@@ -939,6 +1008,8 @@ public final class GpuVoxelGrid {
     }
 
     private void resetWindow() {
+        dirty.clear();
+        resetGeneration = ++modificationGeneration;
         windowValid = false;
         if (activeInstance == this) {
             activeInstance = null;

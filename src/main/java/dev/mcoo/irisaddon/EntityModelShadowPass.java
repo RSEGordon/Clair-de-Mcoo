@@ -278,25 +278,8 @@ public final class EntityModelShadowPass {
      * inside {@code bounds} (and not excluded by {@code ignoreRootEntityId}) for CPU ray
      * intersection. Already-extracted triangles are reused; still zero GL work.
      */
-    public void captureEntitiesForBounds(ClientLevel level, AABB bounds,
-                                         double originX, double originY, double originZ,
-                                         int ignoreRootEntityId) {
-        if (level == null || bounds == null || !IrisAddonConfig.beamEntityOcclusionEnabled()) {
-            return;
-        }
-        if (!frameActive) {
-            beginFrame(Minecraft.getInstance(), level, BeamEntityOccluder.currentPartialTick());
-        }
-        List<Entity> entities;
-        try {
-            Vec3 origin = new Vec3(originX, originY, originZ);
-            float tick = partialTick;
-            entities = level.getEntities((Entity) null, bounds,
-                    entity -> BeamEntityOccluder.isBeamOccluder(
-                            entity, origin, ignoreRootEntityId, tick));
-        } catch (Throwable throwable) {
-            return;
-        }
+    public void captureEntities(ClientLevel level, List<Entity> entities) {
+        if (!frameActive) beginFrame(Minecraft.getInstance(), level, BeamEntityOccluder.currentPartialTick());
         if (entities == null || entities.isEmpty()) {
             return;
         }

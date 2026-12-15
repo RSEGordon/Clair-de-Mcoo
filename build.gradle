@@ -45,7 +45,7 @@ def resolveOptionalJar = { String prop, List<String> candidates, String glob ->
     if (override != null && !override.toString().isBlank()) {
         def f = file(override)
         if (!f.isFile()) {
-            throw new GradleException("[mcoo-light-iris-addon] -P${prop}=${override} does not exist")
+            throw new GradleException("[mcoo-radiance] -P${prop}=${override} does not exist")
         }
         return f
     }
@@ -97,27 +97,27 @@ dependencies {
 
     if (irisJar != null) {
         compileOnly files(irisJar)
-        logger.lifecycle("[mcoo-light-iris-addon] Iris compileOnly: ${irisJar}")
+        logger.lifecycle("[mcoo-radiance] Iris compileOnly: ${irisJar}")
     } else {
-        logger.warn("[mcoo-light-iris-addon] Iris jar not found (-Piris_jar=<path> to override)")
+        logger.warn("[mcoo-radiance] Iris jar not found (-Piris_jar=<path> to override)")
     }
     if (mcooLightsJar != null) {
         compileOnly files(mcooLightsJar)
-        logger.lifecycle("[mcoo-light-iris-addon] mcoo-lights-client compileOnly: ${mcooLightsJar}")
+        logger.lifecycle("[mcoo-radiance] mcoo-lights-client compileOnly: ${mcooLightsJar}")
     } else {
-        logger.warn("[mcoo-light-iris-addon] mcoo-lights-client jar not found (-Pmcoo_lights_jar=<path>)")
+        logger.warn("[mcoo-radiance] mcoo-lights-client jar not found (-Pmcoo_lights_jar=<path>)")
     }
     if (flymeJar != null) {
         compileOnly files(flymeJar)
-        logger.lifecycle("[mcoo-light-iris-addon] flymetothemcoo compileOnly: ${flymeJar}")
+        logger.lifecycle("[mcoo-radiance] flymetothemcoo compileOnly: ${flymeJar}")
     } else {
-        logger.warn("[mcoo-light-iris-addon] flymetothemcoo jar not found (-Pflymetothemcoo_jar=<path>)")
+        logger.warn("[mcoo-radiance] flymetothemcoo jar not found (-Pflymetothemcoo_jar=<path>)")
     }
     if (hioreJar != null) {
         compileOnly files(hioreJar)
-        logger.lifecycle("[mcoo-light-iris-addon] HiOre compileOnly: ${hioreJar}")
+        logger.lifecycle("[mcoo-radiance] HiOre compileOnly: ${hioreJar}")
     } else {
-        logger.warn("[mcoo-light-iris-addon] HiOre jar not found (-Phiore_jar=<path>)")
+        logger.warn("[mcoo-radiance] HiOre jar not found (-Phiore_jar=<path>)")
     }
 }
 
@@ -126,7 +126,7 @@ loom {
         client {
             // Isolated run directory: never touches the user's daily .minecraft.
             runDir = 'run'
-            configName = 'Mcoo Light Iris Addon Dev Client'
+            configName = 'Mcoo Radiance Dev Client'
         }
     }
 }
@@ -172,7 +172,7 @@ tasks.register('stageDevMods') {
                 into modsDir
                 rename { name }
             }
-            logger.lifecycle("[mcoo-light-iris-addon] run/mods <- ${name} (${jar})")
+            logger.lifecycle("[mcoo-radiance] run/mods <- ${name} (${jar})")
         }
     }
 }
@@ -215,3 +215,17 @@ jar {
         rename { "${it}_${project.base.archivesName.get()}" }
     }
 }
+
+sourceSets {
+    microCheck {
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+}
+tasks.register('microRayTest', JavaExec) {
+    dependsOn microCheckClasses
+    classpath = sourceSets.microCheck.runtimeClasspath
+    mainClass = 'dev.mcoo.irisaddon.MicroVoxelRayChecks'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+check.dependsOn microRayTest

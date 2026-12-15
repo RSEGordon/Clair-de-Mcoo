@@ -9,6 +9,7 @@
     "IrisRenderingPipelineMixin",
     "MinecraftIrisLifecycleMixin",
     "MinecraftTickIrisMixin",
+    "VoxelChangesMixin",
     "DisplayEntityRenderStateMixin",
     "DisplayRendererExtractMixin",
     "BlockDisplaySubmitMixin",

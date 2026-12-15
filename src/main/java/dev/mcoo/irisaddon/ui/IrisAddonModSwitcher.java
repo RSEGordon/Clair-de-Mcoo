@@ -32,7 +32,7 @@ public final class IrisAddonModSwitcher {
         try {
             HiOreScreenRegistry.register(new HiOreScreenRegistry.Entry(
                     SCREEN_ID,
-                    new LiteralText("Mcoo Light Iris"),
+                    new LiteralText("Mcoo Radiance"),
                     OreIcons.MENU,
                     null,
                     PRIORITY,

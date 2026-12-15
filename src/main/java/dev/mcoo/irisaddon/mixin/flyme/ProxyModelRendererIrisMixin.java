@@ -35,7 +35,7 @@ public abstract class ProxyModelRendererIrisMixin {
                 && IrisCompat.shadersActive()
                 && IrisAddonConfig.flymeEnabled()
                 && IrisAddonConfig.flymeTrailEnabled()) {
-            FlyMeLightBridge.recordWingtipTrails(state, poseStack);
+            FlyMeLightBridge.beginNozzles(state);
         }
     }
 
@@ -44,6 +44,7 @@ public abstract class ProxyModelRendererIrisMixin {
     private void mcooIris$endVehicle(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack,
                                      SubmitNodeCollector collector, CameraRenderState cameraState,
                                      CallbackInfo ci) {
+        FlyMeLightBridge.finishNozzles(state,poseStack);
         FlyMeLightBridge.setCurrentVehicleEntity(null);
     }
 }

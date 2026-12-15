@@ -3,7 +3,7 @@ package dev.mcoo.irisaddon;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.util.ArrayDeque;
-import java.util.HashMap;
+
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -63,7 +63,6 @@ public final class DynamicOpticalRayPass {
     private static final int MAX_SPLATS = 4096;
     private static final int MAX_SEGMENTS_PER_RAY = 48;
     private static final int MAX_TRACE_STEPS = 160;
-    private static final int MAX_MICRO_STEPS = 64;
     private static final int SEG_STRIDE = 16;
     private static final int SPLAT_STRIDE = 8;
     private static final int SEG_TEX_W = 256;
@@ -131,7 +130,11 @@ public final class DynamicOpticalRayPass {
     private int vaoBox = -1;
     private int vboBox = -1;
     private int vaoEmpty = -1;
+    private final float[] previousSegments = new float[segments.length];
+    private int segValid = -1;
     private int segTex = -1;
+    private final float[] previousSplats = new float[splats.length];
+    private int splatValid = -1;
     private int splatTex = -1;
     private int radianceFbo = -1;
     private int radianceTex = -1;
@@ -195,11 +198,9 @@ public final class DynamicOpticalRayPass {
     private static final int CACHE_REFRESH_INTERVAL = 40;
     private static final int CACHE_EVICT_AGE = 60;
     private static final boolean BENCH_LOG = Boolean.getBoolean("mcoo.irisaddon.benchLog");
-    private final Map<Long, CachedBeamTrace> beamCache = new HashMap<>();
+    private final Map<Long, CachedBeamTrace> beamCache = new java.util.LinkedHashMap<>(64, .75f, true);
     private ClientLevel cachedLevel;
     private int frameCounter;
-    private int cacheHitsFrame;
-    private int cacheMissesFrame;
     private long benchStartNanos;
     private int benchFrames;
     private long benchFrameTimeAccumNanos;
@@ -784,8 +785,6 @@ public final class DynamicOpticalRayPass {
         splatCount = 0;
         debugWaterSplats = 0;
         debugAllSplats = 0;
-        cacheHitsFrame = 0;
-        cacheMissesFrame = 0;
         frameCounter++;
         if ((frameCounter & 31) == 0 && !beamCache.isEmpty()) {
             Iterator<Map.Entry<Long, CachedBeamTrace>> it = beamCache.entrySet().iterator();
@@ -798,6 +797,7 @@ public final class DynamicOpticalRayPass {
     }
 
     private static final class CachedBeamTrace {
+        AABB dependencies;
         long voxelGen;
         long entityHash;
         int lastTracedFrame;
@@ -826,9 +826,16 @@ public final class DynamicOpticalRayPass {
         h = mixHash(h, Math.round(beam.baseB() * 1000.0f));
         h = mixHash(h, Math.round(beam.brightness() * 1000.0f));
         h = mixHash(h, Math.round(IrisAddonConfig.beamIntensity() * 1000.0f));
+        h = mixHash(h, LabMaterials.key());
         h = mixHash(h, rayCount);
         h = mixHash(h, Math.round(edgeSharpness * 1000.0f));
         h = mixHash(h, surfaceLightEnabled ? 1L : 0L);
+        h = mixHash(h, Float.floatToIntBits(beam.aspectY()));
+        h = mixHash(h, Float.floatToIntBits(beam.totalRange()));
+        h = mixHash(h, Float.floatToIntBits(beam.normOverride()));
+        h = mixHash(h, java.util.Objects.hashCode(beam.sideHint()));
+        h = mixHash(h, Float.floatToIntBits(IrisAddonConfig.beamSurfaceLightIntensity()));
+        h = mixHash(h, IrisAddonConfig.beamEntityOcclusionEnabled() ? 1 : 0);
         h = mixHash(h, beam.ignoreRootEntityId());
         return h;
     }
@@ -837,19 +844,7 @@ public final class DynamicOpticalRayPass {
         return (h ^ v) * 0x100000001B3L;
     }
 
-    private static long computeEntityPoseHash(ClientLevel level, AABB bounds, int ignoreRoot) {
-        if (!IrisAddonConfig.beamEntityOcclusionEnabled() || level == null) {
-            return 0L;
-        }
-        List<Entity> list = level.getEntities((Entity) null, bounds, e -> {
-            if (e == null || e.isRemoved() || e.isSpectator() || e.isInvisible()) {
-                return false;
-            }
-            if (e instanceof Display || e instanceof Interaction) {
-                return false;
-            }
-            return ignoreRoot < 0 || e.getRootVehicle().getId() != ignoreRoot;
-        });
+    private static long computeEntityPoseHash(List<Entity> list) {
         if (list.isEmpty()) {
             return 0L;
         }
@@ -896,6 +891,23 @@ public final class DynamicOpticalRayPass {
         }
     }
 
+    boolean segmentBudgetFull() {
+        return segmentCount >= MAX_SEGMENTS;
+    }
+
+    void traceSecondary(VolumetricBeam beam, ClientLevel level, GpuVoxelGrid grid,
+                        EntityModelShadowPass shadows, Vec3 eye) {
+        if (!needsDynamicOptics(beam, level, grid)) return;
+        int segmentsBefore = segmentCount, splatsBefore = splatCount;
+        try {
+            traceBeam(beam, level, grid, shadows, eye);
+        } catch (RuntimeException failure) {
+            segmentCount = segmentsBefore;
+            splatCount = splatsBefore;
+            throw failure;
+        }
+    }
+
     public boolean hasGeometry() {
         return segmentCount > 0 || splatCount > 0;
     }
@@ -914,9 +926,36 @@ public final class DynamicOpticalRayPass {
      * block (metallic / quartz / smooth-polished, including slabs and stairs). Normal lights
      * and aircraft beams in open air take the 100% unchanged fast GPU cone path.
      */
-    public static boolean needsDynamicOptics(VolumetricBeam beam, ClientLevel level,
+    private record Probe(long generation, int frame, boolean result, AABB bounds) {}
+    private final java.util.LinkedHashMap<Long,Probe> probes = new java.util.LinkedHashMap<>(128,.75f,true);
+    private long probeHits, probeMisses, traceHits, traceMisses;
+    GpuBeamOcclusionPass mapStats;
+
+    public boolean needsDynamicOptics(VolumetricBeam beam, ClientLevel level, GpuVoxelGrid grid) {
+        if (level != cachedLevel) {
+            probes.clear();
+            beamCache.clear();
+            cachedLevel = level;
+        }
+        if (grid == null || !grid.isReady()) return probeOptics(beam,level,grid);
+        long key = computeBeamKey(beam,0,0,false);
+        Probe old = probes.get(key);
+        if (old != null && frameCounter - old.frame() < 32 + (key & 15)
+                && grid.unchanged(old.generation(),old.bounds())) {
+            probeHits++;
+            return old.result();
+        }
+        probeMisses++;
+        boolean result = probeOptics(beam,level,grid);
+        if (old == null && probes.size() >= 128) probes.pollFirstEntry();
+        probes.put(key,new Probe(grid.modificationGeneration(),frameCounter,result,
+                BeamEntityOccluder.coneBounds(beam).inflate(2)));
+        return result;
+    }
+
+    private static boolean probeOptics(VolumetricBeam beam, ClientLevel level,
                                              GpuVoxelGrid voxelGrid) {
-        if (beam == null || level == null || !IrisAddonConfig.beamRefractionEnabled()) {
+        if (beam == null || level == null || !(IrisAddonConfig.beamRefractionEnabled() || IrisAddonConfig.reflection())) {
             return false;
         }
         float brightness = beam.brightness();
@@ -1036,6 +1075,10 @@ public final class DynamicOpticalRayPass {
                     }
                     sectionBudget--;
                     PalettedContainer<BlockState> states = section.getStates();
+                    if (!states.maybeHas(state -> !state.isAir() && (
+                            state.getFluidState().is(FluidTags.WATER)
+                            || BeamRefractionHelper.glassCode(state.getBlock()) != 0
+                            || reflective(state)))) continue;
                     int baseX = sx << 4;
                     int baseY = sy << 4;
                     int baseZ = sz << 4;
@@ -1046,15 +1089,14 @@ public final class DynamicOpticalRayPass {
                                 if (state.isAir()) {
                                     continue;
                                 }
-                                if (!state.getFluidState().isEmpty()
+                                if (IrisAddonConfig.beamRefractionEnabled() && !state.getFluidState().isEmpty()
                                         && state.getFluidState().is(FluidTags.WATER)) {
                                     return true;
                                 }
-                                if (BeamRefractionHelper.glassCode(state.getBlock()) != 0) {
+                                if (IrisAddonConfig.beamRefractionEnabled() && BeamRefractionHelper.glassCode(state.getBlock()) != 0) {
                                     return true;
                                 }
-                                if (BeamRefractionHelper.specularProps(state.getBlock())
-                                        .reflectivity() > 0.0f) {
+                                if (reflective(state)) {
                                     double cx = baseX + x + 0.5 - originX;
                                     double cy = baseY + y + 0.5 - originY;
                                     double cz = baseZ + z + 0.5 - originZ;
@@ -1096,7 +1138,7 @@ public final class DynamicOpticalRayPass {
             return true;
         }
         if (code == 1) {
-            return specular(level, cellX, cellY, cellZ) > 0.0f;
+            return reflective(level.getBlockState(new BlockPos(cellX, cellY, cellZ)));
         }
         int stepX = dx > 0.0 ? 1 : (dx < 0.0 ? -1 : 0);
         int stepY = dy > 0.0 ? 1 : (dy < 0.0 ? -1 : 0);
@@ -1121,10 +1163,10 @@ public final class DynamicOpticalRayPass {
             double tExitCell = Math.min(tMaxX, Math.min(tMaxY, tMaxZ));
             double limit = Math.min(tExitCell, maxDist);
             if (code >= 20) {
-                if (intersectMicro(voxelGrid, code, cellX, cellY, cellZ,
+                if (voxelGrid != null && voxelGrid.intersectMicro(code, cellX, cellY, cellZ,
                         ox, oy, oz, dx, dy, dz, cellEnterT, limit,
                         entryNx, entryNy, entryNz, microOut)) {
-                    return specular(level, cellX, cellY, cellZ) > 0.0f;
+                    return reflective(level.getBlockState(new BlockPos(cellX, cellY, cellZ)));
                 }
             }
             if (tExitCell >= maxDist) {
@@ -1160,7 +1202,7 @@ public final class DynamicOpticalRayPass {
                 return true;
             }
             if (code == 1) {
-                return specular(level, cellX, cellY, cellZ) > 0.0f;
+                return reflective(level.getBlockState(new BlockPos(cellX, cellY, cellZ)));
             }
             if (code >= 20) {
                 cellEnterT = nextT;
@@ -1198,19 +1240,27 @@ public final class DynamicOpticalRayPass {
         boolean surfEnabledCfg = IrisAddonConfig.beamSurfaceLightEnabled();
         long voxelGen = voxelGrid.modificationGeneration();
         AABB entityBounds = BeamEntityOccluder.coneBounds(beam).inflate(8.0);
-        long entityHash = computeEntityPoseHash(level, entityBounds, beam.ignoreRootEntityId());
+        Vec3 origin = new Vec3(beam.originX(), beam.originY(), beam.originZ());
+        float tick = BeamEntityOccluder.currentPartialTick();
+        List<Entity> occluders = IrisAddonConfig.beamEntityOcclusionEnabled()
+                ? level.getEntities((Entity)null, entityBounds, e ->
+                    BeamEntityOccluder.isBeamOccluder(e,origin,beam.ignoreRootEntityId(),tick))
+                : List.of();
+        long entityHash = computeEntityPoseHash(occluders);
         long beamKey = computeBeamKey(beam, rayCountCfg, edgeSharpCfg, surfEnabledCfg);
         CachedBeamTrace cached = beamCache.get(beamKey);
         if (cached != null
-                && cached.voxelGen == voxelGen
+                && voxelGrid.unchanged(cached.voxelGen, cached.dependencies)
                 && cached.entityHash == entityHash
-                && (frameCounter - cached.lastTracedFrame) < CACHE_REFRESH_INTERVAL) {
+                && (frameCounter - cached.lastTracedFrame) < CACHE_REFRESH_INTERVAL - (beamKey & 7)) {
+            cached.voxelGen = voxelGen;
             cached.lastUsedFrame = frameCounter;
             replayCached(cached);
-            cacheHitsFrame++;
+            traceHits++;
             return;
         }
-        cacheMissesFrame++;
+        traceMisses++;
+        voxelGrid.startTraceBounds();
         int segStartIdx = segmentCount;
         int splatStartIdx = splatCount;
 
@@ -1244,9 +1294,7 @@ public final class DynamicOpticalRayPass {
 
         // Capture all real animated entity model triangles along the beam region.
         if (c.entities != null && IrisAddonConfig.beamEntityOcclusionEnabled()) {
-            AABB bounds = BeamEntityOccluder.coneBounds(beam).inflate(8.0);
-            c.entities.captureEntitiesForBounds(level, bounds, beam.originX(), beam.originY(),
-                    beam.originZ(), c.ignoreRoot);
+            c.entities.captureEntities(level, occluders);
         }
 
         Vector3f axis = c.axis;
@@ -1329,9 +1377,14 @@ public final class DynamicOpticalRayPass {
         int addedSegs = segmentCount - segStartIdx;
         int addedSplats = splatCount - splatStartIdx;
         if (beamCache.size() >= MAX_CACHED_BEAMS && !beamCache.containsKey(beamKey)) {
-            beamCache.clear();
+            beamCache.remove(beamCache.keySet().iterator().next());
         }
         CachedBeamTrace store = cached != null ? cached : new CachedBeamTrace();
+        store.dependencies = voxelGrid.traceBounds(entityBounds);
+        if (segmentCount >= MAX_SEGMENTS || splatCount >= MAX_SPLATS) {
+            beamCache.remove(beamKey);
+            return; // Never cache a partial trace after exhausting the frame budget.
+        }
         store.voxelGen = voxelGen;
         store.entityHash = entityHash;
         store.lastTracedFrame = frameCounter;
@@ -1509,7 +1562,7 @@ public final class DynamicOpticalRayPass {
                 }
             }
             if (code >= 20) {
-                if (intersectMicro(c.grid, code, cellX, cellY, cellZ,
+                if (c.grid.intersectMicro(code, cellX, cellY, cellZ,
                         ox, oy, oz, dx, dy, dz, cellEnterT, limit,
                         entryNx, entryNy, entryNz, microOut)) {
                     double tHit = microOut[0];
@@ -1712,7 +1765,20 @@ public final class DynamicOpticalRayPass {
         double pHx = ox + dx * hitT;
         double pHy = oy + dy * hitT;
         double pHz = oz + dz * hitT;
-        SpecularInfo spec = specularBlock(c.level, c.grid, cellX, cellY, cellZ);
+        SpecularInfo spec = SpecularInfo.NONE;
+        double surfaceX=nx, surfaceY=ny, surfaceZ=nz;
+        if (IrisAddonConfig.reflection() && energy > .03f && bounce < MAX_BOUNCES) {
+            BlockState state = c.level.getBlockState(tracePosSet(cellX,cellY,cellZ));
+            if (!IrisAddonConfig.pbr() || IrisAddonConfig.fallback())
+                spec = specularInfo(BeamRefractionHelper.specularProps(state.getBlock()));
+            double footprint = Math.min(.125, (pathBase+hitT)*c.tanHalf / Math.sqrt(c.rayCount));
+            PbrOptics.Sample material = LabMaterials.sample(state,pHx-cellX,pHy-cellY,pHz-cellZ,
+                    nx,ny,nz,dx,dy,dz,footprint,spec.reflectivity);
+            if (material != null) {
+                spec = new SpecularInfo(material.energy(),material.red(),material.green(),material.blue());
+                nx=material.nx(); ny=material.ny(); nz=material.nz();
+            }
+        }
         boolean canReflect = spec.reflectivity > 0.0f && bounce < MAX_BOUNCES && energy > 0.03f;
         double pathEnd = pathBase + hitT;
         if (bounce > 0) {
@@ -1753,21 +1819,20 @@ public final class DynamicOpticalRayPass {
         float nr = clamp01(cr * spec.tintR);
         float ng = clamp01(cg * spec.tintG);
         float nb = clamp01(cb * spec.tintB);
-        if (inGlass) {
-            RayState ns = makeState(pHx + rdx * 0.015, pHy + rdy * 0.015, pHz + rdz * 0.015,
-                    rdx, rdy, rdz, pathEnd + 0.015, s.remainingRange - hitT - 0.015,
-                    nr, ng, nb, energy * spec.reflectivity, bounce + 1,
-                    inWater, true, glassNx, glassNy, glassNz, hadGlassTir, glassTinted,
-                    s.rayIndex, s.weight, false);
-            stack.addLast(ns);
-        } else {
-            RayState ns = makeState(pHx + rdx * 0.015, pHy + rdy * 0.015, pHz + rdz * 0.015,
-                    rdx, rdy, rdz, pathEnd + 0.015, s.remainingRange - hitT - 0.015,
-                    nr, ng, nb, energy * spec.reflectivity * 0.88f, bounce + 1,
-                    inWater, false, 0.0f, 0.0f, 0.0f, false, glassTinted,
-                    s.rayIndex, s.weight, false);
-            stack.addLast(ns);
-        }
+        // A grazing bounce must start outside the struck face without jumping across
+        // a nearby perpendicular riser. The previous 0.015 push could skip that second hit.
+        double offset = code >= 20 ? 1.0e-5 : 0.015;
+        double lift = code >= 20 ? 2.0e-6 : 0.0;
+        double remaining = s.remainingRange - hitT - offset;
+        if (remaining <= 0) return;
+        RayState ns = makeState(pHx + rdx * offset + surfaceX * lift,
+                pHy + rdy * offset + surfaceY * lift, pHz + rdz * offset + surfaceZ * lift,
+                rdx, rdy, rdz, pathEnd + offset, remaining,
+                nr, ng, nb, energy * spec.reflectivity * (inGlass ? 1.0f : 0.88f), bounce + 1,
+                inWater, inGlass, inGlass ? glassNx : 0, inGlass ? glassNy : 0,
+                inGlass ? glassNz : 0, inGlass && hadGlassTir, glassTinted,
+                s.rayIndex, s.weight, false);
+        stack.addLast(ns);
     }
 
     /**
@@ -2186,19 +2251,10 @@ public final class DynamicOpticalRayPass {
     private static int blockCode(ClientLevel level, GpuVoxelGrid grid,
                                  int x, int y, int z) {
         if (grid != null) {
-            return grid.blockCodeAt(level, x, y, z);
+            int value = grid.blockCodeAt(level, x, y, z);
+            return value >= 2 && value <= 19 && !IrisAddonConfig.beamRefractionEnabled() ? 0 : value;
         }
         return 0;
-    }
-
-    private SpecularInfo specularBlock(ClientLevel level, GpuVoxelGrid grid,
-                                       int x, int y, int z) {
-        try {
-            BlockState state = level.getBlockState(tracePosSet(x, y, z));
-            return specularInfo(BeamRefractionHelper.specularProps(state.getBlock()));
-        } catch (Throwable ignored) {
-            return SpecularInfo.NONE;
-        }
     }
 
     private final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
@@ -2208,14 +2264,10 @@ public final class DynamicOpticalRayPass {
         return scratchPos;
     }
 
-    private static float specular(ClientLevel level, int x, int y, int z) {
-        try {
-            BlockPos pos = new BlockPos(x, y, z);
-            BlockState state = level.getBlockState(pos);
-            return BeamRefractionHelper.specularProps(state.getBlock()).reflectivity();
-        } catch (Throwable ignored) {
-            return 0.0f;
-        }
+    private static boolean reflective(BlockState state) {
+        return IrisAddonConfig.reflection() && (LabMaterials.candidate(state)
+                || ((!IrisAddonConfig.pbr() || IrisAddonConfig.fallback())
+                && BeamRefractionHelper.specularProps(state.getBlock()).reflectivity() > 0));
     }
 
     private static final class SpecularInfo {
@@ -2238,120 +2290,6 @@ public final class DynamicOpticalRayPass {
             return SpecularInfo.NONE;
         }
         return new SpecularInfo(props.reflectivity(), props.tintR(), props.tintG(), props.tintB());
-    }
-
-    private static boolean intersectMicro(GpuVoxelGrid grid, int code,
-                                          int cellX, int cellY, int cellZ,
-                                          double ox, double oy, double oz,
-                                          double dx, double dy, double dz,
-                                          double tStart, double tEnd,
-                                          double entryNx, double entryNy, double entryNz,
-                                          double[] out) {
-        if (grid == null || !(tEnd >= tStart - 1.0e-6)) {
-            return false;
-        }
-        double eps = 1.0e-3;
-        double tt = tStart + eps;
-        double lx = (ox + dx * tt - cellX) * 16.0;
-        double ly = (oy + dy * tt - cellY) * 16.0;
-        double lz = (oz + dz * tt - cellZ) * 16.0;
-        if (lx < 0.0) lx = 0.0001;
-        if (ly < 0.0) ly = 0.0001;
-        if (lz < 0.0) lz = 0.0001;
-        if (lx > 15.9999) lx = 15.9999;
-        if (ly > 15.9999) ly = 15.9999;
-        if (lz > 15.9999) lz = 15.9999;
-        int mx = Math.max(0, Math.min(15, (int) Math.floor(lx)));
-        int my = Math.max(0, Math.min(15, (int) Math.floor(ly)));
-        int mz = Math.max(0, Math.min(15, (int) Math.floor(lz)));
-        int stepX = dx > 0.0 ? 1 : (dx < 0.0 ? -1 : 0);
-        int stepY = dy > 0.0 ? 1 : (dy < 0.0 ? -1 : 0);
-        int stepZ = dz > 0.0 ? 1 : (dz < 0.0 ? -1 : 0);
-        double vx = dx * 16.0;
-        double vy = dy * 16.0;
-        double vz = dz * 16.0;
-        double tDeltaX = Math.abs(vx) > 1.0e-12 ? Math.abs(1.0 / vx) : Double.POSITIVE_INFINITY;
-        double tDeltaY = Math.abs(vy) > 1.0e-12 ? Math.abs(1.0 / vy) : Double.POSITIVE_INFINITY;
-        double tDeltaZ = Math.abs(vz) > 1.0e-12 ? Math.abs(1.0 / vz) : Double.POSITIVE_INFINITY;
-        double tMaxX = Math.abs(vx) > 1.0e-12
-                ? (((vx > 0.0) ? (mx + 1.0) : (double) mx) - lx) / vx
-                : Double.POSITIVE_INFINITY;
-        double tMaxY = Math.abs(vy) > 1.0e-12
-                ? (((vy > 0.0) ? (my + 1.0) : (double) my) - ly) / vy
-                : Double.POSITIVE_INFINITY;
-        double tMaxZ = Math.abs(vz) > 1.0e-12
-                ? (((vz > 0.0) ? (mz + 1.0) : (double) mz) - lz) / vz
-                : Double.POSITIVE_INFINITY;
-        double tCur = tt;
-        boolean first = true;
-        int lastAxis = -1;
-        int lastStep = 0;
-        for (int step = 0; step < MAX_MICRO_STEPS; step++) {
-            if (mx < 0 || mx > 15 || my < 0 || my > 15 || mz < 0 || mz > 15) {
-                return false;
-            }
-            if (grid.isMicroVoxelSolid(code, mx, my, mz)) {
-                double hitT;
-                if (first) {
-                    hitT = tStart;
-                } else {
-                    hitT = tCur;
-                }
-                if (hitT <= tEnd + 1.0e-6) {
-                    out[0] = hitT;
-                    if (first) {
-                        out[1] = entryNx;
-                        out[2] = entryNy;
-                        out[3] = entryNz;
-                    } else {
-                        double nx = 0.0;
-                        double ny = 0.0;
-                        double nz = 0.0;
-                        if (lastAxis == 0) nx = -lastStep;
-                        else if (lastAxis == 1) ny = -lastStep;
-                        else if (lastAxis == 2) nz = -lastStep;
-                        out[1] = nx;
-                        out[2] = ny;
-                        out[3] = nz;
-                    }
-                    return true;
-                }
-                return false;
-            }
-            double tNext;
-            int axis;
-            int stepSign;
-            if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
-                axis = 0;
-                stepSign = stepX;
-                tNext = tMaxX;
-                tMaxX += tDeltaX;
-                mx += stepX;
-            } else if (tMaxY <= tMaxZ) {
-                axis = 1;
-                stepSign = stepY;
-                tNext = tMaxY;
-                tMaxY += tDeltaY;
-                my += stepY;
-            } else {
-                axis = 2;
-                stepSign = stepZ;
-                tNext = tMaxZ;
-                tMaxZ += tDeltaZ;
-                mz += stepZ;
-            }
-            if (!Double.isFinite(tNext)) {
-                return false;
-            }
-            tCur += tNext;
-            if (tCur > tEnd + 1.0e-6) {
-                return false;
-            }
-            lastAxis = axis;
-            lastStep = stepSign;
-            first = false;
-        }
-        return false;
     }
 
     private static double waterSurfaceT(ClientLevel level, int x, int y, int z,
@@ -2558,7 +2496,9 @@ public final class DynamicOpticalRayPass {
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
 
+            segValid = -1;
             segTex = createDataTexture("mcoo_dyn_seg", SEG_TEX_W, SEG_TEX_H);
+            splatValid = -1;
             splatTex = createDataTexture("mcoo_dyn_splat", SPLAT_TEX_W, SPLAT_TEX_H);
             initialized = true;
             LOGGER.info("DynamicOpticalRayPass 已就绪：2 张 RGBA32F 数据纹理（{}×{} 段 / {}×{} 光斑），"
@@ -2704,18 +2644,17 @@ public final class DynamicOpticalRayPass {
         int floats = segmentCount * SEG_STRIDE;
         int rows = (floats + 1023) / 1024;
         int limit = rows * 1024;
-        segUpload.clear();
-        segUpload.put(segments, 0, floats);
-        for (int i = floats; i < limit; i++) {
-            segUpload.put(0.0f);
-        }
-        segUpload.flip();
         GlStateManager._activeTexture(GL13.GL_TEXTURE1);
         GlStateManager._bindTexture(0);
         GlStateManager._bindTexture(segTex);
+        if (segValid == floats && java.util.Arrays.equals(segments,0,floats,previousSegments,0,floats)) return;
+        segUpload.clear();
+        segUpload.put(segments, 0, limit).flip();
         resetUnpackState();
         GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, SEG_TEX_W, rows,
                 GL11.GL_RGBA, GL11.GL_FLOAT, segUpload);
+        System.arraycopy(segments,0,previousSegments,0,floats);
+        segValid = floats;
         GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
     }
 
@@ -2723,18 +2662,17 @@ public final class DynamicOpticalRayPass {
         int floats = splatCount * SPLAT_STRIDE;
         int rows = (floats + 1023) / 1024;
         int limit = rows * 1024;
-        splatUpload.clear();
-        splatUpload.put(splats, 0, floats);
-        for (int i = floats; i < limit; i++) {
-            splatUpload.put(0.0f);
-        }
-        splatUpload.flip();
         GlStateManager._activeTexture(GL13.GL_TEXTURE2);
         GlStateManager._bindTexture(0);
         GlStateManager._bindTexture(splatTex);
+        if (splatValid == floats && java.util.Arrays.equals(splats,0,floats,previousSplats,0,floats)) return;
+        splatUpload.clear();
+        splatUpload.put(splats, 0, limit).flip();
         resetUnpackState();
         GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, SPLAT_TEX_W, rows,
                 GL11.GL_RGBA, GL11.GL_FLOAT, splatUpload);
+        System.arraycopy(splats,0,previousSplats,0,floats);
+        splatValid = floats;
         GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
     }
 
@@ -2944,11 +2882,13 @@ public final class DynamicOpticalRayPass {
                     Minecraft mc = Minecraft.getInstance();
                     int mcFps = mc != null ? mc.getFps() : (int) Math.round(1000.0 / Math.max(0.1, avgMs));
                     LOGGER.info("[BENCH] fps={} avgFrameMs={} dynSegs={} dynSplats={} "
-                                    + "cacheHits={} cacheMisses={} halfTarget={}x{} full={}x{}",
+                                    + "traceHits={} traceMisses={} probeHits={} probeMisses={} {} {} halfTarget={}x{} full={}x{}",
                             mcFps, String.format(java.util.Locale.ROOT, "%.2f", avgMs),
-                            segmentCount, splatCount, cacheHitsFrame, cacheMissesFrame,
+                            segmentCount, splatCount, traceHits, traceMisses, probeHits, probeMisses,
+                            mapStats == null ? "" : mapStats.drainStats(), LabMaterials.stats(),
                             halfW, halfH, width, height);
                     benchStartNanos = now;
+                    traceHits = traceMisses = probeHits = probeMisses = 0;
                     benchFrames = 0;
                     benchFrameTimeAccumNanos = 0L;
                 }
@@ -3030,6 +2970,9 @@ public final class DynamicOpticalRayPass {
     }
 
     public void destroy() {
+        probes.clear();
+        beamCache.clear();
+        cachedLevel = null;
         if (programCapsule > 0) {
             try { GlStateManager.glDeleteProgram(programCapsule); } catch (Throwable ignored) { }
         }

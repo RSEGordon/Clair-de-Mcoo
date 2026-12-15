@@ -90,6 +90,17 @@ public final class IrisAddonConfig {
     /** Round 4: analytic entity (player/mob/vehicle) ray occlusion for beams (GPU + CPU). */
     private static volatile boolean beamEntityOcclusionEnabled = true;
     // ---- v1.10.0: water/glass Snell refraction + underwater volumetric scattering/caustics ----
+    private static volatile boolean reflection = true;
+    private static volatile boolean pbr = true;
+    private static volatile boolean forceLab = false;
+    private static volatile boolean normals = true;
+    private static volatile float normalStrength = 1.0f;
+    private static volatile boolean roughness = true;
+    private static volatile boolean beamMirror = true;
+    private static volatile boolean metalTint = true;
+    private static volatile boolean fresnel = true;
+    private static volatile boolean height = false;
+    private static volatile boolean fallback = true;
     private static volatile boolean beamRefractionEnabled = true;
     private static volatile float beamWaterScatterBoost = 1.65f;
     /** v1.12.0: per-ray dynamic optical engine ray count (64 / 144 / 256). */
@@ -125,6 +136,9 @@ public final class IrisAddonConfig {
     private static volatile float flymeFlareIntensity = 1.0f;
     private static volatile float flymeFlareScale = 1.0f;
     // ---- v1.6.0 / v1.7.0: GPU volumetric wingtip vortex -> billowing contrail cloud ----
+    private static volatile boolean wingVapor = true;
+    public static boolean wingVapor() { return wingVapor; }
+    public static void setWingVapor(boolean value) { wingVapor = value; }
     private static volatile boolean flymeTrailEnabled = true;
     private static volatile float flymeTrailIntensity = 1.0f;
     private static volatile float flymeTrailWidth = 1.0f;
@@ -282,6 +296,28 @@ public final class IrisAddonConfig {
     }
 
     /** v1.10.0: 水体 / 玻璃斯涅尔折射与菲涅尔反射是否启用。 */
+    public static boolean reflection() { return reflection; }
+    public static void setReflection(boolean value) { reflection = value; }
+    public static boolean pbr() { return pbr; }
+    public static void setPbr(boolean value) { pbr = value; }
+    public static boolean forceLab() { return forceLab; }
+    public static void setForceLab(boolean value) { forceLab = value; }
+    public static boolean normals() { return normals; }
+    public static void setNormals(boolean value) { normals = value; }
+    public static float normalStrength() { return normalStrength; }
+    public static void setNormalStrength(float value) { normalStrength = clamp(value,0f,2f,1f); }
+    public static boolean roughness() { return roughness; }
+    public static boolean beamMirror() { return beamMirror; }
+    public static void setRoughness(boolean value) { roughness = value; }
+    public static void setBeamMirror(boolean value) { beamMirror = value; }
+    public static boolean metalTint() { return metalTint; }
+    public static void setMetalTint(boolean value) { metalTint = value; }
+    public static boolean fresnel() { return fresnel; }
+    public static void setFresnel(boolean value) { fresnel = value; }
+    public static boolean height() { return height; }
+    public static void setHeight(boolean value) { height = value; }
+    public static boolean fallback() { return fallback; }
+    public static void setFallback(boolean value) { fallback = value; }
     public static boolean beamRefractionEnabled() {
         return beamRefractionEnabled;
     }
@@ -583,6 +619,17 @@ public final class IrisAddonConfig {
         beamSurfaceLightIntensity = clamp(
                 parseFloat(values.get(KEY_BEAM_SURFACE_LIGHT_INTENSITY), 1.0f), 0.0f, 3.0f, 1.0f);
         beamEntityOcclusionEnabled = parseBoolean(values.get(KEY_BEAM_ENTITY_OCCLUSION), true);
+        setReflection(parseBoolean(values.get("optics.reflection"), true));
+        setPbr(parseBoolean(values.get("optics.pbr"), true));
+        setForceLab(parseBoolean(values.get("optics.forceLab"), false));
+        setNormals(parseBoolean(values.get("optics.normals"), true));
+        setNormalStrength(parseFloat(values.get("optics.normalStrength"), 1.0f));
+        setRoughness(parseBoolean(values.get("optics.roughness"), true));
+        setBeamMirror(parseBoolean(values.get("optics.beamMirror"), true));
+        setMetalTint(parseBoolean(values.get("optics.metalTint"), true));
+        setFresnel(parseBoolean(values.get("optics.fresnel"), true));
+        setHeight(parseBoolean(values.get("optics.height"), false));
+        setFallback(parseBoolean(values.get("optics.fallback"), true));
         beamRefractionEnabled = parseBoolean(values.get(KEY_BEAM_REFRACTION_ENABLED), true);
         beamWaterScatterBoost = clamp(
                 parseFloat(values.get(KEY_BEAM_WATER_SCATTER_BOOST), 1.65f), 1.0f, 3.5f, 1.65f);
@@ -611,6 +658,7 @@ public final class IrisAddonConfig {
         flymeBeamIntensity = clamp(parseFloat(values.get(KEY_FLYME_BEAM_INTENSITY), 1.0f), 0.0f, 8.0f, 1.0f);
         flymeFlareIntensity = clamp(parseFloat(values.get(KEY_FLYME_FLARE_INTENSITY), 1.0f), 0.0f, 8.0f, 1.0f);
         flymeFlareScale = clamp(parseFloat(values.get(KEY_FLYME_FLARE_SCALE), 1.0f), 0.25f, 4.0f, 1.0f);
+        wingVapor = parseBoolean(values.get("flyme.wingVapor"), true);
         flymeTrailEnabled = parseBoolean(values.get(KEY_FLYME_TRAIL_ENABLED), true);
         flymeTrailIntensity = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_INTENSITY), 1.0f), 0.20f, 2.50f, 1.0f);
         flymeTrailWidth = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_WIDTH), 1.0f), 0.40f, 2.50f, 1.0f);
@@ -628,6 +676,17 @@ public final class IrisAddonConfig {
         beamSurfaceLightEnabled = true;
         beamSurfaceLightIntensity = 1.0f;
         beamEntityOcclusionEnabled = true;
+        reflection = true;
+        pbr = true;
+        forceLab = false;
+        normals = true;
+        normalStrength = 1.0f;
+        roughness = true;
+        beamMirror = true;
+        metalTint = true;
+        fresnel = true;
+        height = false;
+        fallback = true;
         beamRefractionEnabled = true;
         beamWaterScatterBoost = 1.65f;
         beamOpticalRays = DEFAULT_OPTICAL_RAYS;
@@ -650,6 +709,7 @@ public final class IrisAddonConfig {
         flymeBeamIntensity = 1.0f;
         flymeFlareIntensity = 1.0f;
         flymeFlareScale = 1.0f;
+        wingVapor = true;
         flymeTrailEnabled = true;
         flymeTrailIntensity = 1.0f;
         flymeTrailWidth = 1.0f;
@@ -660,7 +720,7 @@ public final class IrisAddonConfig {
     private static void writeFile(Path path) throws IOException {
         Files.createDirectories(path.getParent());
         StringBuilder out = new StringBuilder();
-        out.append("# Mcoo Light Iris Addon configuration (client-only; edits hot-reload within 1s)\n")
+        out.append("# Mcoo Radiance configuration (client-only; edits hot-reload within 1s)\n")
                 .append("# beam.enabled: master switch for the Iris volumetric searchlight beam path\n")
                 .append("# beam.occlusionMode: gpu (3D voxel DDA, default) | cpu (legacy 2D disk rays)\n")
                 .append("# beam.gridSize: disk ray grid per cone (16 / 32 / 64 / 128; 64 = default, 128 = 16384 rays)\n")
@@ -689,6 +749,17 @@ public final class IrisAddonConfig {
         out.append(KEY_BEAM_SURFACE_LIGHT_ENABLED).append('=').append(beamSurfaceLightEnabled).append('\n');
         out.append(KEY_BEAM_SURFACE_LIGHT_INTENSITY).append('=').append(beamSurfaceLightIntensity).append('\n');
         out.append(KEY_BEAM_ENTITY_OCCLUSION).append('=').append(beamEntityOcclusionEnabled).append('\n');
+        out.append("optics.reflection").append('=').append(reflection).append('\n');
+        out.append("optics.pbr").append('=').append(pbr).append('\n');
+        out.append("optics.forceLab").append('=').append(forceLab).append('\n');
+        out.append("optics.normals").append('=').append(normals).append('\n');
+        out.append("optics.normalStrength").append('=').append(normalStrength).append('\n');
+        out.append("optics.roughness").append('=').append(roughness).append('\n');
+        out.append("optics.beamMirror").append('=').append(beamMirror).append('\n');
+        out.append("optics.metalTint").append('=').append(metalTint).append('\n');
+        out.append("optics.fresnel").append('=').append(fresnel).append('\n');
+        out.append("optics.height").append('=').append(height).append('\n');
+        out.append("optics.fallback").append('=').append(fallback).append('\n');
         out.append(KEY_BEAM_REFRACTION_ENABLED).append('=').append(beamRefractionEnabled).append('\n');
         out.append(KEY_BEAM_WATER_SCATTER_BOOST).append('=').append(beamWaterScatterBoost).append('\n');
         out.append(KEY_BEAM_OPTICAL_RAYS).append('=').append(beamOpticalRays).append('\n');
@@ -711,6 +782,7 @@ public final class IrisAddonConfig {
         out.append(KEY_FLYME_BEAM_INTENSITY).append('=').append(flymeBeamIntensity).append('\n');
         out.append(KEY_FLYME_FLARE_INTENSITY).append('=').append(flymeFlareIntensity).append('\n');
         out.append(KEY_FLYME_FLARE_SCALE).append('=').append(flymeFlareScale).append('\n');
+        out.append("flyme.wingVapor=").append(wingVapor).append('\n');
         out.append(KEY_FLYME_TRAIL_ENABLED).append('=').append(flymeTrailEnabled).append('\n');
         out.append(KEY_FLYME_TRAIL_INTENSITY).append('=').append(flymeTrailIntensity).append('\n');
         out.append(KEY_FLYME_TRAIL_WIDTH).append('=').append(flymeTrailWidth).append('\n');

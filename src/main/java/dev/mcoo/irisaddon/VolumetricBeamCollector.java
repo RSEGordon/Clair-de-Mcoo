@@ -30,6 +30,8 @@ public final class VolumetricBeamCollector {
     private static final List<VolumetricBeam> CANDIDATES = new ArrayList<>();
     private static volatile boolean stageReady;
     private static int frame;
+    private static final java.util.Set<BlockPos> submitted = new java.util.HashSet<>();
+    private static final java.util.Set<BlockPos> previous = new java.util.HashSet<>();
 
     private VolumetricBeamCollector() {
     }
@@ -44,6 +46,7 @@ public final class VolumetricBeamCollector {
 
     public static void beginFrame() {
         CANDIDATES.clear();
+        submitted.clear();
         frame++;
     }
 
@@ -71,6 +74,7 @@ public final class VolumetricBeamCollector {
     public static void addSearchlight(BlockPos pos, double entityX, double entityY, double entityZ,
                                       Vector3f localOrigin, Vector3f direction,
                                       float range, float angleDeg, float brightnessPercent) {
+        submitted.add(pos.immutable());
         double originX = entityX + localOrigin.x();
         double originY = entityY + localOrigin.y();
         double originZ = entityZ + localOrigin.z();
@@ -92,6 +96,23 @@ public final class VolumetricBeamCollector {
 
     public static List<VolumetricBeam> candidates() {
         return CANDIDATES;
+    }
+
+    // A skipped display submission must not black out an entire bank of lights.
+    // Remember only positions. Verify live entity, power, pose and config before drawing.
+    static void recoverSearchlights() {
+        if (!previous.isEmpty() && IrisAddonConfig.beamEnabled() && stageReady) {
+            for (BlockPos pos : previous) {
+                if (!submitted.contains(pos)) SearchlightRecovery.refresh(pos);
+            }
+        }
+        previous.clear();
+        previous.addAll(submitted);
+    }
+
+    static void forgetSearchlights() {
+        previous.clear();
+        submitted.clear();
     }
 
     public static int size() {

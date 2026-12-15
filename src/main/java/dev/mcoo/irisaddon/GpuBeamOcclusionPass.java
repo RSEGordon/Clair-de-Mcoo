@@ -487,7 +487,79 @@ public final class GpuBeamOcclusionPass {
     private int program = -1;
     private int vao = -1;
     private int framebuffer = -1;
-    private final int[] textures = {-1, -1, -1};
+    // Store world-space maps only. Never use camera direction or lamp visibility for admission.
+    private record Key(double x, double y, double z, Vector3f axis, float range, float angle,
+                       float offset, float aspect, Vector3f side, Vector4f clip, boolean refraction) {
+        Key(VolumetricBeam b) {
+            this(b.originX(), b.originY(), b.originZ(), new Vector3f(b.axis()), b.range(),
+                    b.angleDeg(), b.startOffset(), b.aspectY(),
+                    b.sideHint() == null ? null : new Vector3f(b.sideHint()),
+                    b.clipPlane() == null ? null : new Vector4f(b.clipPlane()),
+                    IrisAddonConfig.beamRefractionEnabled());
+        }
+    }
+    private record Target(int fbo, int[] ids) {}
+    private record Entry(Target target, long generation, AABB bounds) {}
+    private final java.util.LinkedHashMap<Key, Entry> maps = new java.util.LinkedHashMap<>(16, .75f, true);
+    private final java.util.LinkedHashSet<Key> recent = new java.util.LinkedHashSet<>();
+    private Target scratch;
+    private long hits, draws;
+    private static final boolean FULL_COLOR = Boolean.getBoolean("mcoo.irisaddon.fullColor32");
+    private static final boolean NO_CACHE = Boolean.getBoolean("mcoo.irisaddon.noMapCache");
+
+    private void select(Target target) {
+        framebuffer = target.fbo();
+        textures = target.ids();
+    }
+
+    private boolean selectMap(VolumetricBeam beam, GpuVoxelGrid grid, boolean eligible) {
+        if (scratch == null) scratch = new Target(framebuffer, textures);
+        select(scratch);
+        if (!eligible || NO_CACHE) return false;
+        Key key = new Key(beam);
+        Entry entry = maps.get(key);
+        long gen = grid.modificationGeneration();
+        if (entry != null && grid.unchanged(entry.generation(), entry.bounds())) {
+            select(entry.target());
+            if (gen != entry.generation()) maps.put(key, new Entry(entry.target(), gen, entry.bounds()));
+            hits++;
+            return true;
+        }
+        // Moving beams share the scratch framebuffer until they repeat a pose.
+        if (entry == null && recent.add(key)) {
+            if (recent.size() > 256) recent.removeFirst();
+            return false;
+        }
+        Target target;
+        if (entry != null) {
+            target = entry.target();
+        } else if (maps.size() >= Math.min(32, (96 << 20) / (size * size * (FULL_COLOR ? 48 : 32)))) {
+            target = maps.pollFirstEntry().getValue().target();
+        } else {
+            framebuffer = -1;
+            textures = new int[] {-1,-1,-1};
+            try {
+                for (int i = 0; i < 3; i++) textures[i] = createTargetTexture(size, i);
+                createFramebuffer(size);
+                target = new Target(framebuffer, textures);
+            } catch (RuntimeException failure) {
+                releaseTarget(new Target(framebuffer, textures));
+                select(scratch);
+                return false;
+            }
+        }
+        select(target);
+        double extra = (Math.max(1, beam.aspectY()) * 1.04 - 1) * beam.coneLength() * beam.tanHalf();
+        maps.put(key, new Entry(target, gen, BeamEntityOccluder.coneBounds(beam).inflate(extra + 2)));
+        return false;
+    }
+
+    private static void releaseTarget(Target target) {
+        if (target.fbo() > 0) GlStateManager._glDeleteFramebuffers(target.fbo());
+        for (int id : target.ids()) if (id > 0) GlStateManager._deleteTexture(id);
+    }
+
+    private int[] textures = {-1, -1, -1};
     private int size = -1;
     private boolean failed;
     private boolean loggedBake;
@@ -578,11 +650,11 @@ public final class GpuBeamOcclusionPass {
             }
             destroyTargets();
             for (int i = 0; i < 3; i++) {
-                textures[i] = createTargetTexture(requested);
+                textures[i] = createTargetTexture(requested, i);
             }
             createFramebuffer(requested);
             size = requested;
-            LOGGER.info("GPU DDA 遮挡 Pass 就绪：{}×{} 圆盘射线，3× RGBA32F MRT（GL_LINEAR / "
+            LOGGER.info("GPU DDA 遮挡 Pass 就绪：{}×{} 圆盘射线，3 MRT (32F depth, 16F/32F color)（GL_LINEAR / "
                             + "GL_CLAMP_TO_EDGE），最多 {} 步 Amanatides & Woo DDA",
                     requested, requested, MAX_DDA_STEPS);
             return true;
@@ -594,7 +666,7 @@ public final class GpuBeamOcclusionPass {
         }
     }
 
-    private static int createTargetTexture(int targetSize) {
+    private static int createTargetTexture(int targetSize, int attachment) {
         int texture = GlStateManager._genTexture();
         if (texture <= 0) {
             throw new IllegalStateException("GPU DDA glGenTextures 返回 0");
@@ -606,7 +678,7 @@ public final class GpuBeamOcclusionPass {
         GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
         GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
         GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
-        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RGBA32F, targetSize, targetSize,
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, attachment == 0 || FULL_COLOR ? GL30.GL_RGBA32F : GL30.GL_RGBA16F, targetSize, targetSize,
                 0, GL11.GL_RGBA, GL11.GL_FLOAT, (ByteBuffer) null);
         GlStateManager._activeTexture(GL13.GL_TEXTURE0);
         return texture;
@@ -666,6 +738,8 @@ public final class GpuBeamOcclusionPass {
             return false;
         }
         try {
+            if (selectMap(beam, grid, entityShadowTexture <= 0 && !allowEntityBoxFallback)) return true;
+            draws++;
             long started = System.nanoTime();
             Vector3f axis = new Vector3f(beam.axis()).normalize();
             Vector3f[] basis = beam.basis();
@@ -824,7 +898,18 @@ public final class GpuBeamOcclusionPass {
         return lastBakeNanos;
     }
 
+    String drainStats() {
+        String result = "mapHits=" + hits + " mapDraws=" + draws + " maps=" + maps.size();
+        hits = draws = 0;
+        return result;
+    }
+
     private void destroyTargets() {
+        if (scratch != null) select(scratch);
+        scratch = null;
+        for (Entry entry : maps.values()) releaseTarget(entry.target());
+        maps.clear();
+        recent.clear();
         if (framebuffer > 0) {
             try {
                 GlStateManager._glDeleteFramebuffers(framebuffer);

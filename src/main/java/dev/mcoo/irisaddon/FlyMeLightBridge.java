@@ -346,6 +346,76 @@ public final class FlyMeLightBridge {
     // ④ 翼尖涡流拖尾（满帧率 3D 平滑轨迹 + 机动过载增强）
     // ------------------------------------------------------------------
 
+    private static ProxyModelRenderer.ProxyRenderState<?> collecting;
+    private static final java.util.TreeMap<String,Vector3f> nozzles = new java.util.TreeMap<>();
+    private static final java.util.Map<BBFaceContainer,Port> ports = new java.util.WeakHashMap<>();
+    private record Port(String id, Vector3f center, int priority) {}
+    private static final Port NONE = new Port("",null,0);
+    private static int portPriority;
+    private static boolean eclipse;
+    private static boolean concorde;
+
+    public static void beginNozzles(ProxyModelRenderer.ProxyRenderState<?> state) {
+        collecting=null;
+        if (state.proxyState == null || state.proxyState.config == null) return;
+        String id=(state.proxyState.config.definitionId()+" "+state.modelId).toLowerCase(java.util.Locale.ROOT);
+        eclipse=id.contains("ca_eclipse:") || id.contains("e500_silver");
+        concorde=id.contains("concorde");
+        collecting=state;
+        nozzles.clear();
+        portPriority=0;
+    }
+
+    private static Port locate(BBFaceContainer object) {
+        String name=object.getName();
+        if (name==null) return NONE;
+        name=name.toLowerCase(java.util.Locale.ROOT);
+        boolean nacelle=eclipse && (name.equals("cube") || name.equals("cube.001"));
+        if (!(nacelle || name.contains("nozzle") || name.contains("exhaust") || name.contains("喷口")
+                || name.contains("尾喷") || name.contains("排气口"))) return NONE;
+        Vector3f min=new Vector3f(Float.POSITIVE_INFINITY), max=new Vector3f(Float.NEGATIVE_INFINITY);
+        for (BBFace face : object.getFaces()) {
+            if (face==null || face.vertices==null) continue;
+            for (var v : face.vertices) if (v!=null) {
+                var pt=new Vector3f(v.x,v.y,v.z);
+                min.min(pt);
+                max.max(pt);
+            }
+        }
+        if (!finite(min) || !finite(max)) return NONE;
+        if (nacelle) {
+            // E500 nacelles are two unnamed meshes. Their local aft rims share the fan axes.
+            Vector3f exit=new Vector3f(min).add(max).mul(.5f);
+            if (Math.abs(Math.abs(exit.x)-17/16f)>.12f || Math.abs(exit.y-23.6068f/16)>.12f)
+                return NONE;
+            exit.z=min.z;
+            return new Port(name,exit,3);
+        }
+        int priority=name.contains("glow") || name.contains("outlet") ? 3 : name.contains("metal") ? 1 : 2;
+        Vector3f center=new Vector3f(min).add(max).mul(.5f);
+        if (concorde) center.z=min.z;
+        return new Port(name,center,priority);
+    }
+
+    public static void captureNozzle(BBFaceContainer faces,PoseStack pose) {
+        if (collecting==null || faces==null || !(eclipse || concorde)) return;
+        Port port=ports.computeIfAbsent(faces,FlyMeLightBridge::locate);
+        if (port==NONE || port.priority<portPriority) return;
+        if (port.priority>portPriority) {
+            nozzles.clear();
+            portPriority=port.priority;
+        }
+        Vector3f pos=pose.last().pose().transformPosition(port.center,new Vector3f());
+        if (finite(pos) && nozzles.size()<12) nozzles.put(port.id,pos);
+    }
+
+    public static void finishNozzles(ProxyModelRenderer.ProxyRenderState<?> state,PoseStack pose) {
+        if (state==null || collecting!=state) return;
+        collecting=null;
+        recordWingtipTrails(state,pose);
+        nozzles.clear();
+    }
+
     public static void recordWingtipTrails(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack) {
         if (state == null || state.entity == null || state.proxyState == null || poseStack == null) {
             return;
@@ -369,7 +439,7 @@ public final class FlyMeLightBridge {
                 return;
             }
             Object rawList = mConfigTrails.invoke(config);
-            if (!(rawList instanceof List<?> trails) || trails.isEmpty()) {
+            if (!(rawList instanceof List<?> trails) || (trails.isEmpty() && nozzles.isEmpty())) {
                 return;
             }
             Vec3 eye = cameraPosition();
@@ -377,7 +447,7 @@ public final class FlyMeLightBridge {
                 return;
             }
             boolean airplane = mConfigAirplane == null || Boolean.TRUE.equals(mConfigAirplane.invoke(config));
-            boolean allowEmit = airplane || proxy.onGround;
+            boolean allowEmit = airplane && !proxy.onGround;
             double speed = Math.sqrt((double) proxy.vx * proxy.vx
                     + (double) proxy.vy * proxy.vy + (double) proxy.vz * proxy.vz) * 20.0D;
             int entityId = state.entity.getId();
@@ -393,12 +463,13 @@ public final class FlyMeLightBridge {
             Vector3f tipCam = new Vector3f();
             float lengthScale = IrisAddonConfig.flymeTrailLength();
             float contrailAmount = IrisAddonConfig.flymeContrailAmount();
-            // 读取当前光影云层高度（默认 192；例如 Complementary CLOUD_ALT1），在云层以下 20m 起才开始渐现尾迹云！
-            float cloudHeight = IrisPipelineAccess.shaderCloudHeight();
-            float contrailStartY = cloudHeight - 20.0F;
+            var level = Minecraft.getInstance().level;
+            if (level == null) return;
+            var biome = level.getBiome(state.entity.blockPosition()).value();
+            ContrailWeather weather = ContrailWeather.estimate(state.entity.getX(),state.entity.getY(),
+                    state.entity.getZ(),IrisPipelineAccess.shaderCloudHeight(),biome.getBaseTemperature(),
+                    biome.hasPrecipitation(),level.getRainLevel(1f),proxy.enginePower,gBoost,speed,allowEmit);
 
-            // 预先测算飞机左右翼尖真实跨度（格），让高空尾迹云膨胀直径按翼展缩放，
-            // 使双侧尾迹云之间的缝隙小于尾迹云自身粗细。
             int count = trails.size();
             float[] lxArr = new float[count];
             float[] lyArr = new float[count];
@@ -441,40 +512,32 @@ public final class FlyMeLightBridge {
             }
             float wingSpan = maxSpanSq > 1.0F ? clamp((float) Math.sqrt(maxSpanSq), 4.0F, 28.0F) : 10.0F;
 
-            for (int i = 0; i < count; i++) {
-                if (trails.get(i) == null) {
+            for (int i=0;i<count;i++) {
+                if (trails.get(i)==null) continue;
+                if (!IrisAddonConfig.wingVapor() || weather.wing()<.025f || speed<minSpeedArr[i]) {
+                    IrisWingtipTrailCollector.breakTrail(entityId,i);
                     continue;
                 }
-                float minSpeed = minSpeedArr[i];
-                if (!allowEmit || speed < minSpeed) {
-                    IrisWingtipTrailCollector.breakTrail(entityId, i);
-                    continue;
-                }
-                mat.transformPosition(lxArr[i], lyArr[i], lzArr[i], tipCam);
-                if (!finite(tipCam)) {
-                    continue;
-                }
-                double worldY = eye.y + tipCam.y;
-                // 云层高度以下 20m（例如 Y < 172）时 contrailFactor = 0（纯紧致翼尖扰流平滑消散）；
-                // 超过 cloudHeight - 20m 后在 28m 高度过渡带内平滑渐变为厚实高空尾迹云！
-                float altT = clamp((float) ((worldY - contrailStartY) / 28.0D), 0.0F, 1.0F);
-                float smoothAlt = altT * altT * (3.0F - 2.0F * altT);
-                float contrailFactor = smoothAlt * contrailAmount;
-
-                float speedRamp = clamp((float) ((speed - minSpeed) / Math.max(8.0D, minSpeed * 0.65D)), 0.15F, 1.0F);
-                float intensity = (0.58F + 0.42F * speedRamp) * (1.0F + 0.72F * gBoost + 0.18F * smoothAlt);
-                float baseRadius = clamp(0.080F + spreadArr[i] * 0.30F, 0.065F, 0.20F) * (1.0F + 0.32F * gBoost);
-
-                // 低空扰流干净利落（~2.2s 平滑消散），高空尾迹云持久雄伟（~11~18s 横跨天际）
-                float vortexLifeSec = Math.max(1.8F, (lifeArr[i] / 20.0F) * 1.45F);
-                float contrailExtraSec = 10.5F * Math.min(contrailFactor, 1.5F);
-                float lifetimeSec = (vortexLifeSec + contrailExtraSec) * lengthScale;
-
-                IrisWingtipTrailCollector.recordPoint(entityId, i,
-                        eye.x + tipCam.x, worldY, eye.z + tipCam.z,
-                        speed, intensity, baseRadius, wingSpan, contrailFactor,
-                        lifetimeSec, nowSec);
+                mat.transformPosition(lxArr[i],lyArr[i],lzArr[i],tipCam);
+                if (!finite(tipCam)) continue;
+                float radius=clamp(.07f+spreadArr[i]*.30f,.065f,.18f)*(1+.28f*gBoost);
+                float life=clamp(lifeArr[i]/20f,.35f,1.1f)*(.6f+.6f*weather.wing());
+                IrisWingtipTrailCollector.recordPoint(entityId,i,
+                        eye.x+tipCam.x,eye.y+tipCam.y,eye.z+tipCam.z,
+                        speed,weather.wing(),radius,wingSpan,0,life*lengthScale,nowSec);
             }
+            // Keep the aircraft exhaust separate from aerodynamic wing condensation.
+            float amount=weather.exhaust()*contrailAmount;
+            int emitter=2100;
+            for (Vector3f nozzle : nozzles.values()) {
+                if (amount<.025f) IrisWingtipTrailCollector.breakTrail(entityId,emitter);
+                else IrisWingtipTrailCollector.recordPoint(entityId,emitter,
+                        eye.x+nozzle.x,eye.y+nozzle.y,eye.z+nozzle.z,speed,.9f,.11f,
+                        wingSpan,amount,weather.lifetime()*lengthScale,nowSec);
+                emitter++;
+            }
+            if (eclipse || concorde) for (;emitter<2104;emitter++)
+                IrisWingtipTrailCollector.breakTrail(entityId,emitter);
         } catch (Throwable throwable) {
             if (!loggedTrailError) {
                 loggedTrailError = true;

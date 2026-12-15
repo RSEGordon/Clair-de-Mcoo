@@ -533,7 +533,7 @@ public final class IrisWingtipTrailRenderer {
                 float age1 = vN1Age1.w;
                 float contrailAmt = vMeta.z;
                 float tailCap = vMeta.w;
-                if (contrailAmt <= 0.005 || tailCap <= 0.001) {
+                if (max(age0,age1)<0.05 || contrailAmt <= 0.005 || tailCap <= 0.001) {
                     discard;
                 }
 
@@ -611,9 +611,9 @@ public final class IrisWingtipTrailRenderer {
                     discard;
                 }
 
-                // ---- 3) 14 步 IGN 抖动 Complementary 风格蓬松 3D 体积云光线步进 ----
+                // ---- 3) 4~14 步 IGN 抖动 Complementary 风格蓬松 3D 体积云光线步进 ----
                 float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-                const int STEPS = 14;
+                int STEPS = int(clamp(ceil((tExit-tEnter)*1.25), 4.0, 14.0));
                 float dt = (tExit - tEnter) / float(STEPS);
 
                 float cosSun = dot(rd, uSunDir);
@@ -656,7 +656,7 @@ public final class IrisWingtipTrailRenderer {
                     float macroPuff = cloudFbm3D(macroCoord);
                     // 2) 中尺度翻涌云涡（~2.8 格）+ 3) 细尺度绵软雾丝（~1.1 格）
                     vec3 detailCoord = pWorld * vec3(0.24, 0.30, 0.24) + vec3(macroPuff * 1.35) - windDrift + seedOffset * 1.3;
-                    float midCloud = cloudFbm3D(detailCoord);
+                    float midCloud = tEnter<12.0 ? cloudShadowSample(detailCoord) : cloudFbm3D(detailCoord);
                     float fineMist = noise3D(pWorld * 0.58 - windDrift * 1.3 + seedOffset * 0.7);
 
                     // 域扭曲半径：鼓包处向外膨胀 +48%，凹谷处向内雕琢 -42%，彻底消灭“一根香肠”感！
@@ -695,7 +695,8 @@ public final class IrisWingtipTrailRenderer {
                     vec3 sunRel = pSunCam - P0;
                     float sunS = clamp(dot(sunRel, axis) / segLen, 0.0, 1.0);
                     float sunRNorm = length(sunRel - axis * (sunS * segLen)) / max(mix(R0, R1, sunS), 0.05);
-                    float sunMacro = cloudShadowSample(macroCoord + uSunDir * (shadowStep * 0.12));
+                    float sunMacro = tEnter<12.0 ? macroPuff :
+                            cloudShadowSample(macroCoord + uSunDir * (shadowStep * 0.12));
                     float sunBase = smoothstep(1.15, 0.05, sunRNorm - (sunMacro - 0.46) * 0.65);
                     float shadowOcc = sunBase * smoothstep(erodeLow, 0.90, sunMacro + 0.22 * rem) * contrailAmt;
 
@@ -721,10 +722,13 @@ public final class IrisWingtipTrailRenderer {
                     discard;
                 }
                 // 高空冰晶卷云天然带空气通透感（最高 ~0.78 柔透上限，让天光霞色自然渗透云絮）
-                fragColor = vec4(accumLight, clamp(finalAlpha, 0.0, 0.78));
+                fragColor = vec4(accumLight * min(1.0,0.78/finalAlpha), min(finalAlpha,0.78));
             }
             """;
 
+    private final ContrailTarget cloudTarget = new ContrailTarget();
+    private boolean nearCloud;
+    private float proximity;
     private int ribbonProgram = -1;
     private int ribbonVao = -1;
     private int ribbonVbo = -1;
@@ -954,7 +958,9 @@ public final class IrisWingtipTrailRenderer {
 
         Vec3 eye = camera.position();
         int ribbonVerts = buildRibbonMesh(eye, nowSec);
+        proximity=0;
         int volVerts = buildVolumetricContrailMesh(eye, nowSec);
+        nearCloud=proximity>(nearCloud ? .08f : .12f);
         if (ribbonVerts < 3 && volVerts < 3) {
             return;
         }
@@ -1068,12 +1074,16 @@ public final class IrisWingtipTrailRenderer {
 
             // ---- Pass 2: 真 3D 光线步进蓬松体积尾迹云 ----
             if (volVerts >= 3) {
+                int halfW=(width+1)/2, halfH=(height+1)/2;
+                boolean reduced=nearCloud && cloudTarget.begin(halfW,halfH);
                 GlStateManager._enableCull();
                 GL11.glCullFace(GL11.GL_FRONT);
                 GlStateManager._blendFuncSeparate(
                         GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA,
                         GL11.GL_ZERO, GL11.GL_ONE);
 
+                if (reduced) GlStateManager._blendFuncSeparate(GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA,
+                        GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
                 GlStateManager._glUseProgram(volProgram);
                 uploadMat4(vUniformViewProj, matrixScratch);
                 uploadMat4(vUniformInvProj, invProj);
@@ -1088,7 +1098,7 @@ public final class IrisWingtipTrailRenderer {
                 uploadVoxelUniforms(vUniformVoxelTex, vUniformHasVoxelGrid,
                         vUniformCamMinusVoxelMin, vUniformVoxelSize, vUniformTexelBase,
                         voxelReady, voxelGrid, eye);
-                GL20.glUniform2f(vUniformResolution, (float) width, (float) height);
+                GL20.glUniform2f(vUniformResolution, reduced?halfW:width, reduced?halfH:height);
                 GL20.glUniform1i(vUniformReverseZ, reverseZ ? 1 : 0);
                 GL20.glUniform1f(vUniformTime, (float) (nowSec % 3600.0D));
                 GL20.glUniform1f(vUniformIntensityScale, IrisAddonConfig.flymeTrailIntensity());
@@ -1104,6 +1114,7 @@ public final class IrisWingtipTrailRenderer {
                 GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, volVbo);
                 GL15.glBufferData(GL15.GL_ARRAY_BUFFER, volBuffer, GL15.GL_STREAM_DRAW);
                 GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, volVerts);
+                if (reduced) cloudTarget.composite(screenTarget,width,height,reverseZ);
 
                 if (!loggedFirstVol) {
                     loggedFirstVol = true;
@@ -1118,6 +1129,7 @@ public final class IrisWingtipTrailRenderer {
         } catch (Throwable throwable) {
             LOGGER.error("[mcoo_light_iris_addon] 翼尖扰流 / 体积尾迹云绘制失败（已捕获）", throwable);
         } finally {
+            GlStateManager._viewport(0,0,width,height);
             GL11.glCullFace(GL11.GL_BACK);
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
@@ -1212,7 +1224,7 @@ public final class IrisWingtipTrailRenderer {
         Vector3f tB = new Vector3f();
 
         for (IrisWingtipTrailCollector.TrailRibbon ribbon : IrisWingtipTrailCollector.ribbons()) {
-            if (ribbon.samples.size() < 2) {
+            if (ribbon.samples.size() < 2 || ribbon.samples.getFirst().contrailFactor > .008f) {
                 continue;
             }
             scratchSamples.clear();
@@ -1307,7 +1319,7 @@ public final class IrisWingtipTrailRenderer {
         }
 
         for (IrisWingtipTrailCollector.TrailRibbon ribbon : IrisWingtipTrailCollector.ribbons()) {
-            if (ribbon.samples.size() < 2) {
+            if (ribbon.samples.size() < 2 || ribbon.samples.getFirst().contrailFactor <= .008f) {
                 continue;
             }
             scratchSamples.clear();
@@ -1346,6 +1358,7 @@ public final class IrisWingtipTrailRenderer {
                     }
                     deformedCamRelPos(s, ribbon.seed, eye, nowSec, posScratch);
                     float radius = computeContrailVolumeRadius(s, age, widthScale);
+                    proximity=Math.max(proximity,radius/Math.max(1f,posScratch.length()));
                     float tailCap = Math.min(1.0F, (float) (i - segStart) / Math.max(1.0F, (segLen - 1) * 0.16F));
                     scratchVolNodes.add(new VolNode(
                             posScratch.x, posScratch.y, posScratch.z,
@@ -1471,7 +1484,7 @@ public final class IrisWingtipTrailRenderer {
     }
 
     private static float computeContrailVolumeRadius(IrisWingtipTrailCollector.TrailSample s, float ageNorm, float widthScale) {
-        float targetRadius = Math.max(3.5F, s.wingSpan * 0.44F) * Math.min(s.contrailFactor, 1.6F);
+        float targetRadius = Math.max(1.4F, s.wingSpan * 0.21F) * Math.min(s.contrailFactor, 1.25F);
         // 真实尾迹云三阶段膨胀：起雾段缓慢渐宽，涡旋卷吸段丰满蓬松，末端向卷云自然弥散铺开
         float expand = (float) Math.pow(smoothstep(0.04F, 0.58F, ageNorm), 0.92D);
         float lateSpread = 1.0F + 0.40F * smoothstep(0.45F, 1.0F, ageNorm);
@@ -1615,6 +1628,7 @@ public final class IrisWingtipTrailRenderer {
     }
 
     public void destroy() {
+        cloudTarget.destroy();
         if (ribbonProgram > 0) {
             try {
                 GlStateManager.glDeleteProgram(ribbonProgram);

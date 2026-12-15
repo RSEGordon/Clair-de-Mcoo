@@ -1,0 +1,68 @@
+package dev.mcoo.irisaddon;
+
+/** Run via the microRayTest task. No client, graphics context or test framework required. */
+public final class MicroVoxelRayChecks {
+    private static final short[] rows = new short[21 * 256];
+    private static final double[] hit = new double[4];
+    private static int checks;
+
+    private static void check(double x, double y, double z, double dx, double dy, double dz,
+                              double start, double end, double distance, int nx, int ny, int nz) {
+        boolean found = MicroVoxelRay.intersect(rows,20,0,0,0,x,y,z,dx,dy,dz,start,end,nx,ny,nz,hit);
+        checks++;
+        if (found != (distance >= 0) || (found && (Math.abs(hit[0]-distance) > 1e-7
+                || hit[1] != nx || hit[2] != ny || hit[3] != nz))) {
+            throw new AssertionError("case " + checks + " expected " + distance + " got "
+                    + (found ? java.util.Arrays.toString(hit) : "miss"));
+        }
+    }
+
+    public static void main(String[] args) {
+        for (int y=0; y<16; y++) for (int z=0; z<16; z++)
+            rows[20*256 + y*16 + z] = (short)(y < 8 ? 0xffff : 0);
+        check(.25,3,.25,0,-1,0,2,3,2.5,0,1,0);
+        check(.25,3,.25,0,-1,0,2,2.49,-1,0,1,0);
+        check(-1,.75,.25,1,0,0,1,2,-1,-1,0,0);
+        check(-1,.25,.25,1,0,0,1,2,1,-1,0,0);
+        // Tread and riser in a stair, including an oblique ray crossing both X and Z cells.
+        java.util.Arrays.fill(rows,20*256+128,21*256,(short)0xff00);
+        check(-1,.75,.25,1,0,0,1,2,1.5,-1,0,0);
+        check(.25,1,.25,0,-1,0,0,1,.5,0,1,0);
+        check(0,.8,.1,.8,0,.6,0,1,.625,-1,0,0);
+        check(0,.8,.2,.6,-.8,0,0,1,.375,0,1,0);
+        // Rays from below, inverted slab, and a mirrored stair.
+        java.util.Arrays.fill(rows,20*256,21*256,(short)0);
+        java.util.Arrays.fill(rows,20*256+128,21*256,(short)0xffff);
+        check(.25,-2,.25,0,1,0,2,3,2.5,0,-1,0);
+        java.util.Arrays.fill(rows,20*256,20*256+128,(short)0x00ff);
+        check(2,.25,.25,-1,0,0,1,2,1.5,1,0,0);
+        if (PbrOptics.coherentFraction(.95)<=PbrOptics.coherentFraction(.4)
+                || PbrOptics.schlick(.04,.1)<=PbrOptics.schlick(.04,1))
+            throw new AssertionError("roughness / Fresnel response");
+        var gold=PbrOptics.evaluate(0xffff00,0x8080ff,0xffdc42,1,1,
+                0,0,-1,0,0,1,1,0,0,1);
+        if (gold.red()<=gold.blue() || gold.energy()<.8 || gold.nz()!=1)
+            throw new AssertionError("tinted metal");
+        var tilted=PbrOptics.evaluate(0xff0800,0x9880ff,0xffffff,1,1,
+                0,0,-1,0,0,1,1,0,0,1);
+        if (tilted.nx()<=0 || tilted.nz()>=1) throw new AssertionError("TBN normal");
+        var roughMetal=PbrOptics.evaluate(0x8ae800,0x7f6cff,0x343137,1,1,
+                0,0,-1,0,0,1,1,0,0,1);
+        if (roughMetal.energy()!=0) throw new AssertionError("rough metal volume streaks");
+        var edge=PbrOptics.evaluate(0xff0000,0xff00ff,0xffffff,1,1,
+                0,0,-1,0,0,1,1,0,0,1);
+        if (edge.nz()<.99984 || Math.abs(edge.energy()-.04)>.001)
+            throw new AssertionError("normal tilt / dielectric energy");
+        var damp=ContrailWeather.estimate(0,250,0,192,.5f,true,1,1,1,60,true);
+        var dry=ContrailWeather.estimate(0,250,0,192,.5f,false,0,1,1,60,true);
+        var warm=ContrailWeather.estimate(0,90,0,192,.5f,true,1,1,1,60,true);
+        var idle=ContrailWeather.estimate(0,250,0,192,.5f,true,1,0,1,60,true);
+        var ground=ContrailWeather.estimate(0,250,0,192,.5f,true,1,1,1,60,false);
+        if (damp.exhaust()<=dry.exhaust() || damp.lifetime()<=dry.lifetime()
+                || warm.exhaust()!=0 || idle.exhaust()!=0 || ground.exhaust()!=0
+                || ground.wing()!=0 || warm.wing()<=0)
+            throw new AssertionError("wing vapor / exhaust separation");
+        System.out.println("LabPBR and contrail weather checks passed");
+        System.out.println("MicroVoxelRay passed " + checks + " cases");
+    }
+}

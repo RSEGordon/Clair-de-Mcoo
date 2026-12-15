@@ -8,7 +8,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Mcoo Light Iris Addon —— 纯客户端、**只在 Iris 光影开启时**接管的渲染增强附加模组。
+ * Mcoo Radiance —— 纯客户端、**只在 Iris 光影开启时**接管的渲染增强附加模组。
  *
  * <p>设计目标（Round 1 架构升级）：</p>
  * <ul>
@@ -34,7 +34,7 @@ public final class McooLightIrisAddon implements ClientModInitializer {
         IrisAddonConfig.load();
         IrisAddonKeys.init();
         registerHiOrePanel();
-        LOGGER.info("Mcoo Light Iris Addon 已加载：iris={} mcoo_lights={} flymetothemcoo={} hiore={}；"
+        LOGGER.info("Mcoo Radiance 已加载：iris={} mcoo_lights={} flymetothemcoo={} hiore={}；"
                         + "仅当 Iris 光影开启时接管渲染",
                 loaded("iris"), loaded("mcoo_lights"), loaded("flymetothemcoo"), loaded("hiore"));
         if (!IrisCompat.available()) {

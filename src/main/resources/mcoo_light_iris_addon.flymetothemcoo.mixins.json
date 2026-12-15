@@ -9,6 +9,7 @@
     "ProxyEntityCullingMixin",
     "ProxyModelRendererIrisMixin",
     "VehicleLightIrisMixin",
+    "NozzleIrisMixin",
     "VehicleTrailIrisMixin"
   ],
   "injectors": {

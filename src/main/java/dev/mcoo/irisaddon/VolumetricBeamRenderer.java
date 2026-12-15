@@ -90,9 +90,17 @@ public final class VolumetricBeamRenderer {
             uniform vec3 uSide2Scaled;
             uniform vec3 uAxisScaled;
 
+            uniform int uMirrorPass;
             out vec3 vCamRelPos;
 
             void main() {
+                if (uMirrorPass != 0) {
+                    // Clockwise fullscreen triangle, front faces are culled.
+                    vec2 uv = vec2(gl_VertexID & 2, (gl_VertexID << 1) & 2);
+                    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+                    vCamRelPos = vec3(0.0);
+                    return;
+                }
                 // Unit cone (apex at origin, base z=1 radius 1) transformed into
                 // camera-relative world space, once per beam.
                 vec3 p = uApex + uSideScaled * aPos.x + uSide2Scaled * aPos.y + uAxisScaled * aPos.z;
@@ -109,6 +117,8 @@ public final class VolumetricBeamRenderer {
 
             uniform sampler2D uSceneDepth;
             uniform sampler2D uFullDepth;
+            uniform int uMirrorPass;
+            uniform sampler2D uMirrorData;
             uniform sampler3D uVoxelTex;
             uniform sampler2D uOccCutTex;
             uniform sampler2D uOccCol1Tex;
@@ -411,6 +421,12 @@ public final class VolumetricBeamRenderer {
                 // players in air (code < 2) promote to depthtex0!
                 float dOpaque = texture(uSceneDepth, screenUv).r;
                 float dFull = texture(uFullDepth, screenUv).r;
+                vec4 mirror = vec4(0.0);
+                if (uMirrorPass != 0) {
+                    mirror = texelFetch(uMirrorData, ivec2(gl_FragCoord.xy), 0);
+                    if (mirror.a < 0.025 || mirror.a >= 1.0 || dot(mirror.rgb,mirror.rgb) < 0.8) discard;
+                    dOpaque = dFull;
+                }
                 vec2 ndcXY = screenUv * 2.0 - 1.0;
                 float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
 
@@ -462,13 +478,36 @@ public final class VolumetricBeamRenderer {
 
                 float axialMin = max(0.0, uAxialStart);
                 float axialOrigin = max(0.0, uAxialOrigin);
-                vec3 rayDir = normalize(vCamRelPos - camOrigin);
+                vec3 rayDir;
+                if (uMirrorPass != 0) {
+                    if (isSky || tScene < 0.35) discard;
+                    vec3 n = normalize(mirror.rgb);
+                    vec3 incident = normalize(pSurf - camOrigin);
+                    if (dot(incident, n) >= 0.0) discard;
+                    rayDir = reflect(incident, n);
+                    camOrigin = pSurf + n * 0.025;
+                    tScene = 1.0e9;
+                } else {
+                    rayDir = normalize(vCamRelPos - camOrigin);
+                }
                 float tEnter;
                 float tExit;
                 if (!intersectCone(camOrigin, rayDir, axialMin, tEnter, tExit)) {
                     discard;
                 }
                 tEnter = max(tEnter, 0.0);
+                if (uMirrorPass != 0 && uHasVoxelGrid != 0) {
+                    // Bound the cost of checking the return path, even at long range.
+                    float stride = max(0.45, tExit / 32.0);
+                    for (int i = 0; i < 32; ++i) {
+                        float d = (float(i) + 0.5) * stride;
+                        if (d >= tExit) break;
+                        if (sampleWorldVoxel(camOrigin + rayDir * d) == 1) {
+                            tScene = d;
+                            break;
+                        }
+                    }
+                }
                 tExit = min(tExit, tScene);
                 if (tExit <= tEnter) {
                     discard;
@@ -634,7 +673,7 @@ public final class VolumetricBeamRenderer {
                 // Reuses the exact same G x G occlusion / stained-glass map that was
                 // just baked for this beam (GPU 3D voxel DDA by default).
                 vec3 litDelta = vec3(0.0);
-                if (uSurfaceLightEnabled != 0 && !isSky
+                if (uMirrorPass == 0 && uSurfaceLightEnabled != 0 && !isSky
                         && (uHasClipPlane == 0
                             || dot(pSurf, uClipPlane.xyz) + uClipPlane.w >= 0.0)
                         && (uHasClipPlane2 == 0
@@ -707,6 +746,7 @@ public final class VolumetricBeamRenderer {
                 // Screen-blend safe composition of the volumetric beam and the spot.
                 litDelta = min(litDelta * 0.85, vec3(0.985));
                 vec3 finalOut = 1.0 - (1.0 - beamOut) * (1.0 - litDelta);
+                if (uMirrorPass != 0) finalOut *= mirror.a;
                 if (max(max(finalOut.r, finalOut.g), finalOut.b) < 1.0e-4) {
                     discard;
                 }
@@ -730,6 +770,17 @@ public final class VolumetricBeamRenderer {
     /** v1.11.0: true 3D articulated entity model light-space shadow map. */
     private final EntityModelShadowPass entityShadowPass = new EntityModelShadowPass();
     /** v1.12.0: true dynamic per-ray volumetric optical engine (refraction/reflection/dispersion). */
+    private static final java.util.Comparator<VolumetricBeam> SECONDARY_ORDER =
+            java.util.Comparator.nullsLast(java.util.Comparator.comparingDouble(VolumetricBeam::originX)
+                    .thenComparingDouble(VolumetricBeam::originY)
+                    .thenComparingDouble(VolumetricBeam::originZ)
+                    .thenComparingDouble(b -> b.axis().x)
+                    .thenComparingDouble(b -> b.axis().y)
+                    .thenComparingDouble(b -> b.axis().z)
+                    .thenComparingDouble(VolumetricBeam::range)
+                    .thenComparingDouble(VolumetricBeam::angleDeg));
+    private final java.util.ArrayList<VolumetricBeam> batch = new java.util.ArrayList<>();
+    private long lastOpticalError;
     private final DynamicOpticalRayPass dynamicOptics = new DynamicOpticalRayPass();
 
     // Vertex shader uniforms
@@ -740,6 +791,7 @@ public final class VolumetricBeamRenderer {
     private int uniformAxisScaled = -1;
     // Fragment shader uniforms
     private int uniformSceneDepth = -1;
+    private int uniformMirrorPass, uniformMirrorData;
     private int uniformFullDepth = -1;
     private int uniformVoxelTex = -1;
     private int uniformHasVoxelGrid = -1;
@@ -815,6 +867,8 @@ public final class VolumetricBeamRenderer {
             uniformAxisScaled = GlStateManager._glGetUniformLocation(program, "uAxisScaled");
 
             uniformSceneDepth = GlStateManager._glGetUniformLocation(program, "uSceneDepth");
+            uniformMirrorPass = GlStateManager._glGetUniformLocation(program, "uMirrorPass");
+            uniformMirrorData = GlStateManager._glGetUniformLocation(program, "uMirrorData");
             uniformFullDepth = GlStateManager._glGetUniformLocation(program, "uFullDepth");
             uniformVoxelTex = GlStateManager._glGetUniformLocation(program, "uVoxelTex");
             uniformHasVoxelGrid = GlStateManager._glGetUniformLocation(program, "uHasVoxelGrid");
@@ -1176,6 +1230,9 @@ public final class VolumetricBeamRenderer {
             GL20.glUniformMatrix4fv(uniformInvView, false, matrixBuffer);
             GL20.glUniform1i(uniformSceneDepth, 0);
             GL20.glUniform1i(uniformFullDepth, 6);
+            int mirror = mirrorTexture(pipeline, targets, width, height);
+            GL20.glUniform1i(uniformMirrorPass, 0);
+            GL20.glUniform1i(uniformMirrorData, 9);
             GL20.glUniform1i(uniformVoxelTex, 5);
             GL20.glUniform1i(uniformHasVoxelGrid, voxelReady ? 1 : 0);
             if (voxelReady) {
@@ -1216,24 +1273,15 @@ public final class VolumetricBeamRenderer {
                 entityShadowPass.beginFrame(minecraft, minecraft.level,
                         BeamEntityOccluder.currentPartialTick());
             }
-            dynamicOptics.beginFrame();
-            boolean dynamicOpticsEnabled = IrisAddonConfig.beamRefractionEnabled();
-            int dynamicBeams = 0;
-            for (VolumetricBeam beam : candidates) {
+            // Entity shadow capture may re-enter renderer callbacks. Freeze the batch
+            // for both passes so nested submissions cannot invalidate iteration.
+            batch.clear();
+            batch.addAll(candidates);
+            int primaryCount = batch.size();
+            for (int i = 0; i < primaryCount; i++) {
+                VolumetricBeam beam = batch.get(i);
                 if (beam == null) {
                     continue;
-                }
-                // Primary beam (bounce == 0) ALWAYS renders through the full-resolution 65,536-ray
-                // GPU DDA + 16x16x16 block visual model + 256x256 3D entity shadow map pipeline so
-                // fine shadows (redstone torches, fence gates, trapdoors, players) and sky beams
-                // stay razor-sharp with zero aliasing or Vogel moire.
-                // DynamicOpticalRayPass traces ONLY secondary bounced/refracted/rainbow rays
-                // (bounce >= 1) on top of the exact same 16x16x16 micro-voxels & 3D entity models.
-                if (dynamicOpticsEnabled
-                        && DynamicOpticalRayPass.needsDynamicOptics(beam, minecraft.level, voxelGrid)) {
-                    dynamicOptics.traceBeam(beam, minecraft.level, voxelGrid,
-                            entityShadowPass, eye);
-                    dynamicBeams++;
                 }
                 boolean gpuBaked = false;
                 if (gpuMode && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
@@ -1268,6 +1316,40 @@ public final class VolumetricBeamRenderer {
                 }
                 if (drawBeam(beam, eye, farPlane, gpuBaked)) {
                     drawnBeams++;
+                    if (mirror > 0) {
+                        bindTextureUnit(GL13.GL_TEXTURE9, mirror);
+                        GL20.glUniform1i(uniformMirrorPass, 1);
+                        try {
+                            GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
+                        } finally {
+                            GL20.glUniform1i(uniformMirrorPass, 0);
+                            GlStateManager._activeTexture(GL13.GL_TEXTURE9);
+                            GlStateManager._bindTexture(0);
+                            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+                        }
+                    }
+                }
+            }
+            // No secondary probe, material lookup or trace may interrupt primary draws.
+            dynamicOptics.beginFrame();
+            dynamicOptics.mapStats = gpuOcclusion;
+            LabMaterials.beginFrame();
+            if (IrisAddonConfig.beamRefractionEnabled() || IrisAddonConfig.reflection()) {
+                // Submission order can change with camera orientation. At saturation
+                // a stationary light must not randomly lose its share to a different lamp.
+                if (primaryCount > 1) batch.sort(SECONDARY_ORDER);
+                for (int i = 0; i < primaryCount && !dynamicOptics.segmentBudgetFull(); i++) {
+                    VolumetricBeam beam = batch.get(i);
+                    if (beam == null) continue;
+                    try {
+                        dynamicOptics.traceSecondary(beam, minecraft.level, voxelGrid, entityShadowPass, eye);
+                    } catch (RuntimeException failure) {
+                        long now = System.nanoTime();
+                        if (lastOpticalError == 0 || now - lastOpticalError > 5_000_000_000L) {
+                            lastOpticalError = now;
+                            LOGGER.warn("跳过异常灯具的次级光线，保留入射光", failure);
+                        }
+                    }
                 }
             }
             if (dynamicOptics.hasGeometry()) {
@@ -1277,9 +1359,6 @@ public final class VolumetricBeamRenderer {
                         sceneCopied ? renderTargets.sceneColorCopyTexture() : 0,
                         viewProjection, inverseProjection, invView, reverseZ,
                         voxelGrid, eye, fogColor, screenTarget, sceneCopied);
-            }
-            if (dynamicBeams > 0) {
-                drawnBeams += dynamicBeams;
             }
 
             if (!loggedFirstDraw && drawnBeams > 0) {
@@ -1296,6 +1375,7 @@ public final class VolumetricBeamRenderer {
         } catch (Throwable throwable) {
             LOGGER.error("Iris 光束 Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
         } finally {
+            batch.clear();
             endBeamState();
             GlStateManager._activeTexture(GL13.GL_TEXTURE6);
             GlStateManager._bindTexture(0);
@@ -1306,6 +1386,17 @@ public final class VolumetricBeamRenderer {
             GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, previousFramebuffer);
             VolumetricBeamCollector.clear();
         }
+    }
+
+    // Complementary stores world normals and final Fresnel weight in signed colortex4.
+    private static int mirrorTexture(IrisRenderingPipeline pipeline, RenderTargets targets, int w, int h) {
+        if (!IrisAddonConfig.beamMirror() || !IrisAddonConfig.pbr() || targets.getRenderTargetCount() <= 4) return 0;
+        String pack = IrisPipelineAccess.packName().toLowerCase(java.util.Locale.ROOT);
+        if (!pack.contains("complementary") && !pack.contains("euphoria")) return 0;
+        var data = targets.get(4);
+        if (data == null || data.getWidth() != w || data.getHeight() != h
+                || !"RGBA8_SNORM".equals(data.getInternalFormat().toString())) return 0;
+        return pipeline.getFlippedAfterTranslucent().contains(4) ? data.getAltTexture() : data.getMainTexture();
     }
 
     private static void bindTextureUnit(int unit, int texture) {

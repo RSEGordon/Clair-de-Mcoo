@@ -143,25 +143,30 @@ public final class ScreenSpaceStarburstPass {
     private static final String KAWASE_STREAK_FS = """
             #version 330 core
             in vec2 vUV;
-            out vec4 fragColor;
-
+            layout(location=0) out vec4 fragColor;
+            layout(location=1) out vec4 opposite;
             uniform sampler2D uSource;
-            uniform vec2 uDirStep;   // direction * invHalfRes * stride
-            uniform float uAtten;    // attenuation ^ stride
+            uniform sampler2D uReverse;
+            uniform vec2 uDirStep;
+            uniform float uAtten;
             uniform float uGain;
-            uniform vec3 uChroma;    // subtle lens dispersion along outer pass
+            uniform vec3 uChroma;
+            uniform int uStage;
 
             void main() {
-                vec3 sum = vec3(0.0);
-                float w = 1.0;
-                for (int s = 0; s < 4; s++) {
-                    vec3 sampleCol = texture(uSource, vUV + uDirStep * float(s)).rgb;
-                    // 仅对远处芒尖叠一点微弱色散，灯芯保持纯正原色
-                    vec3 tint = mix(vec3(1.0), uChroma, float(s) * 0.3333);
-                    sum += sampleCol * (w * tint);
+                // Preserve each direction separately until the final additive pass.
+                vec3 a = texture(uSource, vUV).rgb;
+                vec3 b = uStage == 0 ? a : texture(uReverse, vUV).rgb;
+                float w = uAtten;
+                for (int s = 1; s < 4; s++) {
+                    vec2 d = uDirStep * float(s);
+                    vec3 weight = w * mix(vec3(1.0), uChroma, float(s) * 0.3333);
+                    a += texture(uSource, vUV + d).rgb * weight;
+                    b += texture(uReverse, vUV - d).rgb * weight;
                     w *= uAtten;
                 }
-                fragColor = vec4(sum * uGain, 1.0);
+                fragColor = vec4((uStage == 2 ? a + b : a) * uGain, 1.0);
+                opposite = vec4(b * uGain, 1.0);
             }
             """;
 
@@ -193,6 +198,8 @@ public final class ScreenSpaceStarburstPass {
 
     private int hotspotFbo = -1;
     private int hotspotTex = -1;
+    private static final int[] PAIR = {GL30.GL_COLOR_ATTACHMENT0, GL30.GL_COLOR_ATTACHMENT1};
+    private int reverseA = -1, reverseB = -1, kStage, kReverse;
     private int pingAFbo = -1;
     private int pingATex = -1;
     private int pingBFbo = -1;
@@ -251,6 +258,8 @@ public final class ScreenSpaceStarburstPass {
             int vs3 = GlShaders.compile(GL20.GL_VERTEX_SHADER, "mcoo_ss_kawase.vsh", FULLSCREEN_VS);
             int fs3 = GlShaders.compile(GL20.GL_FRAGMENT_SHADER, "mcoo_ss_kawase.fsh", KAWASE_STREAK_FS);
             streakProgram = GlShaders.link("mcoo_ss_kawase", vs3, fs3);
+            kStage = GlStateManager._glGetUniformLocation(streakProgram, "uStage");
+            kReverse = GlStateManager._glGetUniformLocation(streakProgram, "uReverse");
             kUniformSource = GlStateManager._glGetUniformLocation(streakProgram, "uSource");
             kUniformDirStep = GlStateManager._glGetUniformLocation(streakProgram, "uDirStep");
             kUniformAtten = GlStateManager._glGetUniformLocation(streakProgram, "uAtten");
@@ -293,9 +302,15 @@ public final class ScreenSpaceStarburstPass {
             pair = createHalfTarget(targetW, targetH);
             pingATex = pair[0];
             pingAFbo = pair[1];
+            reverseA = halfTexture(targetW,targetH);
+            GlStateManager._glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT1,
+                    GL11.GL_TEXTURE_2D, reverseA, 0);
             pair = createHalfTarget(targetW, targetH);
             pingBTex = pair[0];
             pingBFbo = pair[1];
+            reverseB = halfTexture(targetW,targetH);
+            GlStateManager._glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT1,
+                    GL11.GL_TEXTURE_2D, reverseB, 0);
             pair = createHalfTarget(targetW, targetH);
             accumTex = pair[0];
             accumFbo = pair[1];
@@ -312,7 +327,7 @@ public final class ScreenSpaceStarburstPass {
         }
     }
 
-    private static int[] createHalfTarget(int w, int h) {
+    private static int halfTexture(int w, int h) {
         int tex = GlStateManager._genTexture();
         if (tex <= 0) {
             throw new IllegalStateException("glGenTextures 返回 0");
@@ -327,6 +342,11 @@ public final class ScreenSpaceStarburstPass {
         GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RGBA16F, w, h,
                 0, GL11.GL_RGBA, GL30.GL_HALF_FLOAT, (ByteBuffer) null);
 
+        return tex;
+    }
+
+    private static int[] createHalfTarget(int w, int h) {
+        int tex = halfTexture(w,h);
         int fbo = GlStateManager.glGenFramebuffers();
         if (fbo <= 0) {
             GlStateManager._deleteTexture(tex);
@@ -431,6 +451,7 @@ public final class ScreenSpaceStarburstPass {
                 GL20.glUniform1i(hUniformSource, 0);
 
                 bindFbo(pingAFbo, halfWidth, halfHeight);
+                GL11.glDrawBuffer(GL30.GL_COLOR_ATTACHMENT0);
                 GlStateManager._disableBlend(0);
                 bindTex0(hotspotTex);
                 GL20.glUniform2f(hUniformAxisStep, invHalfW * haloSpread, 0.0F);
@@ -450,6 +471,9 @@ public final class ScreenSpaceStarburstPass {
             if (drawStar) {
                 GlStateManager._glUseProgram(streakProgram);
                 GL20.glUniform1i(kUniformSource, 0);
+                GL20.glUniform1i(kReverse, 1);
+                GlStateManager._colorMask(1, 0xF);
+                GlStateManager._disableBlend(1);
                 // 15° 优雅倾斜角，避免正交呆板十字
                 double baseAngle = Math.toRadians(15.0D);
                 double angleStep = (Math.PI * 2.0D) / rayCount;
@@ -459,7 +483,7 @@ public final class ScreenSpaceStarburstPass {
                 float atten4 = (float) Math.pow(baseAtten, 4.0D);
                 float atten16 = (float) Math.pow(baseAtten, 16.0D);
 
-                for (int r = 0; r < rayCount; r++) {
+                for (int r = 0; r < rayCount / 2; r++) {
                     double theta = baseAngle + r * angleStep;
                     float dx = (float) Math.cos(theta) * invHalfW * stepScale;
                     float dy = (float) Math.sin(theta) * invHalfH * stepScale;
@@ -467,6 +491,11 @@ public final class ScreenSpaceStarburstPass {
                     // Pass 3a: stride = 1 (1px -> 4px 连续细芒)
                     bindFbo(pingAFbo, halfWidth, halfHeight);
                     GlStateManager._disableBlend(0);
+                    GL20.glDrawBuffers(PAIR);
+                    GL20.glUniform1i(kStage, 0);
+                    GlStateManager._activeTexture(GL13.GL_TEXTURE1);
+                    GlStateManager._bindTexture(0);
+                    GlStateManager._bindTexture(hotspotTex);
                     bindTex0(hotspotTex);
                     GL20.glUniform2f(kUniformDirStep, dx, dy);
                     GL20.glUniform1f(kUniformAtten, atten1);
@@ -476,6 +505,11 @@ public final class ScreenSpaceStarburstPass {
 
                     // Pass 3b: stride = 4 (4px -> 16px 连续中芒)
                     bindFbo(pingBFbo, halfWidth, halfHeight);
+                    GL20.glDrawBuffers(PAIR);
+                    GL20.glUniform1i(kStage, 1);
+                    GlStateManager._activeTexture(GL13.GL_TEXTURE1);
+                    GlStateManager._bindTexture(0);
+                    GlStateManager._bindTexture(reverseA);
                     bindTex0(pingATex);
                     GL20.glUniform2f(kUniformDirStep, dx * 4.0F, dy * 4.0F);
                     GL20.glUniform1f(kUniformAtten, atten4);
@@ -487,6 +521,10 @@ public final class ScreenSpaceStarburstPass {
                     bindFbo(accumFbo, halfWidth, halfHeight);
                     GlStateManager._enableBlend(0);
                     GlStateManager._blendFuncSeparate(GL11.GL_ONE, GL11.GL_ONE, GL11.GL_ZERO, GL11.GL_ONE);
+                    GL20.glUniform1i(kStage, 2);
+                    GlStateManager._activeTexture(GL13.GL_TEXTURE1);
+                    GlStateManager._bindTexture(0);
+                    GlStateManager._bindTexture(reverseB);
                     bindTex0(pingBTex);
                     GL20.glUniform2f(kUniformDirStep, dx * 16.0F, dy * 16.0F);
                     GL20.glUniform1f(kUniformAtten, atten16);
@@ -522,6 +560,8 @@ public final class ScreenSpaceStarburstPass {
         } finally {
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glUseProgram(0);
+            GlStateManager._activeTexture(GL13.GL_TEXTURE1);
+            GlStateManager._bindTexture(0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE4);
             GlStateManager._bindTexture(0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
@@ -549,7 +589,7 @@ public final class ScreenSpaceStarburstPass {
 
     private void destroyTargets() {
         int[] fbos = {hotspotFbo, pingAFbo, pingBFbo, accumFbo};
-        int[] texs = {hotspotTex, pingATex, pingBTex, accumTex};
+        int[] texs = {reverseA, reverseB, hotspotTex, pingATex, pingBTex, accumTex};
         for (int fbo : fbos) {
             if (fbo > 0) {
                 try {
@@ -567,6 +607,7 @@ public final class ScreenSpaceStarburstPass {
             }
         }
         hotspotFbo = pingAFbo = pingBFbo = accumFbo = -1;
+        reverseA = reverseB = -1;
         hotspotTex = pingATex = pingBTex = accumTex = -1;
         halfWidth = halfHeight = -1;
     }

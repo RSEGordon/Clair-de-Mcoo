@@ -44,7 +44,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * Mcoo Light Iris 的 HiOre 实时配置面板。
+ * Mcoo Radiance 的 HiOre 实时配置面板。
  *
  * <p><b>类加载隔离</b>：本类直接引用 {@code dev.hiore.*}（HiOre 是 Java 25 / class 69，
  * 本模组编译到 release 21），因此只能由 {@link IrisAddonPanelUi} 反射实例化。未安装 HiOre 时
@@ -85,7 +85,8 @@ public final class IrisAddonPanelScreen extends Screen {
     private static final int PAGE_BLOOM = 1;
     private static final int PAGE_STARBURST = 2;
     private static final int PAGE_FLYME = 3;
-    private static final int PAGE_ABOUT = 4;
+    private static final int PAGE_ADVANCED = 4;
+    private static final int PAGE_ABOUT = 5;
 
     private static final String[] OCCLUSION_LABELS = {"GPU DDA", "CPU 2D"};
     private static final float[] RESOLUTION_VALUES = {0.25f, 0.50f, 0.75f, 1.00f};
@@ -99,6 +100,7 @@ public final class IrisAddonPanelScreen extends Screen {
     private OreBox bloomPage;
     private OreBox starburstPage;
     private OreBox flymePage;
+    private OreBox advancedPage;
     private OreBox aboutPage;
     private OreBox currentPage;
     private OreLabel statusLabel;
@@ -120,7 +122,7 @@ public final class IrisAddonPanelScreen extends Screen {
     private boolean saved;
 
     public IrisAddonPanelScreen() {
-        super(Component.literal("Mcoo Light Iris"));
+        super(Component.literal("Mcoo Radiance"));
     }
 
     @Override
@@ -255,20 +257,21 @@ public final class IrisAddonPanelScreen extends Screen {
         this.bloomPage = bloomPage(context);
         this.starburstPage = starburstPage(context);
         this.flymePage = flymePage(context);
+        this.advancedPage = advancedPage(context);
         this.aboutPage = aboutPage(context);
         this.currentPage = pageFor(this.page);
         this.root.addChild(this.currentPage);
         return this.root;
     }
 
-    /** 标题行：左上角汉堡 + Mcoo Light Iris + Iris 状态小标。 */
+    /** 标题行：左上角汉堡 + Mcoo Radiance + Iris 状态小标。 */
     private OreBox titleRow(ComponentContext context) {
         OreBox row = row(context, CONTENT_W, TITLE_H);
         OreIconButton menu = new OreIconButton(context, OreIcons.MENU, (int) MENU_ICON, this::openModSwitcher);
         menu.setHitPadding(3f);
         menu.style().width(20f).height(TITLE_H);
         row.addChild(menu);
-        row.addChild(label(context, "Mcoo Light Iris", TypeRole.HEADING, TITLE_W));
+        row.addChild(label(context, "Mcoo Radiance", TypeRole.HEADING, TITLE_W));
         float statusWidth = CONTENT_W - 20f - TITLE_W - 8f;
         this.statusLabel = alignedLabel(context, statusText(), TypeRole.LABEL, statusWidth, TextAlign.END);
         row.addChild(this.statusLabel);
@@ -283,6 +286,7 @@ public final class IrisAddonPanelScreen extends Screen {
                 OreTabs.Tab.of(new LiteralText("光晕"), IrisAddonPanelIcons.BLOOM),
                 OreTabs.Tab.of(new LiteralText("星芒"), IrisAddonPanelIcons.STARBURST),
                 OreTabs.Tab.of(new LiteralText("飞机"), IrisAddonPanelIcons.PLANE),
+                OreTabs.Tab.of(new LiteralText("高级选项")),
                 OreTabs.Tab.of(new LiteralText("关于"), IrisAddonPanelIcons.INFO));
         this.tabs = new OreTabs(context, OreTabs.TabPlacement.TOP, items);
         this.tabs.setSizing(OreTabs.TabSizing.EQUAL);
@@ -324,6 +328,7 @@ public final class IrisAddonPanelScreen extends Screen {
             case PAGE_BLOOM -> this.bloomPage;
             case PAGE_STARBURST -> this.starburstPage;
             case PAGE_FLYME -> this.flymePage;
+            case PAGE_ADVANCED -> this.advancedPage;
             case PAGE_ABOUT -> this.aboutPage;
             default -> this.beamPage;
         };
@@ -339,13 +344,9 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::beamEnabled, IrisAddonConfig::setBeamEnabled));
         body.addChild(occlusionRow(context));
         body.addChild(gridRow(context));
-        body.addChild(opticalRaysRow(context));
         body.addChild(toggleRow(context, "实体遮挡射线",
                 IrisAddonConfig::beamEntityOcclusionEnabled,
                 IrisAddonConfig::setBeamEntityOcclusionEnabled));
-        body.addChild(toggleRow(context, "水/玻璃光束折射",
-                IrisAddonConfig::beamRefractionEnabled,
-                IrisAddonConfig::setBeamRefractionEnabled));
         body.addChild(sliderRow(context, "光束强度：", 0.10f, 3.00f,
                 IrisAddonConfig::beamIntensity, IrisAddonConfig::setBeamIntensity,
                 IrisAddonPanelScreen::percent));
@@ -363,6 +364,24 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(sliderRow(context, "水下散射增强：", 1.00f, 3.50f,
                 IrisAddonConfig::beamWaterScatterBoost, IrisAddonConfig::setBeamWaterScatterBoost,
                 IrisAddonPanelScreen::decimal));
+        return pageWithFooter(context, body);
+    }
+
+    private OreBox advancedPage(ComponentContext context) {
+        OreBox body = column(context, CONTENT_W, BODY_H);
+        body.addChild(toggleRow(context, "水与玻璃折射", IrisAddonConfig::beamRefractionEnabled, IrisAddonConfig::setBeamRefractionEnabled));
+        body.addChild(opticalRaysRow(context));
+        body.addChild(toggleRow(context, "方块表面反射", IrisAddonConfig::reflection, IrisAddonConfig::setReflection));
+        body.addChild(toggleRow(context, "资源包材质 · LabPBR", IrisAddonConfig::pbr, IrisAddonConfig::setPbr));
+        body.addChild(toggleRow(context, "未声明格式时也按 LabPBR 读取", IrisAddonConfig::forceLab, IrisAddonConfig::setForceLab));
+        body.addChild(toggleRow(context, "法线贴图", IrisAddonConfig::normals, IrisAddonConfig::setNormals));
+        body.addChild(sliderRow(context, "法线强度", 0f, 2f, IrisAddonConfig::normalStrength, IrisAddonConfig::setNormalStrength, IrisAddonPanelScreen::percent));
+        body.addChild(toggleRow(context, "粗糙度衰减 · GGX", IrisAddonConfig::roughness, IrisAddonConfig::setRoughness));
+        body.addChild(toggleRow(context, "PBR 光束倒影", IrisAddonConfig::beamMirror, IrisAddonConfig::setBeamMirror));
+        body.addChild(toggleRow(context, "金属反射染色", IrisAddonConfig::metalTint, IrisAddonConfig::setMetalTint));
+        body.addChild(toggleRow(context, "表面菲涅尔反射", IrisAddonConfig::fresnel, IrisAddonConfig::setFresnel));
+        body.addChild(toggleRow(context, "高度贴图微遮挡", IrisAddonConfig::height, IrisAddonConfig::setHeight));
+        body.addChild(toggleRow(context, "缺少高光贴图时使用内置材质", IrisAddonConfig::fallback, IrisAddonConfig::setFallback));
         return pageWithFooter(context, body);
     }
 
@@ -543,18 +562,19 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(sliderRow(context, "点光源光晕大小：", 0.40f, 2.00f,
                 IrisAddonConfig::flymeFlareScale, IrisAddonConfig::setFlymeFlareScale,
                 IrisAddonPanelScreen::percent));
-        body.addChild(toggleRow(context, "翼尖涡流拖尾",
+        body.addChild(toggleRow(context, "飞机凝结尾迹总开关",
                 IrisAddonConfig::flymeTrailEnabled, IrisAddonConfig::setFlymeTrailEnabled));
-        body.addChild(sliderRow(context, "涡流浓度：", 0.20f, 2.50f,
+        body.addChild(toggleRow(context, "翼尖短时凝结", IrisAddonConfig::wingVapor, IrisAddonConfig::setWingVapor));
+        body.addChild(sliderRow(context, "尾迹浓度：", 0.20f, 2.50f,
                 IrisAddonConfig::flymeTrailIntensity, IrisAddonConfig::setFlymeTrailIntensity,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sliderRow(context, "涡流粗细：", 0.40f, 2.50f,
+        body.addChild(sliderRow(context, "尾迹宽度：", 0.40f, 2.50f,
                 IrisAddonConfig::flymeTrailWidth, IrisAddonConfig::setFlymeTrailWidth,
                 IrisAddonPanelScreen::percent));
         body.addChild(sliderRow(context, "拖尾时长：", 0.40f, 4.00f,
                 IrisAddonConfig::flymeTrailLength, IrisAddonConfig::setFlymeTrailLength,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sliderRow(context, "尾迹云渐变：", 0.0f, 2.00f,
+        body.addChild(sliderRow(context, "发动机尾迹云：", 0.0f, 2.00f,
                 IrisAddonConfig::flymeContrailAmount, IrisAddonConfig::setFlymeContrailAmount,
                 IrisAddonPanelScreen::percent));
         return pageWithFooter(context, body);
@@ -567,7 +587,7 @@ public final class IrisAddonPanelScreen extends Screen {
     private OreBox aboutPage(ComponentContext context) {
         OreBox body = column(context, CONTENT_W, BODY_H);
         body.style().alignItems(dev.hiore.layout.LayoutStyle.Align.CENTER);
-        body.addChild(centerLabel(context, "MCOO LIGHT IRIS ADDON", TypeRole.TITLE));
+        body.addChild(centerLabel(context, "MCOO RADIANCE", TypeRole.TITLE));
         body.addChild(centerLabel(context, "v" + addonVersion(), TypeRole.BODY));
         body.addChild(centerLabel(context, irisStatusLine(), TypeRole.LABEL));
         body.addChild(centerLabel(context, "Mcoo Lights " + modLabel("mcoo_lights"), TypeRole.LABEL));

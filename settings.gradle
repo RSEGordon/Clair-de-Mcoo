@@ -9,4 +9,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = 'mcoo-light-iris-addon'
+rootProject.name = 'mcoo-radiance'

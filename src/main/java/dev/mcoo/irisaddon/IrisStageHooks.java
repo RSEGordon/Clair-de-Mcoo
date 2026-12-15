@@ -169,6 +169,12 @@ public final class IrisStageHooks {
                 logFailure("probe render3d+renderScreenOverlay", throwable);
             }
         }
+        try {
+            VolumetricBeamCollector.recoverSearchlights();
+        } catch (RuntimeException failure) {
+            logFailure("searchlight recovery", failure);
+        }
+        PassTimings.startFrame();
         // Keep the shared 3D voxel grid updated once per frame whenever beams, trails, OR bloom need
         // glass-vs-player depth disambiguation (players render in depthtex0 only).
         if (!VolumetricBeamCollector.candidates().isEmpty()
@@ -177,6 +183,7 @@ public final class IrisStageHooks {
                 || IrisLampFaceCollector.hasGeometry()) {
             BEAM.syncVoxelGrid(Minecraft.getInstance());
         }
+        PassTimings.mark(1);
         // Iris 1.11.4+ 保留 MC 26.2 原生 GL_ZERO_TO_ONE 裁剪空间；临时切回标准 [-1, 1]
         // 供本模组全部 OpenGL 3.3 Pass 使用，finally 里无条件恢复，绝不影响后续 HUD。
         int savedClipDepthMode = IrisPipelineAccess.pushStandardClipControl();
@@ -187,6 +194,7 @@ public final class IrisStageHooks {
                 logFailure("VolumetricBeamRenderer", throwable);
                 VolumetricBeamCollector.clear();
             }
+            PassTimings.mark(2);
             try {
                 // v1.6.0 / v1.8.1: cinematic GPU wingtip vortex + true 3D volumetric contrail clouds
                 // with full depthtex0/depthtex1 + 3D voxel grid player-occlusion disambiguation.
@@ -195,6 +203,7 @@ public final class IrisStageHooks {
                 logFailure("IrisWingtipTrailRenderer", throwable);
                 IrisWingtipTrailCollector.clear();
             }
+            PassTimings.mark(3);
             try {
                 // Round 2B: luminous lamp lenses first (they are the actual emissive surfaces),
                 // then the screen-space point-light halos, then HDR bloom (which also eats the lenses).
@@ -203,6 +212,7 @@ public final class IrisStageHooks {
                 logFailure("IrisLampFaceRenderer", throwable);
                 IrisLampFaceCollector.clear();
             }
+            PassTimings.mark(4);
             try {
                 // v1.9.1: screen-space isolated-hotspot halo & aperture starburst pass
                 // (works on Voxy distant LOD city/airport lights AND all loaded world blocks).
@@ -211,12 +221,14 @@ public final class IrisStageHooks {
             } catch (Throwable throwable) {
                 logFailure("ScreenSpaceStarburstPass", throwable);
             }
+            PassTimings.mark(5);
             try {
                 POINT_LIGHT.render(pipeline, RENDER_TARGETS);
             } catch (Throwable throwable) {
                 logFailure("IrisPointLightRenderer", throwable);
                 IrisPointLightCollector.clear();
             }
+            PassTimings.mark(6);
             try {
                 BLOOM.render(pipeline, RENDER_TARGETS, BEAM.voxelGrid());
             } catch (Throwable throwable) {
@@ -225,6 +237,7 @@ public final class IrisStageHooks {
                 IrisLampFaceCollector.clear();
             }
         } finally {
+            PassTimings.mark(7);
             IrisPipelineAccess.popClipControl(savedClipDepthMode);
         }
     }
@@ -290,6 +303,8 @@ public final class IrisStageHooks {
     }
 
     private static void releaseAll() {
+        LabMaterials.reset();
+        PassTimings.destroy();
         GpuVoxelGrid.invalidateAll();
         BEAM.destroy();
         WINGTIP_TRAIL.destroy();
@@ -303,6 +318,7 @@ public final class IrisStageHooks {
         IrisBloomCollector.clear();
         IrisLampFaceCollector.clear();
         IrisPointLightCollector.clear();
+        VolumetricBeamCollector.forgetSearchlights();
         WorldLightBlockScanner.clear();
         ConeOcclusion2D.clear();
         resetState();

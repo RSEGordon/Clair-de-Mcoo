@@ -8,9 +8,9 @@
     "RSEGordon"
   ],
   "contact": {
-    "homepage": "https://github.com/RSEGordon/Mcoo-Light-Iris-Addon",
-    "sources": "https://github.com/RSEGordon/Mcoo-Light-Iris-Addon",
-    "issues": "https://github.com/RSEGordon/Mcoo-Light-Iris-Addon/issues"
+    "homepage": "https://github.com/RSEGordon/Mcoo-Radiance",
+    "sources": "https://github.com/RSEGordon/Mcoo-Radiance",
+    "issues": "https://github.com/RSEGordon/Mcoo-Radiance/issues"
   },
   "license": "GPL-3.0-only",
   "environment": "client",

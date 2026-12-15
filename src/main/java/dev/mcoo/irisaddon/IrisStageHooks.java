@@ -256,12 +256,12 @@ public final class IrisStageHooks {
             mainTarget = target.width + "x" + target.height
                     + " " + IrisPipelineAccess.describeTexture(target.getColorTexture());
         }
-        LOGGER.info("[mcoo_light_iris_addon/probe] afterFinalPass: sceneDepthUsable={} depth={} noTranslucents={} noHand={}",
+        LOGGER.info("[Mcoo Radiance/probe] afterFinalPass: sceneDepthUsable={} depth={} noTranslucents={} noHand={}",
                 usable,
                 IrisPipelineAccess.describeTexture(depth),
                 IrisPipelineAccess.describeTexture(targets.getDepthTextureNoTranslucents()),
                 IrisPipelineAccess.describeTexture(targets.getDepthTextureNoHand()));
-        LOGGER.info("[mcoo_light_iris_addon/probe] afterFinalPass: mainRenderTarget={}; depthConvention={}; reverseZ={}; glError={}",
+        LOGGER.info("[Mcoo Radiance/probe] afterFinalPass: mainRenderTarget={}; depthConvention={}; reverseZ={}; glError={}",
                 mainTarget, IrisPipelineAccess.depthConvention(pipeline),
                 IrisPipelineAccess.reverseZ(pipeline), IrisPipelineAccess.drainGlErrors());
     }

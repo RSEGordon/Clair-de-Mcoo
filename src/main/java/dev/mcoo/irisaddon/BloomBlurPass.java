@@ -28,7 +28,7 @@ import org.slf4j.LoggerFactory;
  * 一起变宽，比例关系保持不变。</p>
  */
 public final class BloomBlurPass {
-    private static final Logger LOGGER = LoggerFactory.getLogger("mcoo_light_iris_addon");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
 
     /** 9-tap Gaussian，sigma = 2.0，权重和 = 1。 */
     private static final float W0 = 0.204164F;

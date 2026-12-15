@@ -27,7 +27,7 @@ import org.slf4j.LoggerFactory;
  * 也绝不修改原 Block Display 的渲染路径。</p>
  */
 public final class IrisBloomRenderer {
-    private static final Logger LOGGER = LoggerFactory.getLogger("mcoo_light_iris_addon");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
 
     private final EmissionMaskRenderer maskRenderer = new EmissionMaskRenderer();
     private final BloomBlurPass blurPass = new BloomBlurPass();

@@ -22,7 +22,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
  * （那是 {@code iris.mixins.json} 的事，与本配置无关）。</p>
  */
 public final class McooLightsIrisMixinPlugin implements IMixinConfigPlugin {
-    private static final Logger LOGGER = LoggerFactory.getLogger("mcoo_light_iris_addon");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
 
     private static final boolean IRIS_LOADED = isLoaded("iris");
     private static final boolean MCOO_LIGHTS_LOADED = isLoaded("mcoo_lights");

@@ -44,7 +44,7 @@ import org.slf4j.LoggerFactory;
  * 绘制结束后统一恢复。</p>
  */
 public final class IrisProbePass {
-    private static final Logger LOGGER = LoggerFactory.getLogger("mcoo_light_iris_addon/probe");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance/probe");
 
     private static final String VERTEX_3D = """
             #version 330 core
@@ -194,13 +194,13 @@ public final class IrisProbePass {
                         + uniformSceneDepth + " uResolution=" + uniformResolution3d + " uReverseZ=" + uniformReverseZ);
             }
             initialized = true;
-            LOGGER.info("[mcoo_light_iris_addon/probe] IrisProbePass: GLSL 探针程序编译完成 (3d={}, screen={}); uniforms 3d uMVP={} uSceneDepth={} uResolution={} uReverseZ={}, screen uResolution={} uRect={} uColorA={} uColorB={}",
+            LOGGER.info("[Mcoo Radiance/probe] IrisProbePass: GLSL 探针程序编译完成 (3d={}, screen={}); uniforms 3d uMVP={} uSceneDepth={} uResolution={} uReverseZ={}, screen uResolution={} uRect={} uColorA={} uColorB={}",
                     program3d, programScreen, uniformMvp, uniformSceneDepth, uniformResolution3d, uniformReverseZ,
                     uniformResolution, uniformRect, uniformColorA, uniformColorB);
             return true;
         } catch (Throwable throwable) {
             failed = true;
-            LOGGER.error("[mcoo_light_iris_addon/probe] IrisProbePass: 探针程序初始化失败，后续不再尝试", throwable);
+            LOGGER.error("[Mcoo Radiance/probe] IrisProbePass: 探针程序初始化失败，后续不再尝试", throwable);
             destroy();
             return false;
         }
@@ -270,7 +270,7 @@ public final class IrisProbePass {
             projection = fallbackProjection(camera, width, height);
             if (!loggedFallbackProjection) {
                 loggedFallbackProjection = true;
-                LOGGER.warn("[mcoo_light_iris_addon/probe] Iris 捕获的投影矩阵不可用（首帧 NaN/Inf），改用 Camera FOV 构造标准 Z 投影；后续帧仍优先使用 Iris 捕获值");
+                LOGGER.warn("[Mcoo Radiance/probe] Iris 捕获的投影矩阵不可用（首帧 NaN/Inf），改用 Camera FOV 构造标准 Z 投影；后续帧仍优先使用 Iris 捕获值");
             }
         }
         boolean reverseZ = IrisPipelineAccess.reverseZ(pipeline);
@@ -341,18 +341,18 @@ public final class IrisProbePass {
 
         if (!logged3d) {
             logged3d = true;
-            LOGGER.info("[mcoo_light_iris_addon/probe] 3D probe setup: eye=({}, {}, {}) forward=({}, {}, {}) up=({}, {}, {}) left=({}, {}, {})",
+            LOGGER.info("[Mcoo Radiance/probe] 3D probe setup: eye=({}, {}, {}) forward=({}, {}, {}) up=({}, {}, {}) left=({}, {}, {})",
                     eye.x, eye.y, eye.z,
                     forward.x(), forward.y(), forward.z(),
                     up.x(), up.y(), up.z(),
                     left.x(), left.y(), left.z());
-            LOGGER.info("[mcoo_light_iris_addon/probe] 3D probe center=({}, {}, {}) reverseZ={} depthConvention={} depthSource={} depth={}",
+            LOGGER.info("[Mcoo Radiance/probe] 3D probe center=({}, {}, {}) reverseZ={} depthConvention={} depthSource={} depth={}",
                     centerX, centerY, centerZ, reverseZ,
                     IrisPipelineAccess.depthConvention(pipeline), depthSource,
                     IrisPipelineAccess.describeTexture(depthTexture));
             for (int i = 0; i < 4; i++) {
                 org.joml.Vector4f clip = mvp.transform(new org.joml.Vector4f(px[i], py[i], pz[i], 1.0F));
-                LOGGER.info("[mcoo_light_iris_addon/probe] 3D corner{} world=({}, {}, {}) clip=({}, {}, {}, {}) ndc=({}, {}, {})",
+                LOGGER.info("[Mcoo Radiance/probe] 3D corner{} world=({}, {}, {}) clip=({}, {}, {}, {}) ndc=({}, {}, {})",
                         i, px[i], py[i], pz[i], clip.x, clip.y, clip.z, clip.w,
                         clip.x / clip.w, clip.y / clip.w, clip.z / clip.w);
             }
@@ -407,7 +407,7 @@ public final class IrisProbePass {
             if (!logged3dTarget) {
                 // 只打印一次，作为“3D 探针也写 mainRenderTarget”的实机证据。
                 logged3dTarget = true;
-                LOGGER.info("[mcoo_light_iris_addon/probe] 3D probe target=mainRenderTarget fbo={} color0={} status={} viewport={}x{} depthSource={} depthId={} depthFilter=NEAREST/CLAMP_TO_EDGE uReverseZ={}",
+                LOGGER.info("[Mcoo Radiance/probe] 3D probe target=mainRenderTarget fbo={} color0={} status={} viewport={}x{} depthSource={} depthId={} depthFilter=NEAREST/CLAMP_TO_EDGE uReverseZ={}",
                         screenTarget.getId(), screenTarget.getColorAttachment(0), screenTarget.getStatus(),
                         width, height, depthSource, depthId, reverseZ ? 1 : 0);
             }
@@ -419,7 +419,7 @@ public final class IrisProbePass {
         }
         draw3dCount++;
         if (draw3dCount % 120 == 0) {
-            LOGGER.info("[mcoo_light_iris_addon/probe] 3D probe frames={} (mainRT={}x{}, depthSource={}, depthId={}, reverseZ={}, eye=({}, {}, {}), forward=({}, {}, {}))",
+            LOGGER.info("[Mcoo Radiance/probe] 3D probe frames={} (mainRT={}x{}, depthSource={}, depthId={}, reverseZ={}, eye=({}, {}, {}), forward=({}, {}, {}))",
                     draw3dCount, width, height, depthSource, depthId, reverseZ, eye.x, eye.y, eye.z,
                     forward.x(), forward.y(), forward.z());
         }
@@ -444,7 +444,7 @@ public final class IrisProbePass {
             return;
         }
         loggedDepthUnavailable = true;
-        LOGGER.warn("[mcoo_light_iris_addon/probe] 3D probe 无法取得可用深度纹理：{}", reason);
+        LOGGER.warn("[Mcoo Radiance/probe] 3D probe 无法取得可用深度纹理：{}", reason);
     }
 
     /**
@@ -460,7 +460,7 @@ public final class IrisProbePass {
         int depthHeight = depth.getHeight(0);
         long samples = (long) depthWidth * depthHeight;
         if (samples <= 0 || samples > 16L * 1024L * 1024L) {
-            LOGGER.info("[mcoo_light_iris_addon/probe] depth validation skipped: {}x{} (samples={})", depthWidth, depthHeight, samples);
+            LOGGER.info("[Mcoo Radiance/probe] depth validation skipped: {}x{} (samples={})", depthWidth, depthHeight, samples);
             return;
         }
         try {
@@ -487,7 +487,7 @@ public final class IrisProbePass {
                 }
             }
             int nonSky = reverseZ ? reverseNonSky : standardNonSky;
-            LOGGER.info("[mcoo_light_iris_addon/probe] depth validation: source={} id={} label={} size={}x{} min={} max={} convention={} non-sky={}/{} ({}%), standardZ<1={} reverseZ>0={}, glError={}",
+            LOGGER.info("[Mcoo Radiance/probe] depth validation: source={} id={} label={} size={}x{} min={} max={} convention={} non-sky={}/{} ({}%), standardZ<1={} reverseZ>0={}, glError={}",
                     depthSource, depthId, depth.getLabel(), depthWidth, depthHeight, min, max,
                     reverseZ ? "REVERSE_Z" : "STANDARD_Z", nonSky, samples,
                     String.format(java.util.Locale.ROOT, "%.2f", 100.0 * nonSky / samples),
@@ -496,11 +496,11 @@ public final class IrisProbePass {
             if ("depthtex1(noTranslucents)".equals(depthSource) && nonSky == 0) {
                 preferSceneDepth = true;
                 validatedDepthTextureId = -1;
-                LOGGER.warn("[mcoo_light_iris_addon/probe] depthtex1 回读全为天空值，下一帧起退回 depthtex0(scene)");
+                LOGGER.warn("[Mcoo Radiance/probe] depthtex1 回读全为天空值，下一帧起退回 depthtex0(scene)");
             }
         } catch (Throwable throwable) {
-            LOGGER.warn("[mcoo_light_iris_addon/probe] depth validation 回读失败（不影响绘制，遮挡仍由 shader 采样完成）", throwable);
-            LOGGER.warn("[mcoo_light_iris_addon/probe] depth validation glError={}", IrisPipelineAccess.drainGlErrors());
+            LOGGER.warn("[Mcoo Radiance/probe] depth validation 回读失败（不影响绘制，遮挡仍由 shader 采样完成）", throwable);
+            LOGGER.warn("[Mcoo Radiance/probe] depth validation glError={}", IrisPipelineAccess.drainGlErrors());
         }
     }
 
@@ -552,7 +552,7 @@ public final class IrisProbePass {
 
             if (!loggedOverlay) {
                 loggedOverlay = true;
-                LOGGER.info("[mcoo_light_iris_addon/probe] screen overlay setup: target=mainRenderTarget fbo={} color0={} status={} viewport={}x{} rect=({}, {}, {}, {}) previousFbo={}",
+                LOGGER.info("[Mcoo Radiance/probe] screen overlay setup: target=mainRenderTarget fbo={} color0={} status={} viewport={}x{} rect=({}, {}, {}, {}) previousFbo={}",
                         framebuffer.getId(), framebuffer.getColorAttachment(0), framebuffer.getStatus(),
                         width, height, rectX, rectY, size, size, previousFramebuffer);
             }
@@ -565,7 +565,7 @@ public final class IrisProbePass {
 
         drawOverlayCount++;
         if (drawOverlayCount % 120 == 0) {
-            LOGGER.info("[mcoo_light_iris_addon/probe] screen overlay frames={} (mainRT={}x{}, rect=({}, {}, {}, {}), fbo={})",
+            LOGGER.info("[Mcoo Radiance/probe] screen overlay frames={} (mainRT={}x{}, rect=({}, {}, {}, {}), fbo={})",
                     drawOverlayCount, width, height, rectX, rectY, size, size, framebuffer.getId());
         }
     }

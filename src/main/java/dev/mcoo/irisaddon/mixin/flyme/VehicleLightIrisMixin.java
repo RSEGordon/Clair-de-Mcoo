@@ -50,7 +50,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(targets = "dev.flymetothemcoo.adapter262.client.render.VehicleLightRenderer$LightPass", remap = false)
 public abstract class VehicleLightIrisMixin {
-    private static final Logger LOGGER = LoggerFactory.getLogger("mcoo_light_iris_addon");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
 
     private static boolean mcooIris$flareErrorLogged;
     private static boolean mcooIris$beamErrorLogged;

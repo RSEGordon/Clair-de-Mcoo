@@ -40,7 +40,7 @@ import org.slf4j.LoggerFactory;
  * </ul>
  */
 public final class FlyMeLightBridge {
-    private static final Logger LOGGER = LoggerFactory.getLogger("mcoo_light_iris_addon");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
 
     /** {@code VehicleLightRenderer.BEAM_START_RADIUS}（private static final，字节码已核实）。 */
     private static final float BEAM_START_RADIUS = 0.15F;

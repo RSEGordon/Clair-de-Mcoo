@@ -22,7 +22,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
  * 仍然照常工作（那是另外两份配置的事）；飞机灯保持 100% 原样。</p>
  */
 public final class FlyMeIrisMixinPlugin implements IMixinConfigPlugin {
-    private static final Logger LOGGER = LoggerFactory.getLogger("mcoo_light_iris_addon");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
 
     private static final boolean IRIS_LOADED = isLoaded("iris");
     private static final boolean FLYME_LOADED = isLoaded("flymetothemcoo");

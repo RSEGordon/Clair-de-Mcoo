@@ -39,7 +39,7 @@ import org.slf4j.LoggerFactory;
  * <b>任何写操作（绑定 FBO、绑定 program）都留给 {@link IrisProbePass}。</b></p>
  */
 public final class IrisPipelineAccess {
-    public static final Logger LOGGER = LoggerFactory.getLogger("mcoo_light_iris_addon/probe");
+    public static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance/probe");
 
     private static Boolean undoReverseZPresent;
     private static boolean activeZeroToOneClip;
@@ -422,42 +422,42 @@ public final class IrisPipelineAccess {
         RenderTargets targets = renderTargets(pipeline);
         int width = targets.getCurrentWidth();
         int height = targets.getCurrentHeight();
-        LOGGER.info("[mcoo_light_iris_addon/probe] ================= Iris probe report =================");
-        LOGGER.info("[mcoo_light_iris_addon/probe] pack={} versionCounter={} scene={}x{} renderTargetCount={}",
+        LOGGER.info("[Mcoo Radiance/probe] ================= Iris probe report =================");
+        LOGGER.info("[Mcoo Radiance/probe] pack={} versionCounter={} scene={}x{} renderTargetCount={}",
                 packName(), shaderReloadVersion(), width, height, targets.getRenderTargetCount());
         int count = Math.min(8, targets.getRenderTargetCount());
         for (int i = 0; i < count; i++) {
             RenderTarget target = targets.get(i);
             if (target == null) {
-                LOGGER.info("[mcoo_light_iris_addon/probe] colortex{} = <null>", i);
+                LOGGER.info("[Mcoo Radiance/probe] colortex{} = <null>", i);
                 continue;
             }
-            LOGGER.info("[mcoo_light_iris_addon/probe] colortex{}: format={} mainTex={} altTex={} {}x{}",
+            LOGGER.info("[Mcoo Radiance/probe] colortex{}: format={} mainTex={} altTex={} {}x{}",
                     i, target.getInternalFormat(), target.getMainTexture(), target.getAltTexture(),
                     target.getWidth(), target.getHeight());
         }
-        LOGGER.info("[mcoo_light_iris_addon/probe] flips: beforeShadow={} afterPrepare={} afterTranslucent={} finalPassUsesAltForColortex0={}",
+        LOGGER.info("[Mcoo Radiance/probe] flips: beforeShadow={} afterPrepare={} afterTranslucent={} finalPassUsesAltForColortex0={}",
                 pipeline.getFlippedBeforeShadow(), pipeline.getFlippedAfterPrepare(),
                 pipeline.getFlippedAfterTranslucent(), finalColorUsesAlt(pipeline));
-        LOGGER.info("[mcoo_light_iris_addon/probe] depth: scene={} noTranslucents={} noHand={}",
+        LOGGER.info("[Mcoo Radiance/probe] depth: scene={} noTranslucents={} noHand={}",
                 describeTexture(targets.getDepthTexture()),
                 describeTexture(targets.getDepthTextureNoTranslucents()),
                 describeTexture(targets.getDepthTextureNoHand()));
-        LOGGER.info("[mcoo_light_iris_addon/probe] projection: {} reverseZ={}",
+        LOGGER.info("[Mcoo Radiance/probe] projection: {} reverseZ={}",
                 depthConvention(pipeline), reverseZ(pipeline));
-        LOGGER.info("[mcoo_light_iris_addon/probe] shadowPassNow={} (IrisApi={}, ShadowRenderingState={})",
+        LOGGER.info("[Mcoo Radiance/probe] shadowPassNow={} (IrisApi={}, ShadowRenderingState={})",
                 shadowPass(), safeIrisApiShadow(), safeShadowState());
-        LOGGER.info("[mcoo_light_iris_addon/probe] defaultFB={} defaultFBAlt={}",
+        LOGGER.info("[Mcoo Radiance/probe] defaultFB={} defaultFBAlt={}",
                 describeFramebuffer(defaultFramebuffer(pipeline)),
                 describeFramebuffer(alternateFramebuffer(pipeline)));
-        LOGGER.info("[mcoo_light_iris_addon/probe] defaultFB colorAttachments: defaultFB[0]={} defaultFBAlt[0]={}",
+        LOGGER.info("[Mcoo Radiance/probe] defaultFB colorAttachments: defaultFB[0]={} defaultFBAlt[0]={}",
                 safeAttachment(defaultFramebuffer(pipeline)),
                 safeAttachment(alternateFramebuffer(pipeline)));
-        LOGGER.info("[mcoo_light_iris_addon/probe] outputOverrides now: color={} depth={}",
+        LOGGER.info("[Mcoo Radiance/probe] outputOverrides now: color={} depth={}",
                 describeView(RenderSystem.outputColorTextureOverride),
                 describeView(RenderSystem.outputDepthTextureOverride));
-        LOGGER.info("[mcoo_light_iris_addon/probe] glError={}", drainGlErrors());
-        LOGGER.info("[mcoo_light_iris_addon/probe] ==========================================================");
+        LOGGER.info("[Mcoo Radiance/probe] glError={}", drainGlErrors());
+        LOGGER.info("[Mcoo Radiance/probe] ==========================================================");
     }
 
     private static String describeFramebuffer(GlFramebuffer framebuffer) {
@@ -514,7 +514,7 @@ public final class IrisPipelineAccess {
     public static void logStage(IrisRenderingPipeline pipeline, String stage) {
         RenderTargets targets = renderTargets(pipeline);
         LOGGER.info(
-                "[mcoo_light_iris_addon/probe] stage={} beforeTranslucent={} outputColor={} outputDepth={} sceneDepth={} noTranslucentDepth={} noHandDepth={} glError={}",
+                "[Mcoo Radiance/probe] stage={} beforeTranslucent={} outputColor={} outputDepth={} sceneDepth={} noTranslucentDepth={} noHandDepth={} glError={}",
                 stage,
                 pipeline.isBeforeTranslucent,
                 describeView(RenderSystem.outputColorTextureOverride),

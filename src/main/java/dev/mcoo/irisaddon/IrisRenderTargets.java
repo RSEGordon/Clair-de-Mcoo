@@ -35,7 +35,7 @@ import org.slf4j.LoggerFactory;
  * 不拥有、也绝不关闭 MC 的 {@link GpuTexture}；只删除自己创建的 FBO 包装。</p>
  */
 public final class IrisRenderTargets {
-    private static final Logger LOGGER = LoggerFactory.getLogger("mcoo_light_iris_addon");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
 
     /** Bloom 模糊金字塔级数：Level 0 小半径、Level 1 中半径、Level 2 大半径。 */
     public static final int BLOOM_LEVELS = 3;

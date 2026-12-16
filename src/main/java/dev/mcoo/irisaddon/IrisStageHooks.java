@@ -35,6 +35,7 @@ public final class IrisStageHooks {
     private static final VolumetricBeamRenderer BEAM = new VolumetricBeamRenderer();
     /** Round 2B：飞机灯罩自发光面 + 屏幕空间点光源光晕 + v1.6.0 翼尖涡流丝带 + v1.9.1 Voxy/世界孤立亮点星芒。 */
     private static final IrisWingtipTrailRenderer WINGTIP_TRAIL = new IrisWingtipTrailRenderer();
+    private static final IrisJetFlameRenderer JET_FLAME = new IrisJetFlameRenderer();
     private static final IrisGroundEffectsRenderer GROUND_EFFECTS = new IrisGroundEffectsRenderer();
     private static final ScreenSpaceStarburstPass SCREEN_STARBURST = new ScreenSpaceStarburstPass();
     private static final IrisLampFaceRenderer LAMP = new IrisLampFaceRenderer();
@@ -50,6 +51,7 @@ public final class IrisStageHooks {
         IrisLampFaceCollector.setStageReady(true);
         IrisPointLightCollector.setStageReady(true);
         IrisWingtipTrailCollector.setStageReady(true);
+        IrisJetFlameCollector.setStageReady(true);
         IrisGroundEffectsCollector.setStageReady(true);
     }
 
@@ -82,6 +84,7 @@ public final class IrisStageHooks {
         BlockDisplayPerfCache.beginFrame();
         IrisLampFaceCollector.beginFrame();
         IrisPointLightCollector.beginFrame();
+        IrisJetFlameCollector.beginFrame();
         IrisAddonConfig.reloadIfChanged();
         if (pipeline == null) {
             return;
@@ -94,6 +97,7 @@ public final class IrisStageHooks {
         IrisLampFaceCollector.setStageReady(true);
         IrisPointLightCollector.setStageReady(true);
         IrisWingtipTrailCollector.setStageReady(true);
+        IrisJetFlameCollector.setStageReady(true);
         IrisGroundEffectsCollector.setStageReady(true);
         if (!ENABLED) {
             return;
@@ -160,6 +164,7 @@ public final class IrisStageHooks {
             IrisBloomCollector.clear();
             IrisLampFaceCollector.clear();
             IrisPointLightCollector.clear();
+            IrisJetFlameCollector.clear();
             return;
         }
         if (ENABLED) {
@@ -183,6 +188,7 @@ public final class IrisStageHooks {
         // glass-vs-player depth disambiguation (players render in depthtex0 only).
         if (!VolumetricBeamCollector.candidates().isEmpty()
                 || !IrisWingtipTrailCollector.isEmpty()
+                || !IrisJetFlameCollector.isEmpty()
                 || IrisBloomCollector.hasGeometry()
                 || IrisLampFaceCollector.hasGeometry()) {
             BEAM.syncVoxelGrid(Minecraft.getInstance());
@@ -251,6 +257,13 @@ public final class IrisStageHooks {
                 logFailure("ScreenSpaceStarburstPass", throwable);
             }
             PassTimings.mark(7);
+            // Keep the compact Mach cells out of the isolated point-source starburst detector.
+            try {
+                JET_FLAME.render(pipeline, RENDER_TARGETS, BEAM.voxelGrid());
+            } catch (Throwable throwable) {
+                logFailure("IrisJetFlameRenderer", throwable);
+                IrisJetFlameCollector.clear();
+            }
             try {
                 POINT_LIGHT.render(pipeline, RENDER_TARGETS);
             } catch (Throwable throwable) {
@@ -339,6 +352,7 @@ public final class IrisStageHooks {
         GpuVoxelGrid.invalidateAll();
         BEAM.destroy();
         WINGTIP_TRAIL.destroy();
+        JET_FLAME.destroy();
         GROUND_EFFECTS.destroy();
         SCREEN_STARBURST.destroy();
         LAMP.destroy();
@@ -350,6 +364,7 @@ public final class IrisStageHooks {
         IrisBloomCollector.clear();
         IrisLampFaceCollector.clear();
         IrisPointLightCollector.clear();
+        IrisJetFlameCollector.clear();
         IrisGroundEffectsCollector.clear();
         VolumetricBeamCollector.forgetSearchlights();
         WorldLightBlockScanner.clear();

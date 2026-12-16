@@ -13,8 +13,10 @@ record ContrailWeather(float wing, float exhaust, float lifetime) {
         if (!airborne || speed < 4) return new ContrailWeather(0,0,0);
         // Spatially continuous moisture bands, stable between frames and shared by nearby aircraft.
         double layer=.14*Math.sin(x*.0021+z*.0013)+.10*Math.sin(z*.003-y*.026);
-        double moisture=(precipitation?.70:.36)+rain*.22+layer;
         float cold=smooth((y-cloudY+26-(temperature-.7)*15)/45);
+        // Ground biome dryness shouldn't dry out upper-troposphere ice-supersaturated layers above the clouds.
+        double baseMoisture = precipitation ? .70 : (.36 + .32 * cold);
+        double moisture=baseMoisture+rain*.22+layer;
         float humidity=smooth((moisture-.36)/.46);
         float ice=smooth((moisture-.60)/.27);
         float thrust=smooth((power-.015)/.62);

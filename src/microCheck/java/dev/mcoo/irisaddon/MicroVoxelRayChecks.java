@@ -17,7 +17,26 @@ public final class MicroVoxelRayChecks {
         }
     }
 
+    private static void checkReheat() {
+        var slow = new IrisJetFlameCollector.Reheat();
+        var fast = new IrisJetFlameCollector.Reheat();
+        if (slow.update(0, 1, false) != 0 || fast.update(0, .09f, true) != 0)
+            throw new AssertionError("reheat at idle or without afterburner");
+        float mid = slow.update(2, 1, true);
+        for (int i = 1; i < 16; i++) fast.update(i / 8.0, 1, true);
+        if (!(mid > 0 && mid < 1) || Math.abs(fast.update(2, 1, true) - mid) > 1e-5
+                || slow.update(2, 1, false) != mid)
+            throw new AssertionError("reheat depends on render frame rate or advances during pause");
+        float full = slow.update(5, 1, true);
+        float cooling = slow.update(6, 1, false);
+        if (full < .99f || !(cooling > 0 && cooling < full) || slow.update(8, 1, false) != 0
+                || fast.update(1, 1, false) != 0)
+            throw new AssertionError("reheat shutdown or replay seek");
+        System.out.println("Reheat transition checks passed");
+    }
+
     public static void main(String[] args) {
+        checkReheat();
         checkOpticalSampling();
         for (int y=0; y<16; y++) for (int z=0; z<16; z++)
             rows[20*256 + y*16 + z] = (short)(y < 8 ? 0xffff : 0);

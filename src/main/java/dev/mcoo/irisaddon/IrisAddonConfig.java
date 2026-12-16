@@ -83,6 +83,9 @@ public final class IrisAddonConfig {
     private static final String KEY_FLYME_TRAIL_WIDTH = "flyme.trailWidth";
     private static final String KEY_FLYME_TRAIL_LENGTH = "flyme.trailLength";
     private static final String KEY_FLYME_CONTRAIL_AMOUNT = "flyme.contrailAmount";
+    private static final String KEY_FLYME_JET_FLAME_ENABLED = "flyme.jetFlameEnabled";
+    private static final String KEY_FLYME_JET_FLAME_INTENSITY = "flyme.jetFlameIntensity";
+    private static final String KEY_FLYME_JET_FLAME_LENGTH = "flyme.jetFlameLength";
 
     // ---- Round 1: volumetric searchlight beam ----
     private static volatile boolean beamEnabled = true;
@@ -192,6 +195,10 @@ public final class IrisAddonConfig {
     private static volatile float flymeTrailLength = 1.25f;
     /** 翼尖涡流向膨胀尾迹云渐变的程度（0 = 纯紧致涡流丝，1 = 标准尾迹云，2 = 航展/高空浓厚尾迹云）。 */
     private static volatile float flymeContrailAmount = 1.0f;
+    /** 喷气式飞机 3D 体积喷口尾焰与超音速马赫环开关。 */
+    private static volatile boolean flymeJetFlameEnabled = true;
+    private static volatile float flymeJetFlameIntensity = 1.0f;
+    private static volatile float flymeJetFlameLength = 1.0f;
 
     private static long lastModified = Long.MIN_VALUE;
     private static long lastCheckNanos;
@@ -497,6 +504,7 @@ public final class IrisAddonConfig {
                 flymeTrailEnabled = false;
                 wingVapor = false;
                 flymeContrailAmount = 0.0f;
+                flymeJetFlameEnabled = false;
                 flymeGroundEffectsEnabled = false;
                 flymeTaillightTrailEnabled = false;
             }
@@ -527,6 +535,7 @@ public final class IrisAddonConfig {
                 flymeTrailEnabled = true;
                 wingVapor = false;
                 flymeContrailAmount = 0.6f;
+                flymeJetFlameEnabled = true;
                 flymeGroundEffectsEnabled = true;
                 flymeSkidMarksEnabled = true;
                 flymeSkidLifetimeSec = 20.0f;
@@ -561,6 +570,7 @@ public final class IrisAddonConfig {
                 flymeTrailEnabled = true;
                 wingVapor = true;
                 flymeContrailAmount = 0.9f;
+                flymeJetFlameEnabled = true;
                 flymeGroundEffectsEnabled = true;
                 flymeSkidMarksEnabled = true;
                 flymeSkidLifetimeSec = 28.0f;
@@ -596,6 +606,9 @@ public final class IrisAddonConfig {
                 flymeTrailEnabled = true;
                 wingVapor = true;
                 flymeContrailAmount = 1.0f;
+                flymeJetFlameEnabled = true;
+                flymeJetFlameIntensity = 1.0f;
+                flymeJetFlameLength = 1.0f;
                 flymeGroundEffectsEnabled = true;
                 flymeSkidMarksEnabled = true;
                 flymeSkidIntensity = 1.0f;
@@ -633,6 +646,9 @@ public final class IrisAddonConfig {
                 flymeTrailEnabled = true;
                 wingVapor = true;
                 flymeContrailAmount = 1.35f;
+                flymeJetFlameEnabled = true;
+                flymeJetFlameIntensity = 1.15f;
+                flymeJetFlameLength = 1.05f;
                 flymeGroundEffectsEnabled = true;
                 flymeSkidMarksEnabled = true;
                 flymeSkidIntensity = 1.15f;
@@ -698,6 +714,18 @@ public final class IrisAddonConfig {
 
     public static float flymeContrailAmount() {
         return flymeContrailAmount;
+    }
+
+    public static boolean flymeJetFlameEnabled() {
+        return flymeJetFlameEnabled;
+    }
+
+    public static float flymeJetFlameIntensity() {
+        return flymeJetFlameIntensity;
+    }
+
+    public static float flymeJetFlameLength() {
+        return flymeJetFlameLength;
     }
 
     public static boolean starburstEnabled() {
@@ -892,6 +920,18 @@ public final class IrisAddonConfig {
         flymeContrailAmount = clamp(value, 0.0f, 2.00f, 1.0f);
     }
 
+    public static void setFlymeJetFlameEnabled(boolean value) {
+        flymeJetFlameEnabled = value;
+    }
+
+    public static void setFlymeJetFlameIntensity(float value) {
+        flymeJetFlameIntensity = clamp(value, 0.20f, 2.50f, 1.0f);
+    }
+
+    public static void setFlymeJetFlameLength(float value) {
+        flymeJetFlameLength = clamp(value, 0.50f, 2.00f, 1.0f);
+    }
+
     public static void setStarburstEnabled(boolean value) {
         starburstEnabled = value;
     }
@@ -1009,6 +1049,9 @@ public final class IrisAddonConfig {
         flymeTrailWidth = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_WIDTH), 1.0f), 0.40f, 2.50f, 1.0f);
         flymeTrailLength = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_LENGTH), 1.25f), 0.40f, 4.00f, 1.25f);
         flymeContrailAmount = clamp(parseFloat(values.get(KEY_FLYME_CONTRAIL_AMOUNT), 1.0f), 0.0f, 2.00f, 1.0f);
+        flymeJetFlameEnabled = parseBoolean(values.get(KEY_FLYME_JET_FLAME_ENABLED), true);
+        flymeJetFlameIntensity = clamp(parseFloat(values.get(KEY_FLYME_JET_FLAME_INTENSITY), 1.0f), 0.20f, 2.50f, 1.0f);
+        flymeJetFlameLength = clamp(parseFloat(values.get(KEY_FLYME_JET_FLAME_LENGTH), 1.0f), 0.50f, 2.00f, 1.0f);
     }
 
     private static void writeDefaults() {
@@ -1069,6 +1112,9 @@ public final class IrisAddonConfig {
         flymeTrailWidth = 1.0f;
         flymeTrailLength = 1.25f;
         flymeContrailAmount = 1.0f;
+        flymeJetFlameEnabled = true;
+        flymeJetFlameIntensity = 1.0f;
+        flymeJetFlameLength = 1.0f;
     }
 
     private static void writeFile(Path path) throws IOException {
@@ -1151,6 +1197,9 @@ public final class IrisAddonConfig {
         out.append(KEY_FLYME_TRAIL_WIDTH).append('=').append(flymeTrailWidth).append('\n');
         out.append(KEY_FLYME_TRAIL_LENGTH).append('=').append(flymeTrailLength).append('\n');
         out.append(KEY_FLYME_CONTRAIL_AMOUNT).append('=').append(flymeContrailAmount).append('\n');
+        out.append(KEY_FLYME_JET_FLAME_ENABLED).append('=').append(flymeJetFlameEnabled).append('\n');
+        out.append(KEY_FLYME_JET_FLAME_INTENSITY).append('=').append(flymeJetFlameIntensity).append('\n');
+        out.append(KEY_FLYME_JET_FLAME_LENGTH).append('=').append(flymeJetFlameLength).append('\n');
         Files.writeString(path, out.toString(), StandardCharsets.UTF_8);
     }
 

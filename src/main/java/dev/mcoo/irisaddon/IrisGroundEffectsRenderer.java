@@ -107,6 +107,7 @@ public final class IrisGroundEffectsRenderer {
                 vec2 screenUv = gl_FragCoord.xy / uResolution;
                 float fullZ = linearViewZ(uFullDepth, screenUv);
                 float opaqueZ = linearViewZ(uOpaqueDepth, screenUv);
+                vec2 footprint = fwidth(vUv);
 
                 // 被车轮、车身、玩家或前景方块挡住的刹车印直接丢弃（绝不穿模透出车底！）
                 if (fullZ + 0.05 < vLinearZ) {
@@ -119,10 +120,13 @@ public final class IrisGroundEffectsRenderer {
 
                 // 程序化真实橡胶胎纹：左右羽化 + 中央双排水槽纹理 + 细微橡胶颗粒感
                 float u = vUv.x; // -1..+1 across tire width
-                float edge = 1.0 - smoothstep(0.68, 1.0, abs(u));
-                float groove1 = 1.0 - 0.38 * exp(-pow((abs(u) - 0.30) * 11.0, 2.0));
-                float groove2 = 1.0 - 0.25 * exp(-pow(u * 16.0, 2.0));
-                float grain = 0.86 + 0.14 * sin(vUv.y * 28.0 + u * 9.0);
+                float edge = 1.0 - smoothstep(0.58, 1.0, abs(u));
+                float detail = 1.0 - smoothstep(0.08, 0.38, footprint.x);
+                float channel = (abs(u) - 0.30) * 11.0;
+                float groove1 = 1.0 - detail * 0.32 * exp(-channel * channel);
+                float groove2 = 1.0 - detail * 0.20 * exp(-u * u * 256.0);
+                float grain = 0.90 + 0.10 * (1.0 - smoothstep(0.05, 0.16, footprint.y))
+                        * sin(vUv.y * 24.0 + abs(u) * 7.0);
                 float alpha = vColor.a * edge * groove1 * groove2 * grain;
                 if (alpha < 0.008) {
                     discard;
@@ -1310,8 +1314,8 @@ public final class IrisGroundEffectsRenderer {
             float x0R = (float) rx0 + ox0, z0R = (float) rz0 + oz0;
             float x1L = (float) rx1 - ox1, y1 = (float) ry1, z1L = (float) rz1 - oz1;
             float x1R = (float) rx1 + ox1, z1R = (float) rz1 + oz1;
-            float v0 = (float) ((s.x0 + s.z0) * 0.5D);
-            float v1 = (float) ((s.x1 + s.z1) * 0.5D);
+            float v0 = s.arcStart;
+            float v1 = s.arcEnd;
 
             idx = putSkidVert(idx, x0L, y0, z0L, -1.0F, v0, s.r, s.g, s.b, alpha);
             idx = putSkidVert(idx, x0R, y0, z0R, 1.0F, v0, s.r, s.g, s.b, alpha);

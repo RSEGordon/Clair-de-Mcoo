@@ -57,8 +57,9 @@ public final class FlyMeIrisMixinPlugin implements IMixinConfigPlugin {
         if (!IRIS_LOADED || !FLYME_LOADED) {
             return false;
         }
-        if (mixinClassName != null && mixinClassName.endsWith("VehicleGroundEffectsIrisMixin")) {
-            // 仅当 flymetothemcoo >= 26.48 包含 VehicleGroundEffectsController 时才应用，兼容旧版
+        if (mixinClassName != null && (mixinClassName.endsWith("VehicleGroundEffectsIrisMixin")
+                || mixinClassName.endsWith("WingWakeIrisMixin"))) {
+            // 仅当目标类存在于当前 flymetothemcoo 版本时才应用，兼容旧版
             String res = targetClassName.replace('.', '/') + ".class";
             return FlyMeIrisMixinPlugin.class.getClassLoader().getResource(res) != null;
         }

@@ -620,8 +620,9 @@ public final class IrisAddonPanelScreen extends Screen {
     private OreBox flymePage(ComponentContext context) {
         OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
         body.addChild(sectionHeader(context, "载具灯光光影适配（飞机与车辆共享）"));
-        body.addChild(toggleRow(context, "载具灯光光影适配总开关",
-                IrisAddonConfig::flymeEnabled, IrisAddonConfig::setFlymeEnabled));
+        body.addChild(togglePair(context, "载具灯光光影适配",
+                IrisAddonConfig::flymeEnabled, IrisAddonConfig::setFlymeEnabled, "协和加力尾焰",
+                IrisAddonConfig::flymeJetFlameEnabled, IrisAddonConfig::setFlymeJetFlameEnabled));
         body.addChild(sliderRow(context, "着陆灯/车灯光束强度：", 0.10f, 3.00f,
                 IrisAddonConfig::flymeBeamIntensity, IrisAddonConfig::setFlymeBeamIntensity,
                 IrisAddonPanelScreen::percent));
@@ -631,10 +632,13 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(sliderRow(context, "点光源/车灯罩大小：", 0.40f, 2.00f,
                 IrisAddonConfig::flymeFlareScale, IrisAddonConfig::setFlymeFlareScale,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sectionHeader(context, "飞机翼尖涡流与高空尾迹云"));
+        body.addChild(sectionHeader(context, "飞机尾迹云与喷口尾焰"));
         body.addChild(togglePair(context, "飞机凝结尾迹总开关",
                 IrisAddonConfig::flymeTrailEnabled, IrisAddonConfig::setFlymeTrailEnabled, "翼尖短时凝结",
                 IrisAddonConfig::wingVapor, IrisAddonConfig::setWingVapor));
+        body.addChild(sliderRow(context, "喷口尾焰强度：", 0.20f, 2.50f,
+                IrisAddonConfig::flymeJetFlameIntensity, IrisAddonConfig::setFlymeJetFlameIntensity,
+                IrisAddonPanelScreen::percent));
         body.addChild(sliderRow(context, "尾迹浓度：", 0.20f, 2.50f,
                 IrisAddonConfig::flymeTrailIntensity, IrisAddonConfig::setFlymeTrailIntensity,
                 IrisAddonPanelScreen::percent));

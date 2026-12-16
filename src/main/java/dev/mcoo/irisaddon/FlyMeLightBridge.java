@@ -373,9 +373,31 @@ public final class FlyMeLightBridge {
     // ③ renderLampFaces -> 灯罩自发光面（屏幕 + Bloom Mask）
     // ------------------------------------------------------------------
 
+    private static boolean isJetPlumeFallbackMesh(String name) {
+        if (name == null || name.isEmpty()) {
+            return false;
+        }
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        return lower.startsWith("olympus_throat")
+                || lower.startsWith("olympus_gas")
+                || lower.startsWith("olympus_compression")
+                || lower.startsWith("olympus_core")
+                || lower.startsWith("olympus_mach")
+                || lower.contains("afterburner_flame")
+                || lower.contains("afterburner_plume")
+                || lower.contains("jet_plume")
+                || lower.contains("exhaust_flame");
+    }
+
     public static void collectLampFaces(BBFaceContainer container, Matrix4f pose,
                                         float r, float g, float b, float brightness) {
         if (container == null || pose == null) {
+            return;
+        }
+        // 当 3D 体积喷口尾焰接管开启时，跳过多边形替代尾焰面（如协和 1.1.5 的 olympus_gas/mach*），避免重影
+        if (collecting != null && olympusFlames
+                && IrisJetFlameCollector.stageReady()
+                && isJetPlumeFallbackMesh(container.getName())) {
             return;
         }
         float level = clamp(brightness, 0.0F, 1.0F);
@@ -437,77 +459,218 @@ public final class FlyMeLightBridge {
     }
 
     // ------------------------------------------------------------------
-    // ④ 翼尖涡流拖尾（满帧率 3D 平滑轨迹 + 机动过载增强）
+    // ④ 翼尖涡流拖尾 + 喷口高空尾迹云 + 3D 体积喷口尾焰
     // ------------------------------------------------------------------
 
     private static ProxyModelRenderer.ProxyRenderState<?> collecting;
-    private static final java.util.TreeMap<String,Vector3f> nozzles = new java.util.TreeMap<>();
-    private static final java.util.Map<BBFaceContainer,Port> ports = new java.util.WeakHashMap<>();
-    private record Port(String id, Vector3f center, int priority) {}
-    private static final Port NONE = new Port("",null,0);
+    private static String collectingModelKey;
+    private static final java.util.TreeMap<String, NozzleSample> nozzles = new java.util.TreeMap<>();
+    private static final java.util.TreeMap<String, Port> framePorts = new java.util.TreeMap<>();
+    private static final java.util.Map<String, java.util.List<Port>> CACHED_NOZZLE_RIGS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<BBFaceContainer, Port> ports = new java.util.WeakHashMap<>();
+    private record Port(String id, Vector3f center, float rx, float ry, int priority) {}
+    private record NozzleSample(Vector3f pos, Vector3f axis, Vector3f right, Vector3f up, float rx, float ry) {}
+    private static final Port NONE = new Port("", null, 0.0F, 0.0F, 0);
     private static int portPriority;
     private static boolean eclipse;
     private static boolean concorde;
+    private static boolean olympusFlames;
+    private static final java.util.Map<ClientProxyStateRegistry.ClientProxyState, IrisJetFlameCollector.Reheat>
+            REHEAT = new java.util.WeakHashMap<>();
 
     public static void beginNozzles(ProxyModelRenderer.ProxyRenderState<?> state) {
-        collecting=null;
+        collecting = null;
+        collectingModelKey = null;
         if (state.proxyState == null || state.proxyState.config == null) return;
-        String id=(state.proxyState.config.definitionId()+" "+state.modelId).toLowerCase(java.util.Locale.ROOT);
-        eclipse=id.contains("ca_eclipse:") || id.contains("e500_silver");
-        concorde=id.contains("concorde");
-        collecting=state;
+        String id = (state.proxyState.config.definitionId() + " " + state.modelId).toLowerCase(java.util.Locale.ROOT);
+        eclipse = id.contains("ca_eclipse:") || id.contains("e500_silver");
+        concorde = id.contains("concorde");
+        // FlyMe 的加力标记也用于日蚀等机型的加速。仅接管协和的替代焰面和体积尾焰。
+        olympusFlames = IrisAddonConfig.flymeJetFlameEnabled()
+                && "concorde_sst:concorde".equals(state.proxyState.config.definitionId());
+        if (!olympusFlames && !IrisAddonConfig.flymeTrailEnabled()) return;
+        collecting = state;
+        collectingModelKey = id;
         nozzles.clear();
-        portPriority=0;
+        framePorts.clear();
+        portPriority = 0;
     }
 
     private static Port locate(BBFaceContainer object) {
-        String name=object.getName();
-        if (name==null) return NONE;
-        name=name.toLowerCase(java.util.Locale.ROOT);
-        boolean nacelle=eclipse && (name.equals("cube") || name.equals("cube.001"));
-        if (!(nacelle || name.contains("nozzle") || name.contains("exhaust") || name.contains("喷口")
-                || name.contains("尾喷") || name.contains("排气口"))) return NONE;
-        Vector3f min=new Vector3f(Float.POSITIVE_INFINITY), max=new Vector3f(Float.NEGATIVE_INFINITY);
+        String name = object.getName();
+        if (name == null) return NONE;
+        name = name.toLowerCase(java.util.Locale.ROOT);
+        if (name.contains("cockpit") || name.contains("cabin") || name.contains("gear")
+                || name.contains("wheel") || name.contains("door") || name.contains("window")
+                || name.startsWith("light_") || isJetPlumeFallbackMesh(name)) {
+            return NONE;
+        }
+        boolean nacelle = eclipse && (name.equals("cube") || name.equals("cube.001"));
+        boolean olympusShroud = name.startsWith("olympus_shroud");
+        boolean genericNozzle = name.contains("nozzle") || name.contains("exhaust")
+                || name.contains("thruster") || name.contains("jet_outlet")
+                || name.contains("喷口") || name.contains("尾喷") || name.contains("排气口");
+        if (!(nacelle || olympusShroud || genericNozzle)) return NONE;
+        Vector3f min = new Vector3f(Float.POSITIVE_INFINITY), max = new Vector3f(Float.NEGATIVE_INFINITY);
         for (BBFace face : object.getFaces()) {
-            if (face==null || face.vertices==null) continue;
-            for (var v : face.vertices) if (v!=null) {
-                var pt=new Vector3f(v.x,v.y,v.z);
+            if (face == null || face.vertices == null) continue;
+            for (var v : face.vertices) if (v != null) {
+                var pt = new Vector3f(v.x, v.y, v.z);
                 min.min(pt);
                 max.max(pt);
             }
         }
         if (!finite(min) || !finite(max)) return NONE;
+        float spanX = Math.max(0.05F, max.x - min.x);
+        float spanY = Math.max(0.05F, max.y - min.y);
         if (nacelle) {
             // E500 nacelles are two unnamed meshes. Their local aft rims share the fan axes.
-            Vector3f exit=new Vector3f(min).add(max).mul(.5f);
-            if (Math.abs(Math.abs(exit.x)-17/16f)>.12f || Math.abs(exit.y-23.6068f/16)>.12f)
+            Vector3f exit = new Vector3f(min).add(max).mul(0.5F);
+            if (Math.abs(Math.abs(exit.x) - 17 / 16f) > .12f || Math.abs(exit.y - 23.6068f / 16) > .12f)
                 return NONE;
-            exit.z=min.z;
-            return new Port(name,exit,3);
+            exit.z = min.z;
+            return new Port(name, exit, clamp(spanX * 0.34F, 0.14F, 0.45F),
+                    clamp(spanY * 0.34F, 0.14F, 0.45F), 3);
         }
-        int priority=name.contains("glow") || name.contains("outlet") ? 3 : name.contains("metal") ? 1 : 2;
-        Vector3f center=new Vector3f(min).add(max).mul(.5f);
-        if (concorde) center.z=min.z;
-        return new Port(name,center,priority);
+        if (olympusShroud) {
+            // Concorde 1.1.4/1.1.5 Olympus 593 尾喷罩：min.z 为精确喷口平面，rx/ry 对齐内膛椭圆半径
+            Vector3f exit = new Vector3f(min).add(max).mul(0.5F);
+            exit.z = min.z;
+            float rx = clamp(spanX * 0.412F, 0.12F, 0.90F);
+            float ry = clamp(spanY * 0.415F, 0.12F, 0.90F);
+            return new Port(name, exit, rx, ry, 3);
+        }
+        int priority = name.contains("glow") || name.contains("outlet") ? 3 : name.contains("metal") ? 1 : 2;
+        Vector3f center = new Vector3f(min).add(max).mul(0.5F);
+        if (concorde || (max.z - min.z) > 0.10F) {
+            center.z = min.z;
+        }
+        float rx = clamp(spanX * 0.40F, 0.12F, 1.10F);
+        float ry = clamp(spanY * 0.40F, 0.12F, 1.10F);
+        return new Port(name, center, rx, ry, priority);
     }
 
-    public static void captureNozzle(BBFaceContainer faces,PoseStack pose) {
-        if (collecting==null || faces==null || !(eclipse || concorde)) return;
-        Port port=ports.computeIfAbsent(faces,FlyMeLightBridge::locate);
-        if (port==NONE || port.priority<portPriority) return;
-        if (port.priority>portPriority) {
+    public static void captureNozzle(BBFaceContainer faces, PoseStack pose) {
+        if (collecting == null || faces == null || pose == null) return;
+        Port port = ports.computeIfAbsent(faces, FlyMeLightBridge::locate);
+        if (port == NONE || port.priority < portPriority) return;
+        if (port.priority > portPriority) {
             nozzles.clear();
-            portPriority=port.priority;
+            framePorts.clear();
+            portPriority = port.priority;
         }
-        Vector3f pos=pose.last().pose().transformPosition(port.center,new Vector3f());
-        if (finite(pos) && nozzles.size()<12) nozzles.put(port.id,pos);
+        Matrix4f m = pose.last().pose();
+        NozzleSample sample = transformPort(port, m);
+        if (sample != null && nozzles.size() < 12) {
+            nozzles.put(port.id, sample);
+            framePorts.put(port.id, port);
+        }
     }
 
-    public static void finishNozzles(ProxyModelRenderer.ProxyRenderState<?> state,PoseStack pose) {
-        if (state==null || collecting!=state) return;
-        collecting=null;
-        recordWingtipTrails(state,pose);
+    private static NozzleSample transformPort(Port port, Matrix4f m) {
+        Vector3f pos = m.transformPosition(port.center, new Vector3f());
+        if (!finite(pos)) return null;
+        Matrix3f linear = m.get3x3(new Matrix3f());
+        Vector3f axisWorld = linear.transform(new Vector3f(0.0F, 0.0F, -1.0F));
+        if (!finite(axisWorld) || axisWorld.lengthSquared() < 1.0E-8F) return null;
+        axisWorld.normalize();
+        Vector3f rightVec = linear.transform(new Vector3f(port.rx, 0.0F, 0.0F));
+        Vector3f upVec = linear.transform(new Vector3f(0.0F, port.ry, 0.0F));
+        float rxWorld = rightVec.length();
+        float ryWorld = upVec.length();
+        if (!(rxWorld > 0.02F) || !(ryWorld > 0.02F)) return null;
+        // 构造严格右手正交基 (right, up, axis)，保证 right × up == axis
+        Vector3f rightWorld = new Vector3f(rightVec).fma(-rightVec.dot(axisWorld), axisWorld);
+        if (rightWorld.lengthSquared() < 1.0E-8F) {
+            Vector3f[] fallback = VolumetricBeam.basis(axisWorld);
+            rightWorld.set(fallback[0]);
+        } else {
+            rightWorld.normalize();
+        }
+        Vector3f upWorld = new Vector3f(axisWorld).cross(rightWorld);
+        if (upWorld.lengthSquared() < 1.0E-8F) return null;
+        upWorld.normalize();
+        return new NozzleSample(pos, axisWorld, rightWorld, upWorld, rxWorld, ryWorld);
+    }
+
+    public static void finishNozzles(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack pose) {
+        if (state == null || collecting != state) return;
+        String modelKey = collectingModelKey;
+        collecting = null;
+        collectingModelKey = null;
+        if (!framePorts.isEmpty() && modelKey != null) {
+            CACHED_NOZZLE_RIGS.put(modelKey, new java.util.ArrayList<>(framePorts.values()));
+        } else if (nozzles.isEmpty() && modelKey != null && pose != null) {
+            // 远距 LOD1 模型不含独立喷口网格时，沿用已缓存的 LOD0 喷口局部坐标，保证远空尾迹云/尾焰不消失
+            java.util.List<Port> cached = CACHED_NOZZLE_RIGS.get(modelKey);
+            if (cached != null && !cached.isEmpty()) {
+                float scale = state.modelScale > 0.0F ? state.modelScale : 1.0F;
+                Matrix4f mat = new Matrix4f(pose.last().pose())
+                        .rotate(Axis.YP.rotationDegrees(-state.yaw))
+                        .rotate(Axis.XP.rotationDegrees(state.pitch))
+                        .rotate(Axis.ZP.rotationDegrees(state.roll))
+                        .scale(scale);
+                for (Port port : cached) {
+                    NozzleSample sample = transformPort(port, mat);
+                    if (sample != null) {
+                        nozzles.put(port.id, sample);
+                    }
+                }
+            }
+        }
+        if (IrisAddonConfig.flymeTrailEnabled()) {
+            recordWingtipTrails(state, pose);
+        }
+        if (olympusFlames && !nozzles.isEmpty()) {
+            recordJetFlames(state);
+        }
         nozzles.clear();
+        framePorts.clear();
+    }
+
+    private static void recordJetFlames(ProxyModelRenderer.ProxyRenderState<?> state) {
+        if (state.entity == null || state.proxyState == null || !IrisJetFlameCollector.stageReady()) {
+            return;
+        }
+        ClientProxyStateRegistry.ClientProxyState proxy = state.proxyState;
+        if (!proxy.hasTelemetry || !Float.isFinite(proxy.enginePower)) {
+            REHEAT.remove(proxy);
+            return;
+        }
+        float throttle = clamp(proxy.enginePower, 0.0F, 1.0F);
+        double tick = (double) state.tickCount + state.partialTick;
+        float afterburner = REHEAT.computeIfAbsent(proxy, ignored -> new IrisJetFlameCollector.Reheat())
+                .update(tick, throttle, proxy.afterburner);
+        if (!(afterburner > 0.0F)) {
+            return;
+        }
+        float speedMps = (float) (Math.sqrt((double) proxy.vx * proxy.vx
+                + (double) proxy.vy * proxy.vy + (double) proxy.vz * proxy.vz) * 20.0D);
+        float userIntensity = IrisAddonConfig.flymeJetFlameIntensity();
+        float userLen = IrisAddonConfig.flymeJetFlameLength();
+        int entityId = state.entity.getId();
+        int idx = 0;
+        for (NozzleSample n : nozzles.values()) {
+            float avgR = 0.5F * (n.rx + n.ry);
+            // Full reheat stretches the continuous plume to roughly eleven nozzle diameters.
+            float plumeLen = avgR * (1.5F + 20.5F * afterburner) * userLen;
+            float seed = ((entityId * 31 + idx * 97) & 1023) * 0.137F;
+            IrisJetFlameCollector.add(new IrisJetFlameCollector.JetFlame(
+                    n.pos.x, n.pos.y, n.pos.z,
+                    n.axis.x, n.axis.y, n.axis.z,
+                    n.right.x, n.right.y, n.right.z,
+                    n.up.x, n.up.y, n.up.z,
+                    n.rx, n.ry,
+                    plumeLen,
+                    throttle,
+                    afterburner,
+                    (float) (tick / 20.0),
+                    speedMps,
+                    userIntensity,
+                    seed));
+            idx++;
+        }
     }
 
     public static void recordWingtipTrails(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack) {
@@ -623,10 +786,10 @@ public final class FlyMeLightBridge {
             // Keep the aircraft exhaust separate from aerodynamic wing condensation.
             float amount=weather.exhaust()*contrailAmount;
             int emitter=2100;
-            for (Vector3f nozzle : nozzles.values()) {
+            for (NozzleSample nozzle : nozzles.values()) {
                 if (amount<.025f) IrisWingtipTrailCollector.breakTrail(entityId,emitter);
                 else IrisWingtipTrailCollector.recordPoint(entityId,emitter,
-                        eye.x+nozzle.x,eye.y+nozzle.y,eye.z+nozzle.z,speed,.9f,.11f,
+                        eye.x+nozzle.pos.x,eye.y+nozzle.pos.y,eye.z+nozzle.pos.z,speed,.9f,.11f,
                         wingSpan,amount,weather.lifetime()*lengthScale,nowSec);
                 emitter++;
             }
@@ -1053,7 +1216,7 @@ public final class FlyMeLightBridge {
 
             if (IrisAddonConfig.flymeGroundEffectsEnabled()) {
                 IrisGroundEffectsCollector.sampleGroundVehicle(mc.level, ent.getId(),
-                        cx, cy, cz, yaw, trackWidth, wheelbase,
+                        baseWX, baseWY, baseWZ, smoothYaw, trackWidth, wheelbase,
                         exactWX, exactWY, exactWZ, exactValid,
                         speedMps, driftAngleDeg, launchCharge,
                         onGround, braking, handbraking, drifting, reversing);

@@ -45,7 +45,7 @@ public abstract class ProxyModelRendererIrisMixin {
                     FlyMeLightBridge.beginGroundWheels(state, poseStack,
                             cameraState != null ? cameraState.pos : null);
                 }
-            } else if (IrisAddonConfig.flymeTrailEnabled()) {
+            } else if (IrisAddonConfig.flymeTrailEnabled() || IrisAddonConfig.flymeJetFlameEnabled()) {
                 FlyMeLightBridge.beginNozzles(state);
             }
         }

@@ -230,8 +230,9 @@ public final class IrisJetFlameRenderer {
                 float intensity = uParams.z;
                 float seed = uParams.w;
 
-                float throatVis = smoothstep(0.0, 0.28, ab);
-                float plumeVis = smoothstep(0.0, 0.68, ab);
+                float dry = smoothstep(0.08, 0.90, throttle);
+                float throatVis = max(0.72 * smoothstep(0.06, 0.35, throttle), smoothstep(0.0, 0.28, ab));
+                float plumeVis = max(0.86 * dry, smoothstep(0.0, 0.68, ab));
                 float shock = smoothstep(0.0, 1.0, ab);
                 float exposure = intensity * mix(1.0, 0.84, uDarkness);
 
@@ -287,12 +288,14 @@ public final class IrisJetFlameRenderer {
                     float body = bell(1.22 * r) * (1.0 - smoothstep(0.85, 1.34, r));
                     float falloff = exp(-u * (1.70 + 2.15 * u)) * (1.0 - smoothstep(0.84, 1.0, u));
 
-                    // Only the first nozzle diameter reaches cream white. As the jet cools
-                    // the gold centre fades into the same copper-orange as the outer layer.
+                    // Only the first nozzle diameter reaches cream white under reheat.
+                    // Dry thrust keeps a shorter, softer copper-orange flame without a white core.
                     float hotCore = (1.0 - smoothstep(0.026, 0.11, u))
                             * (1.0 - smoothstep(0.53, 1.05, r)) * shock;
-                    float gold = (1.0 - smoothstep(0.13, 0.56, u)) * (1.0 - smoothstep(0.4, 1.1, r));
-                    vec3 tint = mix(vec3(1.0, 0.42, 0.10), vec3(1.0, 0.61, 0.095), gold);
+                    float gold = (1.0 - smoothstep(0.13, 0.56, u))
+                            * (1.0 - smoothstep(0.4, 1.1, r)) * (0.45 + 0.55 * shock);
+                    vec3 outerCol = mix(vec3(1.0, 0.34, 0.065), vec3(1.0, 0.42, 0.10), shock);
+                    vec3 tint = mix(outerCol, vec3(1.0, 0.61, 0.095), gold);
                     tint = mix(tint, vec3(1.0, 0.99, 0.86), hotCore);
 
                     // Subtle stationary compression bands inside the uninterrupted flow.
@@ -300,7 +303,7 @@ public final class IrisJetFlameRenderer {
                     float cell = abs(fract(phase) - 0.5);
                     float band = bell(5.0 * (cell - 0.22 * r)) * shock * exp(-3.2 * u);
                     float density = body * (1.0 + 0.32 * band + 0.12 * noise);
-                    plume += tint * density * falloff * (1.15 + 3.25 * ab)
+                    plume += tint * density * falloff * (1.08 * dry + 0.07 * shock + 3.25 * ab)
                             * plumeVis * axialIn * acoustic * depthFade;
                 }
 

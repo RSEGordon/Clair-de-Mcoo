@@ -395,7 +395,10 @@ public final class FlyMeLightBridge {
             return;
         }
         // 当 3D 体积喷口尾焰接管开启时，跳过多边形替代尾焰面（如协和 1.1.5 的 olympus_gas/mach*），避免重影
-        if (collecting != null && olympusFlames
+        boolean replacePlume = olympusFlames
+                || (currentApiExhaust != null && currentApiExhaust.hasAfterburningNozzle()
+                && IrisAddonConfig.flymeJetFlameEnabled());
+        if (collecting != null && replacePlume
                 && IrisJetFlameCollector.stageReady()
                 && isJetPlumeFallbackMesh(container.getName())) {
             return;
@@ -464,6 +467,7 @@ public final class FlyMeLightBridge {
 
     private static ProxyModelRenderer.ProxyRenderState<?> collecting;
     private static String collectingModelKey;
+    private static FlyMeExhaustApiBridge.StatusSnapshot currentApiExhaust;
     private static final java.util.TreeMap<String, NozzleSample> nozzles = new java.util.TreeMap<>();
     private static final java.util.TreeMap<String, Port> framePorts = new java.util.TreeMap<>();
     private static final java.util.Map<String, java.util.List<Port>> CACHED_NOZZLE_RIGS =
@@ -479,17 +483,24 @@ public final class FlyMeLightBridge {
     private static final java.util.Map<ClientProxyStateRegistry.ClientProxyState, IrisJetFlameCollector.Reheat>
             REHEAT = new java.util.WeakHashMap<>();
 
+    public static void acceptApiEngineStatus(FlyMeExhaustApiBridge.StatusSnapshot snapshot) {
+        if (collecting != null && snapshot != null && !snapshot.nozzles().isEmpty()) {
+            currentApiExhaust = snapshot;
+        }
+    }
+
     public static void beginNozzles(ProxyModelRenderer.ProxyRenderState<?> state) {
         collecting = null;
         collectingModelKey = null;
+        currentApiExhaust = null;
         if (state.proxyState == null || state.proxyState.config == null) return;
         String id = (state.proxyState.config.definitionId() + " " + state.modelId).toLowerCase(java.util.Locale.ROOT);
         eclipse = id.contains("ca_eclipse:") || id.contains("e500_silver");
         concorde = id.contains("concorde");
-        // FlyMe 的加力标记也用于日蚀等机型的加速。仅接管协和的替代焰面和体积尾焰。
+        // 兼容旧版未提供 EngineStatus API 的 flymetothemcoo：保留协和替代焰面屏蔽
         olympusFlames = IrisAddonConfig.flymeJetFlameEnabled()
                 && "concorde_sst:concorde".equals(state.proxyState.config.definitionId());
-        if (!olympusFlames && !IrisAddonConfig.flymeTrailEnabled()) return;
+        if (!IrisAddonConfig.flymeJetFlameEnabled() && !IrisAddonConfig.flymeTrailEnabled()) return;
         collecting = state;
         collectingModelKey = id;
         nozzles.clear();
@@ -597,39 +608,141 @@ public final class FlyMeLightBridge {
     public static void finishNozzles(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack pose) {
         if (state == null || collecting != state) return;
         String modelKey = collectingModelKey;
+        FlyMeExhaustApiBridge.StatusSnapshot apiExhaust = currentApiExhaust;
         collecting = null;
         collectingModelKey = null;
-        if (!framePorts.isEmpty() && modelKey != null) {
-            CACHED_NOZZLE_RIGS.put(modelKey, new java.util.ArrayList<>(framePorts.values()));
-        } else if (nozzles.isEmpty() && modelKey != null && pose != null) {
-            // 远距 LOD1 模型不含独立喷口网格时，沿用已缓存的 LOD0 喷口局部坐标，保证远空尾迹云/尾焰不消失
-            java.util.List<Port> cached = CACHED_NOZZLE_RIGS.get(modelKey);
-            if (cached != null && !cached.isEmpty()) {
-                float scale = state.modelScale > 0.0F ? state.modelScale : 1.0F;
-                Matrix4f mat = new Matrix4f(pose.last().pose())
-                        .rotate(Axis.YP.rotationDegrees(-state.yaw))
-                        .rotate(Axis.XP.rotationDegrees(state.pitch))
-                        .rotate(Axis.ZP.rotationDegrees(state.roll))
-                        .scale(scale);
-                for (Port port : cached) {
-                    NozzleSample sample = transformPort(port, mat);
-                    if (sample != null) {
-                        nozzles.put(port.id, sample);
+        currentApiExhaust = null;
+        if (apiExhaust == null && FlyMeExhaustApiBridge.isApiAvailable() && !FlyMeExhaustApiBridge.isRegistered()
+                && state.proxyState != null && state.proxyState.config != null) {
+            apiExhaust = FlyMeExhaustApiBridge.queryByInstanceId(state.proxyState.config.instanceId());
+        }
+        if (apiExhaust == null) {
+            if (!framePorts.isEmpty() && modelKey != null) {
+                CACHED_NOZZLE_RIGS.put(modelKey, new java.util.ArrayList<>(framePorts.values()));
+            } else if (nozzles.isEmpty() && modelKey != null && pose != null) {
+                // 远距 LOD1 模型不含独立喷口网格时，沿用已缓存的 LOD0 喷口局部坐标，保证远空尾迹云/尾焰不消失
+                java.util.List<Port> cached = CACHED_NOZZLE_RIGS.get(modelKey);
+                if (cached != null && !cached.isEmpty()) {
+                    float scale = state.modelScale > 0.0F ? state.modelScale : 1.0F;
+                    Matrix4f mat = new Matrix4f(pose.last().pose())
+                            .rotate(Axis.YP.rotationDegrees(-state.yaw))
+                            .rotate(Axis.XP.rotationDegrees(state.pitch))
+                            .rotate(Axis.ZP.rotationDegrees(state.roll))
+                            .scale(scale);
+                    for (Port port : cached) {
+                        NozzleSample sample = transformPort(port, mat);
+                        if (sample != null) {
+                            nozzles.put(port.id, sample);
+                        }
                     }
                 }
             }
         }
         if (IrisAddonConfig.flymeTrailEnabled()) {
-            recordWingtipTrails(state, pose);
+            recordWingtipTrails(state, pose, apiExhaust);
         }
-        if (olympusFlames && !nozzles.isEmpty()) {
-            recordJetFlames(state);
+        if (IrisAddonConfig.flymeJetFlameEnabled()) {
+            if (apiExhaust != null) {
+                if (apiExhaust.hasAfterburningNozzle()) {
+                    recordApiJetFlames(state, apiExhaust);
+                }
+            } else if (olympusFlames && !nozzles.isEmpty()) {
+                recordLegacyJetFlames(state);
+            }
         }
         nozzles.clear();
         framePorts.clear();
     }
 
-    private static void recordJetFlames(ProxyModelRenderer.ProxyRenderState<?> state) {
+    private static void recordApiJetFlames(ProxyModelRenderer.ProxyRenderState<?> state,
+                                           FlyMeExhaustApiBridge.StatusSnapshot apiExhaust) {
+        if (state.entity == null || state.proxyState == null || !IrisJetFlameCollector.stageReady()) {
+            return;
+        }
+        ClientProxyStateRegistry.ClientProxyState proxy = state.proxyState;
+        if (!proxy.hasTelemetry || !Float.isFinite(apiExhaust.enginePower())) {
+            REHEAT.remove(proxy);
+            return;
+        }
+        Vec3 eye = cameraPosition();
+        if (eye == null) {
+            return;
+        }
+        float throttle = clamp(apiExhaust.enginePower(), 0.0F, 1.0F);
+        float dry = clamp((throttle - 0.10F) / 0.90F, 0.0F, 1.0F);
+        float maxApiAfterburner = 0.0F;
+        for (FlyMeExhaustApiBridge.NozzleSnapshot n : apiExhaust.nozzles()) {
+            if (n.supportsAfterburner() && n.afterburnerActive()) {
+                maxApiAfterburner = Math.max(maxApiAfterburner, n.afterburnerIntensity());
+            }
+        }
+        double tick = (double) state.tickCount + state.partialTick;
+        float smoothedReheat = REHEAT.computeIfAbsent(proxy, ignored -> new IrisJetFlameCollector.Reheat())
+                .update(tick, maxApiAfterburner);
+        if (dry <= 0.005F && smoothedReheat <= 0.005F) {
+            return;
+        }
+        float speedMps = (float) (Math.sqrt((double) proxy.vx * proxy.vx
+                + (double) proxy.vy * proxy.vy + (double) proxy.vz * proxy.vz) * 20.0D);
+        float userIntensity = IrisAddonConfig.flymeJetFlameIntensity();
+        float userLen = IrisAddonConfig.flymeJetFlameLength();
+        int entityId = state.entity.getId();
+        int idx = 0;
+        for (FlyMeExhaustApiBridge.NozzleSnapshot n : apiExhaust.nozzles()) {
+            if (!n.supportsAfterburner()) {
+                continue;
+            }
+            Vector3f axisWorld = new Vector3f(n.dirX(), n.dirY(), n.dirZ());
+            if (!finite(axisWorld) || axisWorld.lengthSquared() < 1.0E-8F) {
+                continue;
+            }
+            axisWorld.normalize();
+            Vector3f rightWorld = new Vector3f(n.rightX(), n.rightY(), n.rightZ());
+            rightWorld.fma(-rightWorld.dot(axisWorld), axisWorld);
+            if (!finite(rightWorld) || rightWorld.lengthSquared() < 1.0E-8F) {
+                rightWorld.set(VolumetricBeam.basis(axisWorld)[0]);
+            } else {
+                rightWorld.normalize();
+            }
+            // ExhaustPort.snapshot 返回的 (right, up, direction) 为左手系；
+            // 这里用 axis × right 重建严格右手正交基 (right, up, axis)，保证背面光追包围盒绕序正确！
+            Vector3f upWorld = new Vector3f(axisWorld).cross(rightWorld);
+            if (!finite(upWorld) || upWorld.lengthSquared() < 1.0E-8F) {
+                continue;
+            }
+            upWorld.normalize();
+
+            float camX = (float) (n.worldX() - eye.x);
+            float camY = (float) (n.worldY() - eye.y);
+            float camZ = (float) (n.worldZ() - eye.z);
+            if (!Float.isFinite(camX) || !Float.isFinite(camY) || !Float.isFinite(camZ)) {
+                continue;
+            }
+            float nozzleReheat = maxApiAfterburner > 1.0E-4F
+                    ? smoothedReheat * clamp(n.afterburnerIntensity() / maxApiAfterburner, 0.0F, 1.0F)
+                    : smoothedReheat;
+            float avgR = 0.5F * (n.rx() + n.ry());
+            // 常态推力：随油门出现较短、柔和的橙红尾焰；开启加力：平滑拉长至完整超音速加力尾焰
+            float plumeLen = avgR * (1.2F + 6.5F * dry + 14.3F * nozzleReheat) * userLen;
+            float seed = ((entityId * 31 + idx * 97) & 1023) * 0.137F;
+            IrisJetFlameCollector.add(new IrisJetFlameCollector.JetFlame(
+                    camX, camY, camZ,
+                    axisWorld.x, axisWorld.y, axisWorld.z,
+                    rightWorld.x, rightWorld.y, rightWorld.z,
+                    upWorld.x, upWorld.y, upWorld.z,
+                    n.rx(), n.ry(),
+                    plumeLen,
+                    throttle,
+                    nozzleReheat,
+                    (float) (tick / 20.0),
+                    speedMps,
+                    userIntensity,
+                    seed));
+            idx++;
+        }
+    }
+
+    private static void recordLegacyJetFlames(ProxyModelRenderer.ProxyRenderState<?> state) {
         if (state.entity == null || state.proxyState == null || !IrisJetFlameCollector.stageReady()) {
             return;
         }
@@ -639,10 +752,11 @@ public final class FlyMeLightBridge {
             return;
         }
         float throttle = clamp(proxy.enginePower, 0.0F, 1.0F);
+        float dry = clamp((throttle - 0.10F) / 0.90F, 0.0F, 1.0F);
         double tick = (double) state.tickCount + state.partialTick;
         float afterburner = REHEAT.computeIfAbsent(proxy, ignored -> new IrisJetFlameCollector.Reheat())
                 .update(tick, throttle, proxy.afterburner);
-        if (!(afterburner > 0.0F)) {
+        if (dry <= 0.005F && afterburner <= 0.005F) {
             return;
         }
         float speedMps = (float) (Math.sqrt((double) proxy.vx * proxy.vx
@@ -653,8 +767,7 @@ public final class FlyMeLightBridge {
         int idx = 0;
         for (NozzleSample n : nozzles.values()) {
             float avgR = 0.5F * (n.rx + n.ry);
-            // Full reheat stretches the continuous plume to roughly eleven nozzle diameters.
-            float plumeLen = avgR * (1.5F + 20.5F * afterburner) * userLen;
+            float plumeLen = avgR * (1.2F + 6.5F * dry + 14.3F * afterburner) * userLen;
             float seed = ((entityId * 31 + idx * 97) & 1023) * 0.137F;
             IrisJetFlameCollector.add(new IrisJetFlameCollector.JetFlame(
                     n.pos.x, n.pos.y, n.pos.z,
@@ -674,6 +787,11 @@ public final class FlyMeLightBridge {
     }
 
     public static void recordWingtipTrails(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack) {
+        recordWingtipTrails(state, poseStack, null);
+    }
+
+    private static void recordWingtipTrails(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack,
+                                            FlyMeExhaustApiBridge.StatusSnapshot apiExhaust) {
         if (state == null || state.entity == null || state.proxyState == null || poseStack == null) {
             return;
         }
@@ -696,7 +814,8 @@ public final class FlyMeLightBridge {
                 return;
             }
             Object rawList = mConfigTrails.invoke(config);
-            if (!(rawList instanceof List<?> trails) || (trails.isEmpty() && nozzles.isEmpty())) {
+            boolean hasApiNozzles = apiExhaust != null && !apiExhaust.nozzles().isEmpty();
+            if (!(rawList instanceof List<?> trails) || (trails.isEmpty() && nozzles.isEmpty() && !hasApiNozzles)) {
                 return;
             }
             Vec3 eye = cameraPosition();
@@ -784,17 +903,33 @@ public final class FlyMeLightBridge {
                         speed,weather.wing(),radius,wingSpan,0,life*lengthScale,nowSec);
             }
             // Keep the aircraft exhaust separate from aerodynamic wing condensation.
-            float amount=weather.exhaust()*contrailAmount;
-            int emitter=2100;
-            for (NozzleSample nozzle : nozzles.values()) {
-                if (amount<.025f) IrisWingtipTrailCollector.breakTrail(entityId,emitter);
-                else IrisWingtipTrailCollector.recordPoint(entityId,emitter,
-                        eye.x+nozzle.pos.x,eye.y+nozzle.pos.y,eye.z+nozzle.pos.z,speed,.9f,.11f,
-                        wingSpan,amount,weather.lifetime()*lengthScale,nowSec);
-                emitter++;
+            float amount = weather.exhaust() * contrailAmount;
+            int emitter = 2100;
+            if (hasApiNozzles) {
+                for (FlyMeExhaustApiBridge.NozzleSnapshot nozzle : apiExhaust.nozzles()) {
+                    if (amount < .025f) {
+                        IrisWingtipTrailCollector.breakTrail(entityId, emitter);
+                    } else {
+                        IrisWingtipTrailCollector.recordPoint(entityId, emitter,
+                                nozzle.worldX(), nozzle.worldY(), nozzle.worldZ(), speed, .9f, .11f,
+                                wingSpan, amount, weather.lifetime() * lengthScale, nowSec);
+                    }
+                    emitter++;
+                }
+            } else {
+                for (NozzleSample nozzle : nozzles.values()) {
+                    if (amount < .025f) {
+                        IrisWingtipTrailCollector.breakTrail(entityId, emitter);
+                    } else {
+                        IrisWingtipTrailCollector.recordPoint(entityId, emitter,
+                                eye.x + nozzle.pos.x, eye.y + nozzle.pos.y, eye.z + nozzle.pos.z, speed, .9f, .11f,
+                                wingSpan, amount, weather.lifetime() * lengthScale, nowSec);
+                    }
+                    emitter++;
+                }
             }
-            if (eclipse || concorde) for (;emitter<2104;emitter++)
-                IrisWingtipTrailCollector.breakTrail(entityId,emitter);
+            if (eclipse || concorde || hasApiNozzles) for (; emitter < 2104; emitter++)
+                IrisWingtipTrailCollector.breakTrail(entityId, emitter);
         } catch (Throwable throwable) {
             if (!loggedTrailError) {
                 loggedTrailError = true;

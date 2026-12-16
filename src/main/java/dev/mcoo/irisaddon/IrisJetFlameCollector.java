@@ -42,6 +42,11 @@ public final class IrisJetFlameCollector {
 
         float update(double tick, float throttle, boolean active) {
             float target = active ? Math.clamp((throttle - 0.55F) / 0.45F, 0.0F, 1.0F) : 0.0F;
+            return update(tick, target);
+        }
+
+        float update(double tick, float targetIntensity) {
+            float target = Math.clamp(targetIntensity, 0.0F, 1.0F);
             double dt = tick - lastTick;
             lastTick = tick;
             if (!(dt >= 0.0 && dt < 10.0)) {

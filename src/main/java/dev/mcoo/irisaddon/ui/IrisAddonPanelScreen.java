@@ -621,7 +621,7 @@ public final class IrisAddonPanelScreen extends Screen {
         OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
         body.addChild(sectionHeader(context, "载具灯光光影适配（飞机与车辆共享）"));
         body.addChild(togglePair(context, "载具灯光光影适配",
-                IrisAddonConfig::flymeEnabled, IrisAddonConfig::setFlymeEnabled, "协和加力尾焰",
+                IrisAddonConfig::flymeEnabled, IrisAddonConfig::setFlymeEnabled, "加力喷口尾焰",
                 IrisAddonConfig::flymeJetFlameEnabled, IrisAddonConfig::setFlymeJetFlameEnabled));
         body.addChild(sliderRow(context, "着陆灯/车灯光束强度：", 0.10f, 3.00f,
                 IrisAddonConfig::flymeBeamIntensity, IrisAddonConfig::setFlymeBeamIntensity,

@@ -32,6 +32,10 @@ public final class MicroVoxelRayChecks {
         if (full < .99f || !(cooling > 0 && cooling < full) || slow.update(8, 1, false) != 0
                 || fast.update(1, 1, false) != 0)
             throw new AssertionError("reheat shutdown or replay seek");
+        var apiDriven = new IrisJetFlameCollector.Reheat();
+        if (apiDriven.update(10, 0.0f) != 0 || Math.abs(apiDriven.update(12, 0.8f) - 0.5f) > 1e-4
+                || Math.abs(apiDriven.update(14, 0.8f) - 0.8f) > 1e-4)
+            throw new AssertionError("API-driven reheat target ramp");
         System.out.println("Reheat transition checks passed");
     }
 

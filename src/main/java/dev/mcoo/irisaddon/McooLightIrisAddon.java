@@ -34,6 +34,9 @@ public final class McooLightIrisAddon implements ClientModInitializer {
         IrisAddonConfig.load();
         IrisAddonKeys.init();
         registerHiOrePanel();
+        if (loaded("iris") && loaded("flymetothemcoo")) {
+            FlyMeExhaustApiBridge.registerIfAvailable();
+        }
         LOGGER.info("Mcoo Radiance 已加载：iris={} mcoo_lights={} flymetothemcoo={} hiore={}；"
                         + "仅当 Iris 光影开启时接管渲染",
                 loaded("iris"), loaded("mcoo_lights"), loaded("flymetothemcoo"), loaded("hiore"));

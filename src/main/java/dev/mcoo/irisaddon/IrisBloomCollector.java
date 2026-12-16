@@ -99,6 +99,7 @@ public final class IrisBloomCollector {
     private static final WeakHashMap<Display, Lamp> LAMPS = new WeakHashMap<>();
     private static final IdentityHashMap<BlockState, Geometry> MODELS = new IdentityHashMap<>();
     private static BlockStateModelSet modelSet;
+    private static int cacheGeneration = 1;
     private static final int[] NO_TINT = new int[0];
     private static final boolean BENCH = Boolean.getBoolean("mcoo.irisaddon.benchLog");
     private static long modelHits, modelMisses, poseHits, collectNanos;
@@ -106,6 +107,7 @@ public final class IrisBloomCollector {
     private record Geometry(float[] vertices, int quads, boolean frapi) {}
 
     public static final class Lamp {
+        private int generation;
         private BlockState block;
         private int color;
         private long position;
@@ -127,9 +129,19 @@ public final class IrisBloomCollector {
         if (!(intensity > 0)) return;
         var current = block.blockRenderState();
         if (current == null || current.blockState() == null) return;
-        Lamp lamp = LAMPS.computeIfAbsent(display, ignored -> new Lamp());
+        Lamp lamp;
+        if (display instanceof BlockDisplayPerfCache.Carrier perfCarrier) {
+            lamp = perfCarrier.mcooIris$cachedLamp();
+            if (lamp == null) {
+                lamp = new Lamp();
+                perfCarrier.mcooIris$setCachedLamp(lamp);
+            }
+        } else {
+            lamp = LAMPS.computeIfAbsent(display, ignored -> new Lamp());
+        }
         long position = display.blockPosition().asLong();
-        if (lamp.block != current.blockState() || lamp.position != position) {
+        if (lamp.generation != cacheGeneration || lamp.block != current.blockState() || lamp.position != position) {
+            lamp.generation = cacheGeneration;
             lamp.block = current.blockState();
             lamp.position = position;
             lamp.color = emissiveColor(display, lamp.block);
@@ -141,6 +153,7 @@ public final class IrisBloomCollector {
     }
 
     static void resetCache() {
+        cacheGeneration++;
         LAMPS.clear();
         MODELS.clear();
         modelSet = null;

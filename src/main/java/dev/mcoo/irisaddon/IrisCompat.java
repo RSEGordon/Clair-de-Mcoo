@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 public final class IrisCompat {
     private static final Logger LOGGER = LoggerFactory.getLogger(McooLightIrisAddon.MOD_ID);
 
+    private static final boolean DIRECT_API;
     private static final Object API;
     private static final Method SHADER_PACK_IN_USE;
     private static final Method RENDERING_SHADOW_PASS;
@@ -39,7 +40,22 @@ public final class IrisCompat {
     private static boolean assignFailureLogged;
     private static boolean assignLogged;
 
+    /** 仅当 IrisApi 类存在时才加载的零反射快速通路，避免每帧数千次 Method.invoke 开销。 */
+    private static final class Direct {
+        private static final net.irisshaders.iris.api.v0.IrisApi INSTANCE =
+                net.irisshaders.iris.api.v0.IrisApi.getInstance();
+
+        static boolean shadersActive() {
+            return INSTANCE != null && INSTANCE.isShaderPackInUse();
+        }
+
+        static boolean shadowPass() {
+            return INSTANCE != null && INSTANCE.isRenderingShadowPass();
+        }
+    }
+
     static {
+        boolean direct = false;
         Object api = null;
         Method inUse = null;
         Method shadow = null;
@@ -50,6 +66,13 @@ public final class IrisCompat {
             api = apiClass.getMethod("getInstance").invoke(null);
             inUse = apiClass.getMethod("isShaderPackInUse");
             shadow = apiClass.getMethod("isRenderingShadowPass");
+            try {
+                // 触发 Direct 类初始化，成功则走零反射直调；若类加载器隔离则无缝回退反射。
+                Direct.shadersActive();
+                direct = true;
+            } catch (Throwable ignored) {
+                direct = false;
+            }
         } catch (Throwable throwable) {
             api = null;
             inUse = null;
@@ -64,6 +87,7 @@ public final class IrisCompat {
             assign = null;
             programClass = null;
         }
+        DIRECT_API = direct;
         API = api;
         SHADER_PACK_IN_USE = inUse;
         RENDERING_SHADOW_PASS = shadow;
@@ -76,12 +100,15 @@ public final class IrisCompat {
 
     /** 是否装了可用的 Iris API。 */
     public static boolean available() {
-        return API != null && SHADER_PACK_IN_USE != null;
+        return DIRECT_API || (API != null && SHADER_PACK_IN_USE != null);
     }
 
     /** Iris 当前是否正在使用 shaderpack（= 光影已开启）。没装 Iris / 没开光影都返回 false。 */
     public static boolean shadersActive() {
-        if (!available()) {
+        if (DIRECT_API) {
+            return Direct.shadersActive();
+        }
+        if (API == null || SHADER_PACK_IN_USE == null) {
             return false;
         }
         try {
@@ -93,6 +120,9 @@ public final class IrisCompat {
 
     /** 是否正在渲染 Iris 的阴影贴图（这个 pass 里不应提交光束）。 */
     public static boolean shadowPass() {
+        if (DIRECT_API) {
+            return Direct.shadowPass();
+        }
         if (API == null || RENDERING_SHADOW_PASS == null) {
             return false;
         }

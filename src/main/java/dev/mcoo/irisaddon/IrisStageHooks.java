@@ -79,6 +79,7 @@ public final class IrisStageHooks {
         // Clear last frame's candidates (no ghost beams / ghost bloom) and hot-reload config.
         VolumetricBeamCollector.beginFrame();
         IrisBloomCollector.beginFrame();
+        BlockDisplayPerfCache.beginFrame();
         IrisLampFaceCollector.beginFrame();
         IrisPointLightCollector.beginFrame();
         IrisAddonConfig.reloadIfChanged();
@@ -333,6 +334,7 @@ public final class IrisStageHooks {
     private static void releaseAll() {
         LabMaterials.reset();
         IrisBloomCollector.resetCache();
+        BlockDisplayPerfCache.reset();
         PassTimings.destroy();
         GpuVoxelGrid.invalidateAll();
         BEAM.destroy();
@@ -375,6 +377,7 @@ public final class IrisStageHooks {
         if (packChanged) {
             if (resourcesReady) {
                 IrisBloomCollector.resetCache();
+                BlockDisplayPerfCache.reset();
                 PROBE.destroy();
                 BLOOM.destroy();
                 RENDER_TARGETS.destroy();

@@ -13,7 +13,10 @@
     "DisplayEntityRenderStateMixin",
     "DisplayRendererExtractMixin",
     "BlockDisplaySubmitMixin",
-    "BlockModelRenderStateAccessor"
+    "BlockModelRenderStateAccessor",
+    "BlockDisplayCacheMixin",
+    "BlockDisplayCullingMixin",
+    "BlockModelResolverMixin"
   ],
   "injectors": {
     "defaultRequire": 0

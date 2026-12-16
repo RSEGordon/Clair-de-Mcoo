@@ -44,8 +44,8 @@ import java.util.List;
  * <ol>
  *   <li><b>删除 {@code midCut} 单扇区硬平面截断</b>：光程区间 {@code [tEnter, tExit]} 只由
  *       圆锥解析交点与场景欧氏深度 {@code tScene} 决定。天空刀切线 / 交叉暗楔块的根因被移除。</li>
- *   <li><b>10 点 IGN 抖动解析积分</b>：每个像素用 interleaved gradient noise 偏移采样起点，
- *       逐像素抖动把 10 条分层样本“抹”成连续体积，不会出现 5 点固定采样的同心环。</li>
+ *   <li><b>10 段自适应积分</b>：沿可见光程分配采样区间，复用相邻端点，
+ *       在遮挡和染色边界补采样，避免逐像素随机抖动在暗部产生亮点。</li>
  *   <li><b>2D 圆盘遮挡图 + 柔和半影</b>：{@code ConeOcclusion2D} 提供的 {@code G×G} 圆盘数据
  *       用硬件 {@code GL_LINEAR} 采样；{@code cut} 处用随轴向变宽的 {@code smoothstep} 半影，
  *       遮挡阴影不再是刀切。</li>
@@ -76,8 +76,8 @@ public final class VolumetricBeamRenderer {
     /** 渲染长度不超过远平面的这个比例，避免远端封盖被裁剪。 */
     private static final float FAR_PLANE_MARGIN = 0.92F;
     private static final float MIN_RENDER_LENGTH = 0.05F;
-    /** 光程积分采样点数。 */
-    private static final int SAMPLES = 10;
+    /** 光程积分区间数。 */
+    private static final int INTERVALS = 10;
     /** Monotonic animation clock origin for underwater caustics / light curtains. */
     private static final long TIME_ORIGIN_NANOS = System.nanoTime();
 
@@ -259,6 +259,57 @@ public final class VolumetricBeamRenderer {
                 float w11 = f.x * f.y;
                 vis = v00 * w00 + v10 * w10 + v01 * w01 + v11 * w11;
                 tint = c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11;
+            }
+
+            // Premultiply tint by visibility before integrating a shadow or glass edge.
+            vec4 beamVisibility(vec3 rel, float remaining, bool refine) {
+                float a = max(dot(rel, uAxis), 1.0e-4);
+                vec2 disk = vec2(dot(rel, uSide), dot(rel, uSide2) / max(uAspectY, 0.25));
+                vec2 uv = 0.5 + 0.5 * disk / max(uTanHalf * a, 1.0e-4);
+                float penumbra = 0.30 + 0.035 * a;
+                float vis;
+                vec3 tint;
+                if (refine) {
+                    // The filtered endpoints already locate the transition. Only probe
+                    // one texel per bisection, without repeating the full scattering math.
+                    ivec2 size = textureSize(uOccCutTex, 0);
+                    evalOccTexel(ivec2(uv * vec2(size)), size - 1, a, -penumbra, penumbra, vis, tint);
+                } else {
+                    sampleOccBilinear(uv, a, penumbra, vis, tint);
+                }
+                vis *= smoothstep(0.0, uSoftDepth, remaining);
+                return vec4(tint * vis, vis);
+            }
+
+            float contrast(vec4 a, vec4 b) {
+                vec4 d = abs(b - a);
+                return max(max(d.x, d.y), max(d.z, d.w));
+            }
+
+            // Bisect the higher-contrast half and integrate the other half immediately.
+            // The two endpoints are shared with neighbouring intervals.
+            vec4 intervalVisibility(vec3 origin, vec3 dir, float sceneDist, float lo, float hi,
+                                    vec4 left, vec4 right) {
+                vec4 sum = vec4(0.0);
+                float weight = 0.5;
+                for (int j = 0; j < 3; ++j) {
+                    // At the scene surface both endpoints can be dark even though
+                    // the penumbra and the contact fade overlap inside the interval.
+                    if (contrast(left, right) < 0.06 && (j > 0 || sceneDist - hi > uSoftDepth)) break;
+                    float mid = 0.5 * (lo + hi);
+                    vec4 center = beamVisibility(origin + mid * dir, sceneDist - mid, true);
+                    weight *= 0.5;
+                    if (contrast(left, center) > contrast(center, right)) {
+                        sum += (center + right) * weight;
+                        hi = mid;
+                        right = center;
+                    } else {
+                        sum += (left + center) * weight;
+                        lo = mid;
+                        left = center;
+                    }
+                }
+                return sum + (left + right) * weight;
             }
 
             /** C2-continuous non-negative Cubic B-Spline weights on offsets {-1, 0, +1, +2}. */
@@ -559,13 +610,40 @@ public final class VolumetricBeamRenderer {
                     }
                 }
 
-                // 10-point analytic integration with per-pixel IGN jitter.
-                float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-                float dt = (tExit - tEnter) / 10.0;
+                // Distribute the same integration budget along the visible chord. More
+                // samples near the lamp resolve the rapid change of shadow UV (1/axial).
+                float span = tExit - tEnter;
+                float slope = dot(rayDir, uAxis);
+                float start = dot(camOrigin - uApex, uAxis) + slope * tEnter;
+                float end = start + slope * span;
+                float ratio = sqrt((max(start, 0.0) + 1.0) / (max(end, 0.0) + 1.0));
+                float prev = tEnter;
+                vec3 origin = camOrigin - uApex;
+                vec4 left = vec4(1.0);
+                if (uHasOcclusion != 0) left = beamVisibility(origin + tEnter * rayDir, tScene - tEnter, false);
                 vec3 accum = vec3(0.0);
 
-                for (int k = 0; k < 10; k++) {
-                    float t = mix(tEnter, tExit, (float(k) + ign) / 10.0);
+                // Cluster near both ends when looking along the axis. A continuous
+                // warp avoids a visible ring where a discrete sample mode would switch.
+                float cluster = smoothstep(0.15, 0.85, abs(slope));
+                const int intervals = 10;
+                for (int k = 0; k < intervals; k++) {
+                    float s = float(k + 1) / float(intervals);
+                    s = mix(s, smoothstep(0.0, 1.0, s), cluster);
+                    float next = k == intervals - 1 ? tExit : tEnter + span * (s * ratio / mix(1.0, ratio, s));
+                    float dt = next - prev;
+                    float t = prev + 0.5 * dt;
+                    vec3 tint = vec3(1.0);
+                    float occMask = smoothstep(0.0, uSoftDepth, tScene - t);
+                    if (uHasOcclusion != 0) {
+                        vec4 right = beamVisibility(origin + next * rayDir, tScene - next, false);
+                        vec4 integrated = intervalVisibility(origin, rayDir, tScene, prev, next, left, right);
+                        left = right;
+                        occMask = integrated.a;
+                        tint = integrated.rgb / max(occMask, 1.0e-6);
+                    }
+                    prev = next;
+                    if (occMask <= 0.0) continue;
                     vec3 p = camOrigin + t * rayDir;
                     vec3 rel = p - uApex;
                     float axial = dot(rel, uAxis);
@@ -581,20 +659,6 @@ public final class VolumetricBeamRenderer {
                         continue;
                     }
 
-                    // ---- 2D disk occlusion (post-eval bilinear, zero NO_CROSSING snapping) ----
-                    vec3 tint = vec3(1.0);
-                    float occMask = 1.0;
-                    if (uHasOcclusion != 0) {
-                        vec2 occUv = vec2(ux, uy) * 0.5 + 0.5;
-                        // Soft volumetric penumbra: widens with axial distance so the
-                        // shadow of a block fades like real light, not a knife cut.
-                        float penumbra = 0.30 + 0.035 * max(axial, 0.0);
-                        sampleOccBilinear(occUv, axial, penumbra, occMask, tint);
-                        if (occMask <= 0.0) {
-                            continue;
-                        }
-                    }
-
                     // ---- natural white -> cool rim, vivid stained-glass hues ----
                     float tintPeak = max(max(tint.r, tint.g), tint.b);
                     float tintMin = min(min(tint.r, tint.g), tint.b);
@@ -602,7 +666,7 @@ public final class VolumetricBeamRenderer {
                     vec3 warmWhite = vec3(1.0, 0.96, 0.87);
                     vec3 rimWhite = vec3(0.88, 0.93, 1.0);
                     vec3 naturalWhite = mix(warmWhite, rimWhite, smoothstep(0.0, 1.0, rNorm));
-                    float isTinted = max(smoothstep(0.08, 0.40, tintSat), smoothstep(0.92, 0.65, tintPeak));
+                    float isTinted = max(smoothstep(0.08, 0.40, tintSat), 1.0 - smoothstep(0.65, 0.92, tintPeak));
                     tint = mix(naturalWhite, tint, isTinted);
                     tint *= uBaseColor;
 
@@ -641,14 +705,12 @@ public final class VolumetricBeamRenderer {
                     float muzzleFade = (uAxialPathOffset > 0.01) ? 1.0 : smoothstep(0.0, 0.025, u);
                     float axialFalloff = muzzleFade * pow(1.0 - u, 1.55);
 
-                    float depthSoft = smoothstep(0.0, uSoftDepth, tScene - t);
-
                     // Sectional flux normalisation using the effective elliptical radius:
                     // a grazing stretched cone must not boost its own brightness.
                     float effR = maxR * sqrt(max(uAspectY, 0.25));
                     float spreadNorm = 1.0 / max(0.85, 0.55 + effR * 0.55);
 
-                    accum += tint * radial * axialFalloff * depthSoft * occMask * dt * spreadNorm * waterBoost;
+                    accum += tint * radial * axialFalloff * occMask * dt * spreadNorm * waterBoost;
                 }
 
                 float norm = (uNormOverride > 0.01) ? uNormOverride : max(0.45, uTanHalf * 2.5 + 0.35);
@@ -1378,10 +1440,10 @@ public final class VolumetricBeamRenderer {
 
             if (!loggedFirstDraw && drawnBeams > 0) {
                 loggedFirstDraw = true;
-                LOGGER.info("Iris 通用体积光锥 Pass 已激活：candidates={} drawnBeams={} samples={} "
+                LOGGER.info("Iris 通用体积光锥 Pass 已激活：candidates={} drawnBeams={} intervals={} "
                                 + "target=mainRenderTarget({}x{}) depthSource={} reverseZ={} farPlane={} "
                                 + "occlusionMode={} grid={} surfaceLight={} intensity={} edgeSharpness={} maxOpacity={}",
-                        candidates.size(), drawnBeams, SAMPLES, width, height, depthSource, reverseZ,
+                        candidates.size(), drawnBeams, INTERVALS, width, height, depthSource, reverseZ,
                         farPlane, gpuMode ? "gpu(3d-voxel-dda)" : "cpu(2d-disk)",
                         gpuMode ? gpuOcclusion.gridSize() : occlusionSize,
                         sceneCopied, IrisAddonConfig.beamIntensity(),

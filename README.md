@@ -138,7 +138,7 @@ $env:JAVA_HOME = "C:\Users\RSEGordon\AppData\Roaming\.minecraft\runtime\java-run
 ## 路线图
 
 - [x] 独立纯客户端附加模组架构 + Iris 1.11.2 统一 `onAfterFinalPass` 管线
-- [x] 单层真体积光锥 + 2D 圆盘均匀射线遮挡 + 10 点 IGN 抖动半影 + 锐利探照灯轮廓
+- [x] 单层真体积光锥 + 2D 圆盘均匀射线遮挡 + 10 段自适应积分与遮挡边界细分 + 锐利探照灯轮廓
 - [x] Block Display 真实模型轮廓多级 HDR Bloom
 - [x] **GPU 3D 环绕体素 DDA 遮挡后端**（`64×64` / `128×128`，200m 超高精度 + 移动光束实时体积阴影）
 - [x] **屏幕空间延迟光斑伪照亮**（真实方块面法线 + GPU DDA 实时阴影 + 染色玻璃彩色光斑，保纹理提亮）

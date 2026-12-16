@@ -96,6 +96,11 @@ public final class FlyMeLightBridge {
     public static void setCurrentVehicle(Entity entity, ClientProxyStateRegistry.ClientProxyState proxyState) {
         lastComponentFlareLocal = 0.0F;
         if (entity == null) {
+            if (!frameGroundBeams.isEmpty()) {
+                flushGroundBeams(null);
+            }
+            groundBeamPassActive = false;
+            frameEmissiveHeadlights.clear();
             currentVehicleRootId = -1;
             currentVehicleGround = false;
             return;
@@ -353,10 +358,16 @@ public final class FlyMeLightBridge {
         if (!(beamBrightness > 1.0E-4F)) {
             return;
         }
-        VolumetricBeamCollector.add(new VolumetricBeam(originX, originY, originZ,
+        VolumetricBeam beam = new VolumetricBeam(originX, originY, originZ,
                 axisWorld, length, angleDeg, startOffset,
                 clamp(r, 0.0F, 1.0F), clamp(g, 0.0F, 1.0F), clamp(b, 0.0F, 1.0F),
-                beamBrightness, null, currentVehicleRootId));
+                beamBrightness, null, currentVehicleRootId);
+        if (currentVehicleGround && groundBeamPassActive && frameGroundBeams.size() < 8) {
+            frameGroundBeams.add(new BufferedGroundBeam(
+                    beam, new Vector3f(mouthCam), radiusStart, radiusEnd));
+        } else {
+            VolumetricBeamCollector.add(beam);
+        }
         if (!loggedBeam) {
             loggedBeam = true;
             LOGGER.info("[mcoo_light_iris_addon] flyme beam 接管首次：len={} radiusStart={} radiusEnd={} "
@@ -411,6 +422,10 @@ public final class FlyMeLightBridge {
             return;
         }
         int quads = 0;
+        boolean trackHeadlight = currentVehicleGround && groundBeamPassActive
+                && isHeadlightLampName(container.getName()) && frameEmissiveHeadlights.size() < 12;
+        float hlMinX = Float.POSITIVE_INFINITY, hlMinY = Float.POSITIVE_INFINITY, hlMinZ = Float.POSITIVE_INFINITY;
+        float hlMaxX = Float.NEGATIVE_INFINITY, hlMaxY = Float.NEGATIVE_INFINITY, hlMaxZ = Float.NEGATIVE_INFINITY;
         for (BBFace face : container.getFaces()) {
             if (face == null || face.vertices == null || face.vertices.length != 4) {
                 continue;
@@ -435,6 +450,14 @@ public final class FlyMeLightBridge {
                 xs[i] = world.x;
                 ys[i] = world.y;
                 zs[i] = world.z;
+                if (trackHeadlight) {
+                    if (world.x < hlMinX) hlMinX = world.x;
+                    if (world.y < hlMinY) hlMinY = world.y;
+                    if (world.z < hlMinZ) hlMinZ = world.z;
+                    if (world.x > hlMaxX) hlMaxX = world.x;
+                    if (world.y > hlMaxY) hlMaxY = world.y;
+                    if (world.z > hlMaxZ) hlMaxZ = world.z;
+                }
             }
             if (!ok) {
                 continue;
@@ -449,6 +472,10 @@ public final class FlyMeLightBridge {
             quads++;
         }
         if (quads > 0) {
+            if (trackHeadlight && Float.isFinite(hlMinX) && Float.isFinite(hlMaxX)) {
+                frameEmissiveHeadlights.add(new EmissiveHeadlightBox(
+                        hlMinX, hlMinY, hlMinZ, hlMaxX, hlMaxY, hlMaxZ));
+            }
             IrisLampFaceCollector.countQuad(container.getName());
             if (!loggedLamp) {
                 loggedLamp = true;
@@ -1116,12 +1143,167 @@ public final class FlyMeLightBridge {
         TAIL_BRIGHT[slot] = brightness;
     }
 
+    private record BufferedGroundBeam(VolumetricBeam beam, Vector3f mouthCam,
+                                      float radiusStart, float radiusEnd) {
+    }
+
+    private record EmissiveHeadlightBox(float minX, float minY, float minZ,
+                                        float maxX, float maxY, float maxZ) {
+    }
+
+    private static boolean groundBeamPassActive;
+    private static final java.util.List<BufferedGroundBeam> frameGroundBeams = new java.util.ArrayList<>(8);
+    private static final java.util.List<EmissiveHeadlightBox> frameEmissiveHeadlights = new java.util.ArrayList<>(12);
+
+    private static boolean isHeadlightLampName(String objectName) {
+        if (objectName == null || objectName.isEmpty()) {
+            return false;
+        }
+        String lower = objectName.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("turn") || lower.contains("blink") || lower.contains("signal")
+                || lower.contains("amber") || lower.contains("hazard") || lower.contains("indicator")
+                || lower.contains("tail") || lower.contains("brake") || lower.contains("reverse")
+                || lower.contains("lens") || lower.contains("glass")) {
+            return false;
+        }
+        return lower.contains("headlight") || lower.contains("highbeam") || lower.contains("lowbeam")
+                || lower.contains("frontlight") || lower.contains("front_light")
+                || lower.contains("大灯") || lower.contains("远光") || lower.contains("近光");
+    }
+
+    private static void flushGroundBeams(ProxyModelRenderer.ProxyRenderState<?> state) {
+        groundBeamPassActive = false;
+        if (frameGroundBeams.isEmpty()) {
+            frameEmissiveHeadlights.clear();
+            return;
+        }
+        Vec3 eye = cameraPosition();
+        Vector3f carRight = null;
+        if (state != null) {
+            float yaw = Float.isFinite(state.yaw) ? state.yaw
+                    : (state.proxyState != null && Float.isFinite(state.proxyState.yaw) ? state.proxyState.yaw : Float.NaN);
+            if (Float.isFinite(yaw)) {
+                double rad = Math.toRadians(yaw);
+                carRight = new Vector3f((float) Math.cos(rad), 0.0F, (float) Math.sin(rad));
+            }
+        }
+        for (int bi = 0; bi < frameGroundBeams.size(); bi++) {
+            BufferedGroundBeam entry = frameGroundBeams.get(bi);
+            VolumetricBeam base = entry.beam();
+            if (eye == null || frameEmissiveHeadlights.size() < 2) {
+                VolumetricBeamCollector.add(base);
+                continue;
+            }
+            // 若同侧相邻灯具已经单独定义了第二条光束，则保持各自独立不重复合并
+            boolean hasAdjacentBeam = false;
+            Vector3f m = entry.mouthCam();
+            for (int bj = 0; bj < frameGroundBeams.size(); bj++) {
+                if (bj == bi) {
+                    continue;
+                }
+                if (m.distanceSquared(frameGroundBeams.get(bj).mouthCam()) < 0.38F * 0.38F) {
+                    hasAdjacentBeam = true;
+                    break;
+                }
+            }
+            if (hasAdjacentBeam) {
+                VolumetricBeamCollector.add(base);
+                continue;
+            }
+            Vector3f axis = new Vector3f(base.axis()).normalize();
+            Vector3f side;
+            if (carRight != null) {
+                side = new Vector3f(carRight).fma(-carRight.dot(axis), axis);
+                if (side.lengthSquared() < 1.0E-6F) {
+                    side = VolumetricBeam.basis(axis)[0];
+                } else {
+                    side.normalize();
+                }
+            } else {
+                side = VolumetricBeam.basis(axis)[0];
+            }
+            Vector3f up = new Vector3f(axis).cross(side);
+            if (up.lengthSquared() < 1.0E-6F) {
+                VolumetricBeamCollector.add(base);
+                continue;
+            }
+            up.normalize();
+
+            float minS = Float.POSITIVE_INFINITY, maxS = Float.NEGATIVE_INFINITY;
+            float minU = Float.POSITIVE_INFINITY, maxU = Float.NEGATIVE_INFINITY;
+            float maxA = Float.NEGATIVE_INFINITY;
+            int matched = 0;
+            for (EmissiveHeadlightBox hl : frameEmissiveHeadlights) {
+                float cx = 0.5F * (hl.minX + hl.maxX) - m.x;
+                float cy = 0.5F * (hl.minY + hl.maxY) - m.y;
+                float cz = 0.5F * (hl.minZ + hl.maxZ) - m.z;
+                if (cx * cx + cy * cy + cz * cz > 0.42F * 0.42F) {
+                    continue;
+                }
+                float dU = cx * up.x + cy * up.y + cz * up.z;
+                float dA = cx * axis.x + cy * axis.y + cz * axis.z;
+                if (Math.abs(dU) > 0.20F || Math.abs(dA) > 0.25F) {
+                    continue;
+                }
+                matched++;
+                for (int ci = 0; ci < 8; ci++) {
+                    float vx = ((ci & 1) == 0 ? hl.minX : hl.maxX) - m.x;
+                    float vy = ((ci & 2) == 0 ? hl.minY : hl.maxY) - m.y;
+                    float vz = ((ci & 4) == 0 ? hl.minZ : hl.maxZ) - m.z;
+                    float ps = vx * side.x + vy * side.y + vz * side.z;
+                    float pu = vx * up.x + vy * up.y + vz * up.z;
+                    float pa = vx * axis.x + vy * axis.y + vz * axis.z;
+                    if (ps < minS) minS = ps;
+                    if (ps > maxS) maxS = ps;
+                    if (pu < minU) minU = pu;
+                    if (pu > maxU) maxU = pu;
+                    if (pa > maxA) maxA = pa;
+                }
+            }
+            if (matched < 2 || !Float.isFinite(minS) || !Float.isFinite(maxS)) {
+                VolumetricBeamCollector.add(base);
+                continue;
+            }
+            // 同侧双大灯（如 S15 外侧近光+内侧远光）合并为居中宽幅扁椭圆单束光：完整覆盖双灯腔且不增加 GPU 开销
+            float midS = 0.5F * (minS + maxS);
+            float midU = 0.5F * (minU + maxU);
+            float fwdA = Math.max(0.0F, maxA + 0.025F);
+            double originX = eye.x + m.x + side.x * midS + up.x * midU + axis.x * fwdA;
+            double originY = eye.y + m.y + side.y * midS + up.y * midU + axis.y * fwdA;
+            double originZ = eye.z + m.z + side.z * midS + up.z * midU + axis.z * fwdA;
+
+            float halfW = Math.max(0.08F, 0.5F * (maxS - minS));
+            float halfH = Math.max(0.04F, 0.5F * (maxU - minU));
+            float mergedStartR = clamp(halfW * 1.06F, 0.14F, 0.24F);
+            float aspectY = clamp((halfH * 1.35F) / halfW, 0.52F, 0.80F);
+            float length = base.range();
+            float tanHalf = entry.radiusEnd() > mergedStartR + 1.0E-4F
+                    ? (entry.radiusEnd() - mergedStartR) / length
+                    : Math.max(0.02F, entry.radiusEnd() / length);
+            tanHalf = clamp(tanHalf, 0.005F, 6.0F);
+            float angleDeg = (float) Math.toDegrees(2.0D * Math.atan(tanHalf));
+            float startOffset = -mergedStartR / tanHalf;
+
+            VolumetricBeamCollector.add(new VolumetricBeam(
+                    originX, originY, originZ,
+                    axis, length, angleDeg, startOffset,
+                    base.baseR(), base.baseG(), base.baseB(), base.brightness(),
+                    null, base.ignoreRootEntityId(),
+                    false, null, 0.0F, length, 0.0F, aspectY, side));
+        }
+        frameGroundBeams.clear();
+        frameEmissiveHeadlights.clear();
+    }
+
     public static void beginGroundWheels(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack,
                                          Vec3 cameraPos) {
         collectingGroundWheels = false;
         wheelStackDepth = 0;
         invChassisValid = false;
         frameTaillightCount = 0;
+        frameGroundBeams.clear();
+        frameEmissiveHeadlights.clear();
+        groundBeamPassActive = true;
         currentGroundCamPos = cameraPos != null ? cameraPos : cameraPosition();
         currentWheelModelKey = null;
         if (state == null || poseStack == null) {
@@ -1259,6 +1441,7 @@ public final class FlyMeLightBridge {
         boolean wasCollecting = collectingGroundWheels;
         collectingGroundWheels = false;
         wheelStackDepth = 0;
+        flushGroundBeams(state);
         if (state == null || state.proxyState == null || state.entity == null || poseStack == null) {
             return;
         }

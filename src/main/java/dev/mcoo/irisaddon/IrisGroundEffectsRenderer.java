@@ -1509,119 +1509,133 @@ public final class IrisGroundEffectsRenderer {
             if (rawCount < 2) {
                 continue;
             }
-            // Catmull-Rom 3 细分：把高速弯道相邻帧之间的弦长平滑成圆润弧线
-            int count = 0;
-            for (int seg = 0; seg < rawCount - 1; seg++) {
-                IrisGroundEffectsCollector.TaillightNode n0 = tailNodesScratch[Math.max(0, seg - 1)];
-                IrisGroundEffectsCollector.TaillightNode n1 = tailNodesScratch[seg];
-                IrisGroundEffectsCollector.TaillightNode n2 = tailNodesScratch[seg + 1];
-                IrisGroundEffectsCollector.TaillightNode n3 = tailNodesScratch[Math.min(rawCount - 1, seg + 2)];
-                float x0 = (float) (n0.x - eye.x), y0 = (float) (n0.y - eye.y), z0 = (float) (n0.z - eye.z);
-                float x1 = (float) (n1.x - eye.x), y1 = (float) (n1.y - eye.y), z1 = (float) (n1.z - eye.z);
-                float x2 = (float) (n2.x - eye.x), y2 = (float) (n2.y - eye.y), z2 = (float) (n2.z - eye.z);
-                float x3 = (float) (n3.x - eye.x), y3 = (float) (n3.y - eye.y), z3 = (float) (n3.z - eye.z);
-                float age1 = Math.max(0.0F, Math.min(1.0F, (now - n1.birthSec) / Math.max(0.05F, n1.lifetimeSec)));
-                float age2 = Math.max(0.0F, Math.min(1.0F, (now - n2.birthSec) / Math.max(0.05F, n2.lifetimeSec)));
-                int steps = (seg == rawCount - 2) ? TAIL_SUBSTEPS : (TAIL_SUBSTEPS - 1);
-                for (int s = 0; s <= steps; s++) {
-                    if (count >= MAX_TAIL_SMOOTH_PTS) {
-                        break;
+            // 按 segmentId 逐段独立做 Catmull-Rom 3 细分，刹车灯间歇亮灭不跨段拉直线
+            int runStart = 0;
+            while (runStart < rawCount) {
+                int segId = tailNodesScratch[runStart].segmentId;
+                int runEnd = runStart + 1;
+                while (runEnd < rawCount && tailNodesScratch[runEnd].segmentId == segId) {
+                    runEnd++;
+                }
+                int runLen = runEnd - runStart;
+                if (runLen < 2) {
+                    runStart = runEnd;
+                    continue;
+                }
+                int count = 0;
+                for (int seg = runStart; seg < runEnd - 1; seg++) {
+                    IrisGroundEffectsCollector.TaillightNode n0 = tailNodesScratch[Math.max(runStart, seg - 1)];
+                    IrisGroundEffectsCollector.TaillightNode n1 = tailNodesScratch[seg];
+                    IrisGroundEffectsCollector.TaillightNode n2 = tailNodesScratch[seg + 1];
+                    IrisGroundEffectsCollector.TaillightNode n3 = tailNodesScratch[Math.min(runEnd - 1, seg + 2)];
+                    float x0 = (float) (n0.x - eye.x), y0 = (float) (n0.y - eye.y), z0 = (float) (n0.z - eye.z);
+                    float x1 = (float) (n1.x - eye.x), y1 = (float) (n1.y - eye.y), z1 = (float) (n1.z - eye.z);
+                    float x2 = (float) (n2.x - eye.x), y2 = (float) (n2.y - eye.y), z2 = (float) (n2.z - eye.z);
+                    float x3 = (float) (n3.x - eye.x), y3 = (float) (n3.y - eye.y), z3 = (float) (n3.z - eye.z);
+                    float age1 = Math.max(0.0F, Math.min(1.0F, (now - n1.birthSec) / Math.max(0.05F, n1.lifetimeSec)));
+                    float age2 = Math.max(0.0F, Math.min(1.0F, (now - n2.birthSec) / Math.max(0.05F, n2.lifetimeSec)));
+                    int steps = (seg == runEnd - 2) ? TAIL_SUBSTEPS : (TAIL_SUBSTEPS - 1);
+                    for (int s = 0; s <= steps; s++) {
+                        if (count >= MAX_TAIL_SMOOTH_PTS) {
+                            break;
+                        }
+                        float t = (float) s / (float) TAIL_SUBSTEPS;
+                        tailPx[count] = catmullRom(x0, x1, x2, x3, t);
+                        tailPy[count] = catmullRom(y0, y1, y2, y3, t);
+                        tailPz[count] = catmullRom(z0, z1, z2, z3, t);
+                        tailR[count] = n1.r + (n2.r - n1.r) * t;
+                        tailG[count] = n1.g + (n2.g - n1.g) * t;
+                        tailB[count] = n1.b + (n2.b - n1.b) * t;
+                        float age = age1 + (age2 - age1) * t;
+                        float hw = n1.halfWidth + (n2.halfWidth - n1.halfWidth) * t;
+                        tailAge[count] = age;
+                        tailW[count] = hw * (1.0F - 0.72F * age);
+                        tailInt[count] = n1.intensity + (n2.intensity - n1.intensity) * t;
+                        tailArc[count] = n1.arcLen + (n2.arcLen - n1.arcLen) * t;
+                        count++;
                     }
-                    float t = (float) s / (float) TAIL_SUBSTEPS;
-                    tailPx[count] = catmullRom(x0, x1, x2, x3, t);
-                    tailPy[count] = catmullRom(y0, y1, y2, y3, t);
-                    tailPz[count] = catmullRom(z0, z1, z2, z3, t);
-                    tailR[count] = n1.r + (n2.r - n1.r) * t;
-                    tailG[count] = n1.g + (n2.g - n1.g) * t;
-                    tailB[count] = n1.b + (n2.b - n1.b) * t;
-                    float age = age1 + (age2 - age1) * t;
-                    float hw = n1.halfWidth + (n2.halfWidth - n1.halfWidth) * t;
-                    tailAge[count] = age;
-                    tailW[count] = hw * (1.0F - 0.72F * age);
-                    tailInt[count] = n1.intensity + (n2.intensity - n1.intensity) * t;
-                    tailArc[count] = n1.arcLen + (n2.arcLen - n1.arcLen) * t;
-                    count++;
                 }
-            }
-            if (count < 2) {
-                continue;
-            }
-            // 逐细分点计算平滑切线并叉乘视线向量得到相机平面展开法向
-            for (int i = 0; i < count; i++) {
-                int iPrev = Math.max(0, i - 1);
-                int iNext = Math.min(count - 1, i + 1);
-                float tx = tailPx[iNext] - tailPx[iPrev];
-                float ty = tailPy[iNext] - tailPy[iPrev];
-                float tz = tailPz[iNext] - tailPz[iPrev];
-                float tLen = (float) Math.sqrt(tx * tx + ty * ty + tz * tz);
-                if (tLen > 1.0E-5F) {
-                    tx /= tLen;
-                    ty /= tLen;
-                    tz /= tLen;
-                } else {
-                    tx = 0.0F;
-                    ty = 0.0F;
-                    tz = 1.0F;
+                runStart = runEnd;
+                if (count < 2) {
+                    continue;
                 }
-                float vx = -tailPx[i];
-                float vy = -tailPy[i];
-                float vz = -tailPz[i];
-                float vLen = (float) Math.sqrt(vx * vx + vy * vy + vz * vz);
-                if (vLen > 1.0E-5F) {
-                    vx /= vLen;
-                    vy /= vLen;
-                    vz /= vLen;
-                } else {
-                    vx = 0.0F;
-                    vy = 1.0F;
-                    vz = 0.0F;
+                // 逐细分点计算平滑切线并叉乘视线向量得到相机平面展开法向
+                for (int i = 0; i < count; i++) {
+                    int iPrev = Math.max(0, i - 1);
+                    int iNext = Math.min(count - 1, i + 1);
+                    float tx = tailPx[iNext] - tailPx[iPrev];
+                    float ty = tailPy[iNext] - tailPy[iPrev];
+                    float tz = tailPz[iNext] - tailPz[iPrev];
+                    float tLen = (float) Math.sqrt(tx * tx + ty * ty + tz * tz);
+                    if (tLen > 1.0E-5F) {
+                        tx /= tLen;
+                        ty /= tLen;
+                        tz /= tLen;
+                    } else {
+                        tx = 0.0F;
+                        ty = 0.0F;
+                        tz = 1.0F;
+                    }
+                    float vx = -tailPx[i];
+                    float vy = -tailPy[i];
+                    float vz = -tailPz[i];
+                    float vLen = (float) Math.sqrt(vx * vx + vy * vy + vz * vz);
+                    if (vLen > 1.0E-5F) {
+                        vx /= vLen;
+                        vy /= vLen;
+                        vz /= vLen;
+                    } else {
+                        vx = 0.0F;
+                        vy = 1.0F;
+                        vz = 0.0F;
+                    }
+                    float nx = ty * vz - tz * vy;
+                    float ny = tz * vx - tx * vz;
+                    float nz = tx * vy - ty * vx;
+                    float nLen = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+                    if (nLen > 1.0E-5F) {
+                        nx /= nLen;
+                        ny /= nLen;
+                        nz /= nLen;
+                    } else {
+                        nx = 0.0F;
+                        ny = 1.0F;
+                        nz = 0.0F;
+                    }
+                    if (i > 0 && (nx * tailNx[i - 1] + ny * tailNy[i - 1] + nz * tailNz[i - 1]) < 0.0F) {
+                        nx = -nx;
+                        ny = -ny;
+                        nz = -nz;
+                    }
+                    tailNx[i] = nx;
+                    tailNy[i] = ny;
+                    tailNz[i] = nz;
                 }
-                float nx = ty * vz - tz * vy;
-                float ny = tz * vx - tx * vz;
-                float nz = tx * vy - ty * vx;
-                float nLen = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
-                if (nLen > 1.0E-5F) {
-                    nx /= nLen;
-                    ny /= nLen;
-                    nz /= nLen;
-                } else {
-                    nx = 0.0F;
-                    ny = 1.0F;
-                    nz = 0.0F;
-                }
-                if (i > 0 && (nx * tailNx[i - 1] + ny * tailNy[i - 1] + nz * tailNz[i - 1]) < 0.0F) {
-                    nx = -nx;
-                    ny = -ny;
-                    nz = -nz;
-                }
-                tailNx[i] = nx;
-                tailNy[i] = ny;
-                tailNz[i] = nz;
-            }
 
-            int needed = idx + (count - 1) * 6 * TAIL_FLOATS_PER_VERTEX;
-            if (tailVerts.length < needed) {
-                int newLen = tailVerts.length;
-                while (newLen < needed) {
-                    newLen *= 2;
+                int needed = idx + (count - 1) * 6 * TAIL_FLOATS_PER_VERTEX;
+                if (tailVerts.length < needed) {
+                    int newLen = tailVerts.length;
+                    while (newLen < needed) {
+                        newLen *= 2;
+                    }
+                    tailVerts = java.util.Arrays.copyOf(tailVerts, newLen);
                 }
-                tailVerts = java.util.Arrays.copyOf(tailVerts, newLen);
-            }
 
-            for (int i = 0; i < count - 1; i++) {
-                float wA = tailW[i], wB = tailW[i + 1];
-                float ax = tailPx[i], ay = tailPy[i], az = tailPz[i];
-                float bx = tailPx[i + 1], by = tailPy[i + 1], bz = tailPz[i + 1];
-                float oxA = tailNx[i] * wA, oyA = tailNy[i] * wA, ozA = tailNz[i] * wA;
-                float oxB = tailNx[i + 1] * wB, oyB = tailNy[i + 1] * wB, ozB = tailNz[i + 1] * wB;
+                for (int i = 0; i < count - 1; i++) {
+                    float wA = tailW[i], wB = tailW[i + 1];
+                    float ax = tailPx[i], ay = tailPy[i], az = tailPz[i];
+                    float bx = tailPx[i + 1], by = tailPy[i + 1], bz = tailPz[i + 1];
+                    float oxA = tailNx[i] * wA, oyA = tailNy[i] * wA, ozA = tailNz[i] * wA;
+                    float oxB = tailNx[i + 1] * wB, oyB = tailNy[i + 1] * wB, ozB = tailNz[i + 1] * wB;
 
-                idx = putTailVert(idx, ax - oxA, ay - oyA, az - ozA, tailR[i], tailG[i], tailB[i], -1.0F, tailAge[i], tailInt[i], tailArc[i]);
-                idx = putTailVert(idx, ax + oxA, ay + oyA, az + ozA, tailR[i], tailG[i], tailB[i], 1.0F, tailAge[i], tailInt[i], tailArc[i]);
-                idx = putTailVert(idx, bx + oxB, by + oyB, bz + ozB, tailR[i + 1], tailG[i + 1], tailB[i + 1], 1.0F, tailAge[i + 1], tailInt[i + 1], tailArc[i + 1]);
-                idx = putTailVert(idx, ax - oxA, ay - oyA, az - ozA, tailR[i], tailG[i], tailB[i], -1.0F, tailAge[i], tailInt[i], tailArc[i]);
-                idx = putTailVert(idx, bx + oxB, by + oyB, bz + ozB, tailR[i + 1], tailG[i + 1], tailB[i + 1], 1.0F, tailAge[i + 1], tailInt[i + 1], tailArc[i + 1]);
-                idx = putTailVert(idx, bx - oxB, by - oyB, bz - ozB, tailR[i + 1], tailG[i + 1], tailB[i + 1], -1.0F, tailAge[i + 1], tailInt[i + 1], tailArc[i + 1]);
-                vertCount += 6;
+                    idx = putTailVert(idx, ax - oxA, ay - oyA, az - ozA, tailR[i], tailG[i], tailB[i], -1.0F, tailAge[i], tailInt[i], tailArc[i]);
+                    idx = putTailVert(idx, ax + oxA, ay + oyA, az + ozA, tailR[i], tailG[i], tailB[i], 1.0F, tailAge[i], tailInt[i], tailArc[i]);
+                    idx = putTailVert(idx, bx + oxB, by + oyB, bz + ozB, tailR[i + 1], tailG[i + 1], tailB[i + 1], 1.0F, tailAge[i + 1], tailInt[i + 1], tailArc[i + 1]);
+                    idx = putTailVert(idx, ax - oxA, ay - oyA, az - ozA, tailR[i], tailG[i], tailB[i], -1.0F, tailAge[i], tailInt[i], tailArc[i]);
+                    idx = putTailVert(idx, bx + oxB, by + oyB, bz + ozB, tailR[i + 1], tailG[i + 1], tailB[i + 1], 1.0F, tailAge[i + 1], tailInt[i + 1], tailArc[i + 1]);
+                    idx = putTailVert(idx, bx - oxB, by - oyB, bz - ozB, tailR[i + 1], tailG[i + 1], tailB[i + 1], -1.0F, tailAge[i + 1], tailInt[i + 1], tailArc[i + 1]);
+                    vertCount += 6;
+                }
             }
         }
         return vertCount;

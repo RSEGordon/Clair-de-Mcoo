@@ -173,6 +173,8 @@ public final class IrisGroundEffectsCollector {
         public float r, g, b;
         public float intensity;
         public float arcLen;
+        /** 段编号：刹车灯熄灭后再亮或瞬间跳变时递增，避免两段流光强行拉直线。 */
+        public int segmentId;
     }
 
     /** 单颗尾灯对应的一条连续流光丝带。 */
@@ -181,6 +183,7 @@ public final class IrisGroundEffectsCollector {
         public double lastSampleX, lastSampleY, lastSampleZ;
         public float lastSampleSec;
         public float totalArcLen;
+        public int segmentId;
         public boolean hasLast;
     }
 
@@ -279,15 +282,19 @@ public final class IrisGroundEffectsCollector {
             double dy = worldY - ribbon.lastSampleY;
             double dz = worldZ - ribbon.lastSampleZ;
             double distSq = dx * dx + dy * dy + dz * dz;
-            if (distSq > 12.0D * 12.0D || (now - ribbon.lastSampleSec) > 0.30F) {
-                ribbon.nodes.clear();
+            if (distSq > 6.0D * 6.0D || (now - ribbon.lastSampleSec) > 0.12F) {
+                // 刹车灯间歇亮灭或瞬移时开启新段，保留上一段在车后自然淡出而不拉直线！
+                ribbon.segmentId++;
                 ribbon.totalArcLen = 0.0F;
                 ribbon.hasLast = false;
             }
         }
         if (!ribbon.hasLast || ribbon.nodes.isEmpty()) {
+            if (ribbon.nodes.size() >= MAX_TAILLIGHT_NODES) {
+                ribbon.nodes.pollFirst();
+            }
             TaillightNode node = makeTaillightNode(worldX, worldY, worldZ, now, lifetime,
-                    halfW, r, g, b, intensity, 0.0F);
+                    halfW, r, g, b, intensity, 0.0F, ribbon.segmentId);
             ribbon.nodes.addLast(node);
             ribbon.lastSampleX = worldX;
             ribbon.lastSampleY = worldY;
@@ -310,11 +317,11 @@ public final class IrisGroundEffectsCollector {
                 ribbon.nodes.pollFirst();
             }
             ribbon.nodes.addLast(makeTaillightNode(worldX, worldY, worldZ, now, lifetime,
-                    halfW, r, g, b, intensity, ribbon.totalArcLen));
+                    halfW, r, g, b, intensity, ribbon.totalArcLen, ribbon.segmentId));
             ribbon.lastSampleX = worldX;
             ribbon.lastSampleY = worldY;
             ribbon.lastSampleZ = worldZ;
-        } else if (head != null) {
+        } else if (head != null && head.segmentId == ribbon.segmentId) {
             head.x = worldX;
             head.y = worldY;
             head.z = worldZ;
@@ -333,7 +340,7 @@ public final class IrisGroundEffectsCollector {
     private static TaillightNode makeTaillightNode(double x, double y, double z, float birthSec,
                                                    float lifetimeSec, float halfWidth,
                                                    float r, float g, float b,
-                                                   float intensity, float arcLen) {
+                                                   float intensity, float arcLen, int segmentId) {
         TaillightNode n = new TaillightNode();
         n.x = x;
         n.y = y;
@@ -346,6 +353,7 @@ public final class IrisGroundEffectsCollector {
         n.b = clamp01(b);
         n.intensity = intensity;
         n.arcLen = arcLen;
+        n.segmentId = segmentId;
         return n;
     }
 

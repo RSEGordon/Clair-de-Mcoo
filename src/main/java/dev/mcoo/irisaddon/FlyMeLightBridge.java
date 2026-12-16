@@ -966,9 +966,18 @@ public final class FlyMeLightBridge {
     }
 
     private static final int MAX_FRAME_TAILLIGHTS = 12;
+    /** 共位双灯丝合并半径（如 65 野马尾灯与刹车灯同坐标 0.00m 合并，S15 分体尾灯/刹车灯 ~0.22m 独立成带）。 */
+    private static final float TAILLIGHT_COLOCATED_SQ = 0.08F * 0.08F;
+    /** 同名灯罩容差（抵消高速过弯侧倾/俯仰导致的底盘局部微移，绝不跳 ID）。 */
+    private static final float TAILLIGHT_SAME_NAME_SQ = 0.28F * 0.28F;
+    private static final java.util.Map<String, java.util.List<TaillightSlot>> TAILLIGHT_SLOT_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private static int frameTaillightCount;
     private static Vec3 currentGroundCamPos;
     private static final int[] TAIL_KEY = new int[MAX_FRAME_TAILLIGHTS];
+
+    private record TaillightSlot(int id, String name, float lx, float ly, float lz) {
+    }
     private static final double[] TAIL_WX = new double[MAX_FRAME_TAILLIGHTS];
     private static final double[] TAIL_WY = new double[MAX_FRAME_TAILLIGHTS];
     private static final double[] TAIL_WZ = new double[MAX_FRAME_TAILLIGHTS];
@@ -993,6 +1002,64 @@ public final class FlyMeLightBridge {
                 || lower.contains("amber") || lower.contains("hazard") || lower.contains("indicator");
     }
 
+    private static int resolveStableTaillightSlot(String modelKey, String objectName,
+                                                  float lx, float ly, float lz) {
+        String normName = objectName != null ? objectName.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        String cacheKey = (modelKey != null && !modelKey.isEmpty()) ? modelKey : "__default_ground__";
+        java.util.List<TaillightSlot> slots = TAILLIGHT_SLOT_CACHE.computeIfAbsent(
+                cacheKey, ignored -> new java.util.ArrayList<>(8));
+        // 1. 物理同点双灯丝（如野马尾灯+刹车灯重合在完全同一位置）复用同一槽位
+        for (TaillightSlot s : slots) {
+            float dx = lx - s.lx;
+            float dy = ly - s.ly;
+            float dz = lz - s.lz;
+            if (dx * dx + dy * dy + dz * dz <= TAILLIGHT_COLOCATED_SQ) {
+                return s.id;
+            }
+        }
+        // 2. 同名灯具按底盘局部坐标匹配（如 S15 的 taillight_left / brakelight_left 各自独立锁定槽位）
+        if (!normName.isEmpty()) {
+            TaillightSlot best = null;
+            float bestDistSq = TAILLIGHT_SAME_NAME_SQ;
+            for (TaillightSlot s : slots) {
+                if (!normName.equals(s.name)) {
+                    continue;
+                }
+                float dx = lx - s.lx;
+                float dy = ly - s.ly;
+                float dz = lz - s.lz;
+                float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 <= bestDistSq) {
+                    bestDistSq = d2;
+                    best = s;
+                }
+            }
+            if (best != null) {
+                return best.id;
+            }
+        }
+        // 3. 首次出现的独立红灯腔体：分配永久槽位（每车最多 12 条独立尾灯流光）
+        if (slots.size() < MAX_FRAME_TAILLIGHTS) {
+            int id = slots.size();
+            slots.add(new TaillightSlot(id, normName, lx, ly, lz));
+            return id;
+        }
+        // 超出上限时回落到最近槽位
+        int nearestId = 0;
+        float nearestDistSq = Float.POSITIVE_INFINITY;
+        for (TaillightSlot s : slots) {
+            float dx = lx - s.lx;
+            float dy = ly - s.ly;
+            float dz = lz - s.lz;
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < nearestDistSq) {
+                nearestDistSq = d2;
+                nearestId = s.id;
+            }
+        }
+        return nearestId;
+    }
+
     private static void recordFrameTaillight(Vector3f camRelCenter, Vector3f axisWorld,
                                              float halfHeight, float r, float g, float b, float brightness) {
         if (currentGroundCamPos == null) {
@@ -1006,41 +1073,30 @@ public final class FlyMeLightBridge {
         double wx = currentGroundCamPos.x + camRelCenter.x;
         double wy = currentGroundCamPos.y + camRelCenter.y;
         double wz = currentGroundCamPos.z + camRelCenter.z;
-        // 用稳定的左右/中位集群槽位（绝不因过弯侧倾/颠簸改变 ID 导致丝带断线！）
-        int sideSlot = local.x < -0.15F ? 0 : (local.x > 0.15F ? 1 : 2);
+        int key = resolveStableTaillightSlot(currentWheelModelKey, currentObjectName, local.x, local.y, local.z);
+        // 仅当同一永久槽位在本帧多次提交（例如共位双灯丝尾灯+刹车灯）时合并亮度，分体灯具各自独立成带！
         for (int i = 0; i < frameTaillightCount; i++) {
-            if (TAIL_KEY[i] == sideSlot) {
-                float dx = local.x - TAIL_LX[i];
-                float dy = local.y - TAIL_LY[i];
-                float dz = local.z - TAIL_LZ[i];
-                if (dx * dx + dy * dy + dz * dz < 0.45F * 0.45F) {
-                    TAIL_LX[i] = 0.5F * (TAIL_LX[i] + local.x);
-                    TAIL_LY[i] = 0.5F * (TAIL_LY[i] + local.y);
-                    TAIL_LZ[i] = 0.5F * (TAIL_LZ[i] + local.z);
-                    TAIL_WX[i] = 0.5D * (TAIL_WX[i] + wx);
-                    TAIL_WY[i] = 0.5D * (TAIL_WY[i] + wy);
-                    TAIL_WZ[i] = 0.5D * (TAIL_WZ[i] + wz);
-                    if (brightness > TAIL_BRIGHT[i]) {
-                        TAIL_BRIGHT[i] = brightness;
-                        TAIL_R[i] = clamp(r, 0.0F, 1.0F);
-                        TAIL_G[i] = clamp(g, 0.0F, 1.0F);
-                        TAIL_B[i] = clamp(b, 0.0F, 1.0F);
-                    }
-                    if (halfHeight > TAIL_H[i]) {
-                        TAIL_H[i] = halfHeight;
-                    }
-                    return;
+            if (TAIL_KEY[i] == key) {
+                TAIL_LX[i] = 0.5F * (TAIL_LX[i] + local.x);
+                TAIL_LY[i] = 0.5F * (TAIL_LY[i] + local.y);
+                TAIL_LZ[i] = 0.5F * (TAIL_LZ[i] + local.z);
+                TAIL_WX[i] = 0.5D * (TAIL_WX[i] + wx);
+                TAIL_WY[i] = 0.5D * (TAIL_WY[i] + wy);
+                TAIL_WZ[i] = 0.5D * (TAIL_WZ[i] + wz);
+                if (brightness > TAIL_BRIGHT[i]) {
+                    TAIL_BRIGHT[i] = brightness;
+                    TAIL_R[i] = clamp(r, 0.0F, 1.0F);
+                    TAIL_G[i] = clamp(g, 0.0F, 1.0F);
+                    TAIL_B[i] = clamp(b, 0.0F, 1.0F);
                 }
+                if (halfHeight > TAIL_H[i]) {
+                    TAIL_H[i] = halfHeight;
+                }
+                return;
             }
         }
         if (frameTaillightCount >= MAX_FRAME_TAILLIGHTS) {
             return;
-        }
-        int key = sideSlot;
-        for (int i = 0; i < frameTaillightCount; i++) {
-            if (TAIL_KEY[i] == key) {
-                key += 10;
-            }
         }
         int slot = frameTaillightCount++;
         TAIL_KEY[slot] = key;

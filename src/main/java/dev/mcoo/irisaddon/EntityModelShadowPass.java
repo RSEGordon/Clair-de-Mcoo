@@ -195,6 +195,7 @@ public final class EntityModelShadowPass {
     private double captureOriginY;
     private double captureOriginZ;
     private boolean frameActive;
+    private boolean sceneDepthAuthoritative;
     private long lastBakeNanos;
 
     /**
@@ -204,6 +205,7 @@ public final class EntityModelShadowPass {
     public void beginFrame(Minecraft minecraft, ClientLevel level, float currentPartialTick) {
         capturedByEntity.clear();
         entityTriangles.clear();
+        sceneDepthAuthoritative = false;
         partialTick = currentPartialTick;
         double ox = 0.0;
         double oy = 0.0;
@@ -231,8 +233,13 @@ public final class EntityModelShadowPass {
         frameActive = true;
     }
 
+    boolean hasAuthoritativeSceneDepth() {
+        return sceneDepthAuthoritative;
+    }
+
     int mergeSceneDepth(ClientLevel level, Camera camera, Vec3 eye, Matrix4f viewProjection,
                         int opaque, int width, int height, boolean reverse) {
+        sceneDepthAuthoritative = false;
         if (level == null) return opaque;
         Matrix4f transform = new Matrix4f(viewProjection).translate((float) (captureOriginX - eye.x),
                 (float) (captureOriginY - eye.y), (float) (captureOriginZ - eye.z));
@@ -250,8 +257,14 @@ public final class EntityModelShadowPass {
                     (float) (b.maxY-captureOriginY), (float) (b.maxZ-captureOriginZ))) appendVisible(entity);
         }
         dataBuffer.flip();
-        if (!dataBuffer.hasRemaining() || !ensureInitialized()) return opaque;
-        return sceneDepth.merge(opaque, width, height, reverse, transform, vao, vbo, dataBuffer);
+        if (!dataBuffer.hasRemaining()) {
+            sceneDepthAuthoritative = true;
+            return opaque;
+        }
+        if (!ensureInitialized()) return opaque;
+        int merged = sceneDepth.merge(opaque, width, height, reverse, transform, vao, vbo, dataBuffer);
+        sceneDepthAuthoritative = (merged != opaque);
+        return merged;
     }
 
     private void appendVisible(Entity entity) {
@@ -826,10 +839,29 @@ public final class EntityModelShadowPass {
             }
         }
 
+        private static boolean isTranslucentCustomLayer(RenderType renderType) {
+            if (renderType == null) {
+                return false;
+            }
+            if (renderType.sortOnUpload()) {
+                return true;
+            }
+            String desc = renderType.toString();
+            if (desc == null || desc.isEmpty()) {
+                return false;
+            }
+            String lower = desc.toLowerCase(java.util.Locale.ROOT);
+            return lower.contains("translucent")
+                    || lower.contains("glow")
+                    || lower.contains("beacon")
+                    || lower.contains("eyes")
+                    || lower.contains("lightning");
+        }
+
         @Override
         public void submitCustomGeometry(PoseStack poseStack, RenderType renderType,
                                          SubmitNodeCollector.CustomGeometryRenderer renderer) {
-            if (renderer == null) {
+            if (renderer == null || isTranslucentCustomLayer(renderType)) {
                 return;
             }
             try {

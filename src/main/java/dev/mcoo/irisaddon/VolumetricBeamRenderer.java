@@ -118,6 +118,7 @@ public final class VolumetricBeamRenderer {
 
             uniform sampler2D uSceneDepth;
             uniform sampler2D uFullDepth;
+            uniform int uPromoteFullDepth;
             uniform int uMirrorPass;
             uniform sampler2D uMirrorData;
             uniform sampler3D uVoxelTex;
@@ -495,7 +496,7 @@ public final class VolumetricBeamRenderer {
                 float fullNdcZ = (uReverseZ != 0) ? (1.0 - dFull) * 2.0 - 1.0 : dFull * 2.0 - 1.0;
                 vec4 fullView = uInvProj * vec4(ndcXY, fullNdcZ, 1.0);
                 bool fullSky = !(fullView.w > 1.0e-6 && abs(dFull - farValue) > 1.0e-7);
-                if (uMirrorPass == 0 && !fullSky) {
+                if (uMirrorPass == 0 && uPromoteFullDepth != 0 && !fullSky) {
                     vec3 fullViewPos = fullView.xyz / fullView.w;
                     float tFull = length(fullViewPos);
                     if (tFull + 0.04 < tScene) {
@@ -858,6 +859,7 @@ public final class VolumetricBeamRenderer {
     private int uniformSceneDepth = -1;
     private int uniformMirrorPass, uniformMirrorData;
     private int uniformFullDepth = -1;
+    private int uniformPromoteFullDepth = -1;
     private int uniformVoxelTex = -1;
     private int uniformHasVoxelGrid = -1;
     private int uniformCamMinusVoxelMin = -1;
@@ -935,6 +937,7 @@ public final class VolumetricBeamRenderer {
             uniformMirrorPass = GlStateManager._glGetUniformLocation(program, "uMirrorPass");
             uniformMirrorData = GlStateManager._glGetUniformLocation(program, "uMirrorData");
             uniformFullDepth = GlStateManager._glGetUniformLocation(program, "uFullDepth");
+            uniformPromoteFullDepth = GlStateManager._glGetUniformLocation(program, "uPromoteFullDepth");
             uniformVoxelTex = GlStateManager._glGetUniformLocation(program, "uVoxelTex");
             uniformHasVoxelGrid = GlStateManager._glGetUniformLocation(program, "uHasVoxelGrid");
             uniformCamMinusVoxelMin = GlStateManager._glGetUniformLocation(program, "uCamMinusVoxelMin");
@@ -1247,11 +1250,13 @@ public final class VolumetricBeamRenderer {
         int mirror = 0;
         try {
             ensureOcclusionTextures(IrisAddonConfig.beamGridSize());
+            boolean entityDepthAuthoritative = false;
             if (IrisAddonConfig.beamEntityOcclusionEnabled()) {
                 entityShadowPass.beginFrame(minecraft, minecraft.level, BeamEntityOccluder.currentPartialTick());
                 if (depthId != fullDepthId && depthTexture.getWidth(0) == width && depthTexture.getHeight(0) == height) {
                     depthId = entityShadowPass.mergeSceneDepth(minecraft.level, camera, eye, viewProjection,
                             depthId, width, height, reverseZ);
+                    entityDepthAuthoritative = entityShadowPass.hasAuthoritativeSceneDepth();
                 }
             }
             IrisPipelineAccess.forceBindFramebuffer(screenTarget);
@@ -1316,6 +1321,9 @@ public final class VolumetricBeamRenderer {
             GL20.glUniformMatrix4fv(uniformInvView, false, matrixBuffer);
             GL20.glUniform1i(uniformSceneDepth, 0);
             GL20.glUniform1i(uniformFullDepth, 6);
+            if (uniformPromoteFullDepth >= 0) {
+                GL20.glUniform1i(uniformPromoteFullDepth, entityDepthAuthoritative ? 0 : 1);
+            }
             GL20.glUniform1i(uniformMirrorPass, 0);
             GL20.glUniform1i(uniformMirrorData, 9);
             GL20.glUniform1i(uniformVoxelTex, 5);
@@ -1432,7 +1440,8 @@ public final class VolumetricBeamRenderer {
             if (dynamicOptics.hasGeometry()) {
                 // Render all dynamic optical capsules + surface splats smoothly onto
                 // mainRenderTarget in one unified composite pass per frame.
-                dynamicOptics.renderAndComposite(width, height, depthId, fullDepthId,
+                dynamicOptics.renderAndComposite(width, height, depthId,
+                        entityDepthAuthoritative ? depthId : fullDepthId,
                         sceneCopied ? renderTargets.sceneColorCopyTexture() : 0,
                         viewProjection, inverseProjection, invView, reverseZ,
                         voxelGrid, eye, fogColor, screenTarget, sceneCopied);

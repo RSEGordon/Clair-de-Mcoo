@@ -272,9 +272,11 @@ public final class IrisGroundEffectsCollector {
                 : 1.0F;
         float intensity = (0.48F + 0.62F * speedFactor) * belowFade
                 * Math.min(1.60F, brightness * (braking ? 1.40F : 1.0F))
-                * Math.min(1.6F, Math.max(0.35F, IrisAddonConfig.flymeFlareIntensity()));
-        // 长曝光更修长优雅：27 m/s 持续 0.60 秒（~16 格），40+ m/s 持续 1.15 秒（~45 格连贯弧光！）
-        float lifetime = 0.60F + 0.55F * speedFactor;
+                * Math.min(1.6F, Math.max(0.35F, IrisAddonConfig.flymeFlareIntensity()))
+                * IrisAddonConfig.flymeTaillightTrailIntensity();
+        // 长曝光更修长优雅：27 m/s 基础 0.60 秒，40+ m/s 基础 1.15 秒，再按用户长度倍率缩放
+        float lifetime = Math.clamp((0.60F + 0.55F * speedFactor) * IrisAddonConfig.flymeTaillightTrailLength(),
+                0.18F, 3.0F);
         float halfW = Math.max(0.060F, Math.min(0.16F, lensHalfHeight * 1.18F));
 
         if (ribbon.hasLast) {

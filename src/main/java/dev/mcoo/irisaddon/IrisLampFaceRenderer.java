@@ -41,8 +41,8 @@ public final class IrisLampFaceRenderer {
     private static final Logger LOGGER = LoggerFactory.getLogger(McooLightIrisAddon.MOD_ID);
 
     private static final int FLOATS_PER_VERTEX = IrisLampFaceCollector.FLOATS_PER_VERTEX;
-    /** 灯罩面与 depthtex0 的贴合容差（格）。 */
-    private static final float DEPTH_TOLERANCE = 0.09F;
+    /** 灯罩面与不透明深度的贴合基准上限（格）；片元内按距离自适应收紧，防止薄翼子板透光。 */
+    private static final float DEPTH_TOLERANCE = 0.045F;
     /** 灯罩自发光在最终画面上的增益（另有一套 HDR Bloom 增益，避免双重过曝）。 */
     private static final float SCREEN_GAIN = 1.35F;
 
@@ -96,7 +96,9 @@ public final class IrisLampFaceRenderer {
                             ? (1.0 - sceneDepth) * 2.0 - 1.0
                             : sceneDepth * 2.0 - 1.0;
                     float sceneLinearZ = linearViewZ(ndcXY, sceneNdcZ);
-                    if (sceneLinearZ > 0.0 && vLinearZ > sceneLinearZ + uTolerance) {
+                    // 按距离自适应收紧贴合容差（近距 0.006~0.012 格），既防露面 Z-fighting 又杜绝薄翼子板透出内部尾灯
+                    float tol = clamp(vLinearZ * 0.0025, 0.006, uTolerance);
+                    if (sceneLinearZ > 0.0 && vLinearZ > sceneLinearZ + tol) {
                         discard;
                     }
                 }
@@ -207,11 +209,15 @@ public final class IrisLampFaceRenderer {
             IrisLampFaceCollector.clear();
             return;
         }
-        GpuTexture depthTexture = targets.getDepthTexture();
+        // 优先采样 depthtex1（不透明深度）：透明灯壳玻璃不挡内部发光灯芯，实心铁皮翼子板与墙体严格挡光
+        GpuTexture depthTexture = targets.getDepthTextureNoTranslucents();
+        if (depthTexture == null || depthTexture.isClosed()) {
+            depthTexture = targets.getDepthTexture();
+        }
         if (!(depthTexture instanceof GlTexture glDepth) || glDepth.glId() <= 0 || depthTexture.isClosed()) {
             if (!loggedDepthUnavailable) {
                 loggedDepthUnavailable = true;
-                LOGGER.warn("[mcoo_light_iris_addon] IrisLampFaceRenderer: depthtex0 不可用: {}",
+                LOGGER.warn("[mcoo_light_iris_addon] IrisLampFaceRenderer: 深度纹理不可用: {}",
                         IrisPipelineAccess.describeTexture(depthTexture));
             }
             IrisLampFaceCollector.clear();

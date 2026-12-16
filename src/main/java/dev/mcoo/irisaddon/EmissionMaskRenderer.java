@@ -227,7 +227,8 @@ public final class EmissionMaskRenderer {
                             ? (1.0 - sceneDepth) * 2.0 - 1.0
                             : sceneDepth * 2.0 - 1.0;
                     float sceneLinearZ = linearViewZ(ndcXY, sceneNdcZ);
-                    if (sceneLinearZ > 0.0 && vLinearZ > sceneLinearZ + uDepthTolerance) {
+                    float tol = min(uDepthTolerance, clamp(vLinearZ * 0.004, 0.012, 0.06));
+                    if (sceneLinearZ > 0.0 && vLinearZ > sceneLinearZ + tol) {
                         discard;
                     }
                 }

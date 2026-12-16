@@ -665,6 +665,14 @@ public final class IrisAddonPanelScreen extends Screen {
                 "高速尾灯流光 (>27m/s)",
                 IrisAddonConfig::flymeTaillightTrailEnabled, IrisAddonConfig::setFlymeTaillightTrailEnabled));
 
+        body.addChild(sectionHeader(context, "高速尾灯流光拖影"));
+        body.addChild(sliderRow(context, "尾灯流光亮度：", 0.20f, 2.50f,
+                IrisAddonConfig::flymeTaillightTrailIntensity, IrisAddonConfig::setFlymeTaillightTrailIntensity,
+                IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "尾灯流光长度：", 0.30f, 2.50f,
+                IrisAddonConfig::flymeTaillightTrailLength, IrisAddonConfig::setFlymeTaillightTrailLength,
+                IrisAddonPanelScreen::percent));
+
         body.addChild(sectionHeader(context, "刹车印 / 漂移与弹射起步胎印"));
         body.addChild(toggleRow(context, "地面刹车印 / 车辙印开关",
                 IrisAddonConfig::flymeSkidMarksEnabled, IrisAddonConfig::setFlymeSkidMarksEnabled));
@@ -685,8 +693,6 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(sliderRow(context, "松散路面扬尘浓度：", 0.00f, 2.00f,
                 IrisAddonConfig::flymeRoadDustIntensity, IrisAddonConfig::setFlymeRoadDustIntensity,
                 IrisAddonPanelScreen::percent));
-        body.addChild(noteRow(context, "沙子 / 红沙 / 沙砾 / 16 色混凝土粉末 / 泥土 / 雪地自动按方块颜色扬尘"));
-        body.addChild(noteRow(context, "按住手刹轰油门原地烧胎，松开手刹弹射起步自动留双轨胎印与宽幅浓烟"));
         return pageWithFooter(context, body);
     }
 

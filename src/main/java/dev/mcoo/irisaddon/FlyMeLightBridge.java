@@ -1019,6 +1019,7 @@ public final class FlyMeLightBridge {
     private static final float[] TAIL_G = new float[MAX_FRAME_TAILLIGHTS];
     private static final float[] TAIL_B = new float[MAX_FRAME_TAILLIGHTS];
     private static final float[] TAIL_BRIGHT = new float[MAX_FRAME_TAILLIGHTS];
+    private static final boolean[] TAIL_IS_BRAKE = new boolean[MAX_FRAME_TAILLIGHTS];
 
     private static boolean isTurnSignalName(String objectName) {
         if (objectName == null || objectName.isEmpty()) {
@@ -1027,6 +1028,15 @@ public final class FlyMeLightBridge {
         String lower = objectName.toLowerCase(java.util.Locale.ROOT);
         return lower.contains("turn") || lower.contains("blink") || lower.contains("signal")
                 || lower.contains("amber") || lower.contains("hazard") || lower.contains("indicator");
+    }
+
+    private static boolean isBrakeLightName(String objectName) {
+        if (objectName == null || objectName.isEmpty()) {
+            return false;
+        }
+        String lower = objectName.toLowerCase(java.util.Locale.ROOT);
+        return (lower.contains("brake") || lower.contains("stoplight") || lower.contains("stop_light")
+                || lower.contains("刹车")) && !lower.contains("tail");
     }
 
     private static int resolveStableTaillightSlot(String modelKey, String objectName,
@@ -1101,6 +1111,7 @@ public final class FlyMeLightBridge {
         double wy = currentGroundCamPos.y + camRelCenter.y;
         double wz = currentGroundCamPos.z + camRelCenter.z;
         int key = resolveStableTaillightSlot(currentWheelModelKey, currentObjectName, local.x, local.y, local.z);
+        boolean isBrake = isBrakeLightName(currentObjectName);
         // 仅当同一永久槽位在本帧多次提交（例如共位双灯丝尾灯+刹车灯）时合并亮度，分体灯具各自独立成带！
         for (int i = 0; i < frameTaillightCount; i++) {
             if (TAIL_KEY[i] == key) {
@@ -1110,6 +1121,7 @@ public final class FlyMeLightBridge {
                 TAIL_WX[i] = 0.5D * (TAIL_WX[i] + wx);
                 TAIL_WY[i] = 0.5D * (TAIL_WY[i] + wy);
                 TAIL_WZ[i] = 0.5D * (TAIL_WZ[i] + wz);
+                TAIL_IS_BRAKE[i] = TAIL_IS_BRAKE[i] && isBrake;
                 if (brightness > TAIL_BRIGHT[i]) {
                     TAIL_BRIGHT[i] = brightness;
                     TAIL_R[i] = clamp(r, 0.0F, 1.0F);
@@ -1141,6 +1153,7 @@ public final class FlyMeLightBridge {
         TAIL_G[slot] = clamp(g, 0.0F, 1.0F);
         TAIL_B[slot] = clamp(b, 0.0F, 1.0F);
         TAIL_BRIGHT[slot] = brightness;
+        TAIL_IS_BRAKE[slot] = isBrake;
     }
 
     private record BufferedGroundBeam(VolumetricBeam beam, Vector3f mouthCam,
@@ -1601,7 +1614,20 @@ public final class FlyMeLightBridge {
                     && !reversing && IrisAddonConfig.flymeTaillightTrailEnabled()) {
                 float backX = (float) ySin;
                 float backZ = (float) -yCos;
+                boolean suppressBrakeTrail = ps.lightsOn();
+                if (!suppressBrakeTrail) {
+                    for (int k = 0; k < frameTaillightCount; k++) {
+                        if (!TAIL_IS_BRAKE[k]) {
+                            suppressBrakeTrail = true;
+                            break;
+                        }
+                    }
+                }
                 for (int i = 0; i < frameTaillightCount; i++) {
+                    if (suppressBrakeTrail && TAIL_IS_BRAKE[i]) {
+                        // 开灯且尾灯已亮时不再额外叠加独立刹车灯流光；仅关灯刹车时拉出刹车灯流光
+                        continue;
+                    }
                     float rearDot = TAIL_AX[i] * backX + TAIL_AZ[i] * backZ;
                     if (rearDot < 0.20F) {
                         continue; // 仅车尾朝后的红尾灯 / 刹车灯拖出流光

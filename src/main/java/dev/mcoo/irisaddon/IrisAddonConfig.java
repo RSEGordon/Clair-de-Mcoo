@@ -79,6 +79,8 @@ public final class IrisAddonConfig {
     private static final String KEY_FLYME_TIRE_SMOKE_SPREAD = "flyme.tireSmokeSpread";
     private static final String KEY_FLYME_ROAD_DUST_INTENSITY = "flyme.roadDustIntensity";
     private static final String KEY_FLYME_TAILLIGHT_TRAIL = "flyme.taillightTrailEnabled";
+    private static final String KEY_FLYME_TAILLIGHT_TRAIL_INTENSITY = "flyme.taillightTrailIntensity";
+    private static final String KEY_FLYME_TAILLIGHT_TRAIL_LENGTH = "flyme.taillightTrailLength";
     private static final String KEY_FLYME_TRAIL_INTENSITY = "flyme.trailIntensity";
     private static final String KEY_FLYME_TRAIL_WIDTH = "flyme.trailWidth";
     private static final String KEY_FLYME_TRAIL_LENGTH = "flyme.trailLength";
@@ -188,8 +190,10 @@ public final class IrisAddonConfig {
     private static volatile float flymeTireSmokeIntensity = 1.0f;
     private static volatile float flymeTireSmokeSpread = 1.0f;
     private static volatile float flymeRoadDustIntensity = 1.0f;
-    /** 地面载具高速（>= 27 m/s）尾灯流光拖尾开关。 */
+    /** 地面载具高速（>= 27 m/s）尾灯流光拖尾开关、亮度与长度倍率。 */
     private static volatile boolean flymeTaillightTrailEnabled = true;
+    private static volatile float flymeTaillightTrailIntensity = 1.0f;
+    private static volatile float flymeTaillightTrailLength = 1.0f;
     private static volatile float flymeTrailIntensity = 1.0f;
     private static volatile float flymeTrailWidth = 1.0f;
     private static volatile float flymeTrailLength = 1.25f;
@@ -617,6 +621,8 @@ public final class IrisAddonConfig {
                 flymeTireSmokeSpread = 1.0f;
                 flymeRoadDustIntensity = 1.0f;
                 flymeTaillightTrailEnabled = true;
+                flymeTaillightTrailIntensity = 1.0f;
+                flymeTaillightTrailLength = 1.0f;
             }
             case ULTRA -> {
                 beamEnabled = true;
@@ -657,6 +663,8 @@ public final class IrisAddonConfig {
                 flymeTireSmokeSpread = 1.20f;
                 flymeRoadDustIntensity = 1.25f;
                 flymeTaillightTrailEnabled = true;
+                flymeTaillightTrailIntensity = 1.15f;
+                flymeTaillightTrailLength = 1.15f;
             }
             default -> {
             }
@@ -698,6 +706,14 @@ public final class IrisAddonConfig {
 
     public static boolean flymeTaillightTrailEnabled() {
         return flymeTaillightTrailEnabled;
+    }
+
+    public static float flymeTaillightTrailIntensity() {
+        return flymeTaillightTrailIntensity;
+    }
+
+    public static float flymeTaillightTrailLength() {
+        return flymeTaillightTrailLength;
     }
 
     public static float flymeTrailIntensity() {
@@ -904,6 +920,14 @@ public final class IrisAddonConfig {
         flymeTaillightTrailEnabled = value;
     }
 
+    public static void setFlymeTaillightTrailIntensity(float value) {
+        flymeTaillightTrailIntensity = clamp(value, 0.20f, 2.50f, 1.0f);
+    }
+
+    public static void setFlymeTaillightTrailLength(float value) {
+        flymeTaillightTrailLength = clamp(value, 0.30f, 2.50f, 1.0f);
+    }
+
     public static void setFlymeTrailIntensity(float value) {
         flymeTrailIntensity = clamp(value, 0.20f, 2.50f, 1.0f);
     }
@@ -1045,6 +1069,8 @@ public final class IrisAddonConfig {
         flymeTireSmokeSpread = clamp(parseFloat(values.get(KEY_FLYME_TIRE_SMOKE_SPREAD), 1.0f), 0.50f, 2.00f, 1.0f);
         flymeRoadDustIntensity = clamp(parseFloat(values.get(KEY_FLYME_ROAD_DUST_INTENSITY), 1.0f), 0.00f, 2.00f, 1.0f);
         flymeTaillightTrailEnabled = parseBoolean(values.get(KEY_FLYME_TAILLIGHT_TRAIL), true);
+        flymeTaillightTrailIntensity = clamp(parseFloat(values.get(KEY_FLYME_TAILLIGHT_TRAIL_INTENSITY), 1.0f), 0.20f, 2.50f, 1.0f);
+        flymeTaillightTrailLength = clamp(parseFloat(values.get(KEY_FLYME_TAILLIGHT_TRAIL_LENGTH), 1.0f), 0.30f, 2.50f, 1.0f);
         flymeTrailIntensity = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_INTENSITY), 1.0f), 0.20f, 2.50f, 1.0f);
         flymeTrailWidth = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_WIDTH), 1.0f), 0.40f, 2.50f, 1.0f);
         flymeTrailLength = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_LENGTH), 1.25f), 0.40f, 4.00f, 1.25f);
@@ -1108,6 +1134,8 @@ public final class IrisAddonConfig {
         flymeTireSmokeSpread = 1.0f;
         flymeRoadDustIntensity = 1.0f;
         flymeTaillightTrailEnabled = true;
+        flymeTaillightTrailIntensity = 1.0f;
+        flymeTaillightTrailLength = 1.0f;
         flymeTrailIntensity = 1.0f;
         flymeTrailWidth = 1.0f;
         flymeTrailLength = 1.25f;
@@ -1193,6 +1221,8 @@ public final class IrisAddonConfig {
         out.append(KEY_FLYME_TIRE_SMOKE_SPREAD).append('=').append(flymeTireSmokeSpread).append('\n');
         out.append(KEY_FLYME_ROAD_DUST_INTENSITY).append('=').append(flymeRoadDustIntensity).append('\n');
         out.append(KEY_FLYME_TAILLIGHT_TRAIL).append('=').append(flymeTaillightTrailEnabled).append('\n');
+        out.append(KEY_FLYME_TAILLIGHT_TRAIL_INTENSITY).append('=').append(flymeTaillightTrailIntensity).append('\n');
+        out.append(KEY_FLYME_TAILLIGHT_TRAIL_LENGTH).append('=').append(flymeTaillightTrailLength).append('\n');
         out.append(KEY_FLYME_TRAIL_INTENSITY).append('=').append(flymeTrailIntensity).append('\n');
         out.append(KEY_FLYME_TRAIL_WIDTH).append('=').append(flymeTrailWidth).append('\n');
         out.append(KEY_FLYME_TRAIL_LENGTH).append('=').append(flymeTrailLength).append('\n');

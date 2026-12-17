@@ -27,8 +27,31 @@ import org.slf4j.LoggerFactory;
 public final class FlyMeExhaustApiBridge {
     private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
 
+    public enum NozzleType {
+        JET,
+        AFTERBURNING_JET,
+        SPACESHIP;
+
+        static NozzleType parse(Object rawEnum, boolean supportsAfterburner) {
+            if (rawEnum instanceof Enum<?> e) {
+                String name = e.name();
+                if ("SPACESHIP".equals(name)) {
+                    return SPACESHIP;
+                }
+                if ("AFTERBURNING_JET".equals(name)) {
+                    return AFTERBURNING_JET;
+                }
+                if ("JET".equals(name)) {
+                    return JET;
+                }
+            }
+            return supportsAfterburner ? AFTERBURNING_JET : JET;
+        }
+    }
+
     public record NozzleSnapshot(
             String id,
+            NozzleType type,
             boolean supportsAfterburner,
             double worldX, double worldY, double worldZ,
             float dirX, float dirY, float dirZ,
@@ -36,8 +59,12 @@ public final class FlyMeExhaustApiBridge {
             float upX, float upY, float upZ,
             float rx, float ry,
             boolean afterburnerActive,
-            float afterburnerIntensity
+            float afterburnerIntensity,
+            int colorRgb
     ) {
+        public boolean isSpaceship() {
+            return type == NozzleType.SPACESHIP;
+        }
     }
 
     public record StatusSnapshot(
@@ -47,7 +74,8 @@ public final class FlyMeExhaustApiBridge {
             float engineTarget,
             boolean boostActive,
             List<NozzleSnapshot> nozzles,
-            boolean hasAfterburningNozzle
+            boolean hasAfterburningNozzle,
+            boolean hasSpaceshipNozzle
     ) {
     }
 
@@ -66,6 +94,7 @@ public final class FlyMeExhaustApiBridge {
     private static Method mStatusNozzles;
 
     private static Method mNozzleId;
+    private static Method mNozzleType;
     private static Method mNozzleSupportsAfterburner;
     private static Method mNozzleWorldPosition;
     private static Method mNozzleDirection;
@@ -75,6 +104,7 @@ public final class FlyMeExhaustApiBridge {
     private static Method mNozzleRadiusY;
     private static Method mNozzleAfterburnerActive;
     private static Method mNozzleAfterburnerIntensity;
+    private static Method mNozzleColorRgb;
 
     private static Method mVecX;
     private static Method mVecY;
@@ -105,6 +135,11 @@ public final class FlyMeExhaustApiBridge {
             mStatusNozzles = statusClass.getMethod("nozzles");
 
             mNozzleId = nozzleClass.getMethod("id");
+            try {
+                mNozzleType = nozzleClass.getMethod("type");
+            } catch (NoSuchMethodException ignored) {
+                mNozzleType = null;
+            }
             mNozzleSupportsAfterburner = nozzleClass.getMethod("supportsAfterburner");
             mNozzleWorldPosition = nozzleClass.getMethod("worldPosition");
             mNozzleDirection = nozzleClass.getMethod("direction");
@@ -114,6 +149,11 @@ public final class FlyMeExhaustApiBridge {
             mNozzleRadiusY = nozzleClass.getMethod("radiusY");
             mNozzleAfterburnerActive = nozzleClass.getMethod("afterburnerActive");
             mNozzleAfterburnerIntensity = nozzleClass.getMethod("afterburnerIntensity");
+            try {
+                mNozzleColorRgb = nozzleClass.getMethod("colorRgb");
+            } catch (NoSuchMethodException ignored) {
+                mNozzleColorRgb = null;
+            }
 
             mVecX = vectorClass.getMethod("x");
             mVecY = vectorClass.getMethod("y");
@@ -185,7 +225,7 @@ public final class FlyMeExhaustApiBridge {
                 return false;
             }
             FlyMeLightBridge.acceptApiEngineStatus(snapshot);
-            return snapshot.hasAfterburningNozzle()
+            return (snapshot.hasAfterburningNozzle() || snapshot.hasSpaceshipNozzle())
                     && IrisAddonConfig.flymeJetFlameEnabled()
                     && IrisJetFlameCollector.stageReady();
         } catch (Throwable throwable) {
@@ -206,16 +246,19 @@ public final class FlyMeExhaustApiBridge {
         Object rawNozzles = mStatusNozzles.invoke(rawStatus);
         if (!(rawNozzles instanceof List<?> list) || list.isEmpty()) {
             return new StatusSnapshot(instanceId, definitionId, enginePower, engineTarget,
-                    boostActive, List.of(), false);
+                    boostActive, List.of(), false, false);
         }
         List<NozzleSnapshot> out = new ArrayList<>(list.size());
         boolean anyAfterburning = false;
+        boolean anySpaceship = false;
         for (Object item : list) {
             if (item == null) {
                 continue;
             }
             String id = (String) mNozzleId.invoke(item);
             boolean supportsAb = Boolean.TRUE.equals(mNozzleSupportsAfterburner.invoke(item));
+            Object rawType = mNozzleType != null ? mNozzleType.invoke(item) : null;
+            NozzleType type = NozzleType.parse(rawType, supportsAb);
             Object wPos = mNozzleWorldPosition.invoke(item);
             Object dir = mNozzleDirection.invoke(item);
             Object right = mNozzleRight.invoke(item);
@@ -239,26 +282,34 @@ public final class FlyMeExhaustApiBridge {
             float radiusY = ((Number) mNozzleRadiusY.invoke(item)).floatValue();
             boolean abActive = Boolean.TRUE.equals(mNozzleAfterburnerActive.invoke(item));
             float abIntensity = ((Number) mNozzleAfterburnerIntensity.invoke(item)).floatValue();
+            int colorRgb = mNozzleColorRgb != null
+                    ? ((Number) mNozzleColorRgb.invoke(item)).intValue() & 0xFFFFFF
+                    : 0xFFFFFF;
             if (!Double.isFinite(wx) || !Double.isFinite(wy) || !Double.isFinite(wz)
                     || !Float.isFinite(dx) || !Float.isFinite(dy) || !Float.isFinite(dz)
                     || !(radiusX > 0.01F) || !(radiusY > 0.01F)) {
                 continue;
             }
-            if (supportsAb) {
+            if (supportsAb || type == NozzleType.AFTERBURNING_JET) {
                 anyAfterburning = true;
+            }
+            if (type == NozzleType.SPACESHIP) {
+                anySpaceship = true;
             }
             out.add(new NozzleSnapshot(
                     id != null ? id : "",
+                    type,
                     supportsAb,
                     wx, wy, wz,
                     dx, dy, dz,
                     rxv, ryv, rzv,
                     uxv, uyv, uzv,
                     radiusX, radiusY,
-                    abActive, abIntensity));
+                    abActive, abIntensity,
+                    colorRgb));
         }
         return new StatusSnapshot(instanceId, definitionId, enginePower, engineTarget,
-                boostActive, out, anyAfterburning);
+                boostActive, out, anyAfterburning, anySpaceship);
     }
 
     private static void logOnce(Throwable throwable) {

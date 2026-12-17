@@ -31,8 +31,29 @@ public final class IrisJetFlameCollector {
             float timeSeconds,
             float speedMps,
             float intensity,
-            float seed
+            float seed,
+            boolean spaceship,
+            float tintR, float tintG, float tintB
     ) {
+        public JetFlame(
+                float camX, float camY, float camZ,
+                float axisX, float axisY, float axisZ,
+                float rightX, float rightY, float rightZ,
+                float upX, float upY, float upZ,
+                float rx, float ry,
+                float length,
+                float throttle,
+                float afterburner,
+                float timeSeconds,
+                float speedMps,
+                float intensity,
+                float seed) {
+            this(camX, camY, camZ, axisX, axisY, axisZ,
+                    rightX, rightY, rightZ, upX, upY, upZ,
+                    rx, ry, length, throttle, afterburner,
+                    timeSeconds, speedMps, intensity, seed,
+                    false, 1.0F, 1.0F, 1.0F);
+        }
     }
 
     /** One shared reheat envelope per aircraft. Time follows the interpolated game clock, including pause. */

@@ -666,11 +666,14 @@ public final class FlyMeLightBridge {
             }
         }
         if (IrisAddonConfig.flymeTrailEnabled()) {
-            recordWingtipTrails(state, pose, apiExhaust);
+            // 纯航天器（SPACESHIP）使用专属离子流光，不拉大气水汽凝结尾迹云
+            if (apiExhaust == null || !apiExhaust.hasSpaceshipNozzle()) {
+                recordWingtipTrails(state, pose, apiExhaust);
+            }
         }
         if (IrisAddonConfig.flymeJetFlameEnabled()) {
             if (apiExhaust != null) {
-                if (apiExhaust.hasAfterburningNozzle()) {
+                if (apiExhaust.hasAfterburningNozzle() || apiExhaust.hasSpaceshipNozzle()) {
                     recordApiJetFlames(state, apiExhaust);
                 }
             } else if (olympusFlames && !nozzles.isEmpty()) {
@@ -697,26 +700,39 @@ public final class FlyMeLightBridge {
         }
         float throttle = clamp(apiExhaust.enginePower(), 0.0F, 1.0F);
         float dry = clamp((throttle - 0.10F) / 0.90F, 0.0F, 1.0F);
+        boolean hasSpaceship = apiExhaust.hasSpaceshipNozzle();
         float maxApiAfterburner = 0.0F;
         for (FlyMeExhaustApiBridge.NozzleSnapshot n : apiExhaust.nozzles()) {
-            if (n.supportsAfterburner() && n.afterburnerActive()) {
+            if (n.isSpaceship()) {
+                if (apiExhaust.boostActive() && throttle > 0.01F) {
+                    maxApiAfterburner = 1.0F;
+                }
+            } else if (n.supportsAfterburner() && n.afterburnerActive()) {
                 maxApiAfterburner = Math.max(maxApiAfterburner, n.afterburnerIntensity());
             }
         }
         double tick = (double) state.tickCount + state.partialTick;
         float smoothedReheat = REHEAT.computeIfAbsent(proxy, ignored -> new IrisJetFlameCollector.Reheat())
                 .update(tick, maxApiAfterburner);
-        if (dry <= 0.005F && smoothedReheat <= 0.005F) {
+        if (!hasSpaceship && dry <= 0.005F && smoothedReheat <= 0.005F) {
+            return;
+        }
+        if (hasSpaceship && throttle <= 0.01F && smoothedReheat <= 0.005F) {
             return;
         }
         float speedMps = (float) (Math.sqrt((double) proxy.vx * proxy.vx
                 + (double) proxy.vy * proxy.vy + (double) proxy.vz * proxy.vz) * 20.0D);
+        float speedNorm = clamp(speedMps / 40.0F, 0.0F, 1.0F);
         float userIntensity = IrisAddonConfig.flymeJetFlameIntensity();
         float userLen = IrisAddonConfig.flymeJetFlameLength();
         int entityId = state.entity.getId();
         int idx = 0;
         for (FlyMeExhaustApiBridge.NozzleSnapshot n : apiExhaust.nozzles()) {
-            if (!n.supportsAfterburner()) {
+            boolean isShip = n.isSpaceship();
+            if (!isShip && !n.supportsAfterburner()) {
+                continue;
+            }
+            if (!isShip && dry <= 0.005F && smoothedReheat <= 0.005F) {
                 continue;
             }
             Vector3f axisWorld = new Vector3f(n.dirX(), n.dirY(), n.dirZ());
@@ -745,26 +761,86 @@ public final class FlyMeLightBridge {
             if (!Float.isFinite(camX) || !Float.isFinite(camY) || !Float.isFinite(camZ)) {
                 continue;
             }
-            float nozzleReheat = maxApiAfterburner > 1.0E-4F
-                    ? smoothedReheat * clamp(n.afterburnerIntensity() / maxApiAfterburner, 0.0F, 1.0F)
-                    : smoothedReheat;
             float avgR = 0.5F * (n.rx() + n.ry());
-            // 常态推力：随油门出现较短、柔和的橙红尾焰；开启加力：平滑拉长至完整超音速加力尾焰
-            float plumeLen = avgR * (1.2F + 6.5F * dry + 14.3F * nozzleReheat) * userLen;
             float seed = ((entityId * 31 + idx * 97) & 1023) * 0.137F;
-            IrisJetFlameCollector.add(new IrisJetFlameCollector.JetFlame(
-                    camX, camY, camZ,
-                    axisWorld.x, axisWorld.y, axisWorld.z,
-                    rightWorld.x, rightWorld.y, rightWorld.z,
-                    upWorld.x, upWorld.y, upWorld.z,
-                    n.rx(), n.ry(),
-                    plumeLen,
-                    throttle,
-                    nozzleReheat,
-                    (float) (tick / 20.0),
-                    speedMps,
-                    userIntensity,
-                    seed));
+            if (isShip) {
+                int rgb = n.colorRgb();
+                float tr = ((rgb >>> 16) & 0xFF) / 255.0F;
+                float tg = ((rgb >>> 8) & 0xFF) / 255.0F;
+                float tb = (rgb & 0xFF) / 255.0F;
+                if (tr < 0.02F && tg < 0.02F && tb < 0.02F) {
+                    tr = 0.41F; tg = 0.87F; tb = 1.0F;
+                }
+                float plumeLen = avgR * (2.6F + 6.2F * speedNorm + 6.8F * smoothedReheat)
+                        * (0.45F + 0.55F * throttle) * userLen;
+                IrisJetFlameCollector.add(new IrisJetFlameCollector.JetFlame(
+                        camX, camY, camZ,
+                        axisWorld.x, axisWorld.y, axisWorld.z,
+                        rightWorld.x, rightWorld.y, rightWorld.z,
+                        upWorld.x, upWorld.y, upWorld.z,
+                        n.rx(), n.ry(),
+                        plumeLen,
+                        throttle,
+                        smoothedReheat,
+                        (float) (tick / 20.0),
+                        speedMps,
+                        userIntensity,
+                        seed,
+                        true,
+                        tr, tg, tb));
+                // 航天器高速离子流光拖尾（衔接喷口尾焰向后延展，随速度与加力拉出修长弧光）
+                double trailX = n.worldX() + axisWorld.x * (avgR * 0.65F);
+                double trailY = n.worldY() + axisWorld.y * (avgR * 0.65F);
+                double trailZ = n.worldZ() + axisWorld.z * (avgR * 0.65F);
+                IrisGroundEffectsCollector.sampleSpaceshipTrail(
+                        entityId, idx, trailX, trailY, trailZ,
+                        speedMps, avgR, tr, tg, tb, throttle, smoothedReheat);
+                // 喷口后方方向性离子光学辉光（无星芒刺眼感，强化末地/夜空纵深氛围）
+                if (IrisPointLightCollector.stageReady()) {
+                    float distSq = camX * camX + camY * camY + camZ * camZ;
+                    if (distSq > 0.25F) {
+                        float invDist = (float) (1.0D / Math.sqrt(distSq));
+                        float facing = (-camX * axisWorld.x - camY * axisWorld.y - camZ * axisWorld.z) * invDist;
+                        if (facing > 0.05F) {
+                            float glowInt = (0.24F + 0.30F * speedNorm + 0.36F * smoothedReheat)
+                                    * (float) Math.pow(facing, 1.15D)
+                                    * Math.min(userIntensity, 1.6F)
+                                    * (0.45F + 0.55F * throttle);
+                            if (glowInt > 0.02F) {
+                                IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
+                                        camX + axisWorld.x * (avgR * 0.20F),
+                                        camY + axisWorld.y * (avgR * 0.20F),
+                                        camZ + axisWorld.z * (avgR * 0.20F),
+                                        axisWorld.x, axisWorld.y, axisWorld.z,
+                                        n.rx() * (1.85F + 0.95F * smoothedReheat),
+                                        n.ry() * (1.85F + 0.95F * smoothedReheat),
+                                        tr, tg, tb,
+                                        clamp(glowInt, 0.0F, 0.82F),
+                                        0.0F, false, false, false));
+                            }
+                        }
+                    }
+                }
+            } else {
+                float nozzleReheat = maxApiAfterburner > 1.0E-4F
+                        ? smoothedReheat * clamp(n.afterburnerIntensity() / maxApiAfterburner, 0.0F, 1.0F)
+                        : smoothedReheat;
+                // 常态推力：随油门出现较短、柔和的橙红尾焰；开启加力：平滑拉长至完整超音速加力尾焰
+                float plumeLen = avgR * (1.2F + 6.5F * dry + 14.3F * nozzleReheat) * userLen;
+                IrisJetFlameCollector.add(new IrisJetFlameCollector.JetFlame(
+                        camX, camY, camZ,
+                        axisWorld.x, axisWorld.y, axisWorld.z,
+                        rightWorld.x, rightWorld.y, rightWorld.z,
+                        upWorld.x, upWorld.y, upWorld.z,
+                        n.rx(), n.ry(),
+                        plumeLen,
+                        throttle,
+                        nozzleReheat,
+                        (float) (tick / 20.0),
+                        speedMps,
+                        userIntensity,
+                        seed));
+            }
             idx++;
         }
     }

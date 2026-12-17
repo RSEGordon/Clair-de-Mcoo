@@ -114,6 +114,8 @@ public final class IrisJetFlameRenderer {
             uniform float uSpeedMps;
             uniform float uDarkness;
             uniform int uSteps;
+            uniform int uSpaceship;
+            uniform vec3 uTintColor;
 
             const ivec3 VOXEL_MASK = ivec3(255, 255, 255);
 
@@ -251,60 +253,135 @@ public final class IrisJetFlameRenderer {
                 vec3 throat = vec3(0.0);
                 vec3 plume = vec3(0.0);
 
-                for (int i = 0; i < 48; i++) {
-                    if (i >= steps) {
-                        break;
+                if (uSpaceship != 0) {
+                    // ---------------------------------------------------------
+                    // 航天器离子 / 强互作用力推进器：纯净等离子射流 + 磁约束谐振环
+                    // ---------------------------------------------------------
+                    float pwr = smoothstep(0.01, 0.25, throttle);
+                    float boost = smoothstep(0.0, 1.0, ab);
+                    float speedN = clamp(uSpeedMps / 40.0, 0.0, 1.0);
+                    float plasmaAcoustic = 0.985 + 0.015 * sin(uTime * 34.0 + seed * 19.0);
+                    float plasmaFlow = uTime * (9.5 + 7.5 * boost) + seed * 13.7;
+                    float plasmaStretch = 0.58 / (1.0 + 0.35 * boost + 0.004 * uSpeedMps);
+
+                    vec3 baseTint = max(uTintColor, vec3(0.04));
+                    vec3 colCore = mix(baseTint, vec3(1.0), 0.88);
+                    vec3 colMid  = mix(baseTint, vec3(1.0), 0.22);
+                    vec3 colOuter = pow(baseTint, vec3(1.55)) * vec3(0.76, 0.86, 1.08);
+
+                    for (int i = 0; i < 48; i++) {
+                        if (i >= steps) {
+                            break;
+                        }
+                        float t = tStart + (float(i) + 0.5) * stepLen;
+                        vec3 p = roL + rdL * t;
+                        float depthFade = smoothstep(0.0, 0.075, tScene - t);
+                        if (depthFade <= 0.001) {
+                            continue;
+                        }
+                        vec2 crossSection = p.xy * invRadii;
+                        float radius = length(crossSection);
+                        float axialIn = smoothstep(-0.14 * avgR, 0.08 * avgR, p.z);
+                        if (axialIn < 1.0 && radius < 1.04) {
+                            float cavity = smoothstep(-throatDepth, -0.30 * throatDepth, p.z) * (1.0 - axialIn);
+                            float disc = 1.0 - smoothstep(0.55, 0.96, radius);
+                            float ring = bell((radius - 0.80) * 11.0);
+                            throat += (colCore * disc * (0.95 + 0.85 * boost) + colMid * ring * 1.45)
+                                    * cavity * pwr * (0.75 + 0.90 * throttle) * depthFade;
+                        }
+                        if (axialIn <= 0.001 || pwr <= 0.001) {
+                            continue;
+                        }
+                        float u = clamp(p.z / plumeLen, 0.0, 1.0);
+                        // 水滴形流线收束包络：喷口饱满，往后收成锐利高速等离子尾锥
+                        float width = 0.96 - 0.50 * pow(u, 0.72) - 0.28 * u * u;
+                        float r = radius / max(width, 0.06);
+                        if (r >= 1.50) {
+                            continue;
+                        }
+                        float noise = fbm2(vec3(crossSection * 1.65, p.z / avgR * plasmaStretch - plasmaFlow)) - 0.5;
+                        r *= 1.0 + (0.04 + 0.11 * u) * noise;
+
+                        // 紧致白炽等离子束芯 + 柔和饱和电离外鞘
+                        float spine = bell(2.35 * r) * exp(-1.55 * u) * (1.0 - smoothstep(0.75, 1.0, u));
+                        float sheath = bell(1.18 * r) * (1.0 - smoothstep(0.80, 1.32, r))
+                                * exp(-u * (1.35 + 1.75 * u)) * (1.0 - smoothstep(0.82, 1.0, u));
+
+                        // 磁约束驻波能量环（加力/高速下显现精致的科幻等离激波纹理）
+                        float phase = u * (3.6 + 1.4 * boost) - 0.16;
+                        float cell = abs(fract(phase) - 0.5);
+                        float pinch = bell(6.5 * (cell - 0.18 * r)) * exp(-2.4 * u)
+                                * (0.28 * speedN + 0.72 * boost);
+
+                        float coreMix = clamp(
+                                (1.0 - smoothstep(0.03, 0.26 + 0.22 * boost, u)) * (1.0 - smoothstep(0.32, 0.82, r))
+                                        + 0.45 * pinch * (1.0 - smoothstep(0.25, 0.75, r)),
+                                0.0, 1.0);
+                        float midMix = (1.0 - smoothstep(0.15, 0.72, u)) * (1.0 - smoothstep(0.45, 1.15, r));
+                        vec3 col = mix(colOuter, colMid, midMix);
+                        col = mix(col, colCore, coreMix);
+
+                        float density = (spine * (1.25 + 0.85 * boost) + sheath * (0.92 + 0.35 * speedN))
+                                * (1.0 + 0.38 * pinch + 0.08 * noise);
+                        plume += col * density * (1.25 + 1.10 * speedN + 2.15 * boost)
+                                * pwr * axialIn * plasmaAcoustic * depthFade;
                     }
-                    float t = tStart + (float(i) + 0.5) * stepLen;
-                    vec3 p = roL + rdL * t;
+                } else {
+                    for (int i = 0; i < 48; i++) {
+                        if (i >= steps) {
+                            break;
+                        }
+                        float t = tStart + (float(i) + 0.5) * stepLen;
+                        vec3 p = roL + rdL * t;
 
-                    // 场景遮挡交界柔化（消除尾喷罩/机身切口锯齿）
-                    float depthFade = smoothstep(0.0, 0.075, tScene - t);
-                    if (depthFade <= 0.001) {
-                        continue;
+                        // 场景遮挡交界柔化（消除尾喷罩/机身切口锯齿）
+                        float depthFade = smoothstep(0.0, 0.075, tScene - t);
+                        if (depthFade <= 0.001) {
+                            continue;
+                        }
+
+                        vec2 crossSection = p.xy * invRadii;
+                        float radius = length(crossSection);
+                        float axialIn = smoothstep(-0.12 * avgR, 0.10 * avgR, p.z);
+                        if (axialIn < 1.0 && radius < 1.0) {
+                            float cavity = smoothstep(-throatDepth, -0.35 * throatDepth, p.z) * (1.0 - axialIn);
+                            float disc = 1.0 - smoothstep(0.58, 0.95, radius);
+                            float rim = bell((radius - 0.74) * 10.0);
+                            vec3 hot = mix(vec3(1.0, 0.30, 0.045), vec3(1.0, 0.93, 0.74), shock);
+                            throat += (hot * disc + vec3(1.0, 0.53, 0.12) * rim)
+                                    * cavity * throatVis * (0.5 + 1.7 * throttle) * depthFade;
+                        }
+                        if (axialIn == 0.0 || plumeVis <= 0.001) continue;
+
+                        // A continuous elliptical column. Low-frequency, advected noise only
+                        // perturbs its boundary, so it cannot produce detached sparks or puffs.
+                        float u = clamp(p.z / plumeLen, 0.0, 1.0);
+                        float width = 0.94 - 0.31 * sqrt(u) - 0.11 * u * u;
+                        float r = radius / width;
+                        if (r >= 1.55) continue;
+                        float noise = fbm2(vec3(crossSection * 1.9, p.z / avgR * stretch - flow)) - 0.5;
+                        r *= 1.0 + (0.07 + 0.18 * u) * noise;
+                        float body = bell(1.22 * r) * (1.0 - smoothstep(0.85, 1.34, r));
+                        float falloff = exp(-u * (1.70 + 2.15 * u)) * (1.0 - smoothstep(0.84, 1.0, u));
+
+                        // Only the first nozzle diameter reaches cream white under reheat.
+                        // Dry thrust keeps a shorter, softer copper-orange flame without a white core.
+                        float hotCore = (1.0 - smoothstep(0.026, 0.11, u))
+                                * (1.0 - smoothstep(0.53, 1.05, r)) * shock;
+                        float gold = (1.0 - smoothstep(0.13, 0.56, u))
+                                * (1.0 - smoothstep(0.4, 1.1, r)) * (0.45 + 0.55 * shock);
+                        vec3 outerCol = mix(vec3(1.0, 0.34, 0.065), vec3(1.0, 0.42, 0.10), shock);
+                        vec3 tint = mix(outerCol, vec3(1.0, 0.61, 0.095), gold);
+                        tint = mix(tint, vec3(1.0, 0.99, 0.86), hotCore);
+
+                        // Subtle stationary compression bands inside the uninterrupted flow.
+                        float phase = u * (4.7 + u) - 0.22;
+                        float cell = abs(fract(phase) - 0.5);
+                        float band = bell(5.0 * (cell - 0.22 * r)) * shock * exp(-3.2 * u);
+                        float density = body * (1.0 + 0.32 * band + 0.12 * noise);
+                        plume += tint * density * falloff * (1.08 * dry + 0.07 * shock + 3.25 * ab)
+                                * plumeVis * axialIn * acoustic * depthFade;
                     }
-
-                    vec2 crossSection = p.xy * invRadii;
-                    float radius = length(crossSection);
-                    float axialIn = smoothstep(-0.12 * avgR, 0.10 * avgR, p.z);
-                    if (axialIn < 1.0 && radius < 1.0) {
-                        float cavity = smoothstep(-throatDepth, -0.35 * throatDepth, p.z) * (1.0 - axialIn);
-                        float disc = 1.0 - smoothstep(0.58, 0.95, radius);
-                        float rim = bell((radius - 0.74) * 10.0);
-                        vec3 hot = mix(vec3(1.0, 0.30, 0.045), vec3(1.0, 0.93, 0.74), shock);
-                        throat += (hot * disc + vec3(1.0, 0.53, 0.12) * rim)
-                                * cavity * throatVis * (0.5 + 1.7 * throttle) * depthFade;
-                    }
-                    if (axialIn == 0.0 || plumeVis <= 0.001) continue;
-
-                    // A continuous elliptical column. Low-frequency, advected noise only
-                    // perturbs its boundary, so it cannot produce detached sparks or puffs.
-                    float u = clamp(p.z / plumeLen, 0.0, 1.0);
-                    float width = 0.94 - 0.31 * sqrt(u) - 0.11 * u * u;
-                    float r = radius / width;
-                    if (r >= 1.55) continue;
-                    float noise = fbm2(vec3(crossSection * 1.9, p.z / avgR * stretch - flow)) - 0.5;
-                    r *= 1.0 + (0.07 + 0.18 * u) * noise;
-                    float body = bell(1.22 * r) * (1.0 - smoothstep(0.85, 1.34, r));
-                    float falloff = exp(-u * (1.70 + 2.15 * u)) * (1.0 - smoothstep(0.84, 1.0, u));
-
-                    // Only the first nozzle diameter reaches cream white under reheat.
-                    // Dry thrust keeps a shorter, softer copper-orange flame without a white core.
-                    float hotCore = (1.0 - smoothstep(0.026, 0.11, u))
-                            * (1.0 - smoothstep(0.53, 1.05, r)) * shock;
-                    float gold = (1.0 - smoothstep(0.13, 0.56, u))
-                            * (1.0 - smoothstep(0.4, 1.1, r)) * (0.45 + 0.55 * shock);
-                    vec3 outerCol = mix(vec3(1.0, 0.34, 0.065), vec3(1.0, 0.42, 0.10), shock);
-                    vec3 tint = mix(outerCol, vec3(1.0, 0.61, 0.095), gold);
-                    tint = mix(tint, vec3(1.0, 0.99, 0.86), hotCore);
-
-                    // Subtle stationary compression bands inside the uninterrupted flow.
-                    float phase = u * (4.7 + u) - 0.22;
-                    float cell = abs(fract(phase) - 0.5);
-                    float band = bell(5.0 * (cell - 0.22 * r)) * shock * exp(-3.2 * u);
-                    float density = body * (1.0 + 0.32 * band + 0.12 * noise);
-                    plume += tint * density * falloff * (1.08 * dry + 0.07 * shock + 3.25 * ab)
-                            * plumeVis * axialIn * acoustic * depthFade;
                 }
 
                 // Compensate for longer rays down the plume without amplifying clipped rays.
@@ -353,6 +430,8 @@ public final class IrisJetFlameRenderer {
     private int uSpeedMps = -1;
     private int uDarkness = -1;
     private int uSteps = -1;
+    private int uSpaceship = -1;
+    private int uTintColor = -1;
 
     private final FloatBuffer matrixBuffer = BufferUtils.createFloatBuffer(16);
     private boolean loggedFirstDraw;
@@ -394,6 +473,8 @@ public final class IrisJetFlameRenderer {
             uSpeedMps = GlStateManager._glGetUniformLocation(program, "uSpeedMps");
             uDarkness = GlStateManager._glGetUniformLocation(program, "uDarkness");
             uSteps = GlStateManager._glGetUniformLocation(program, "uSteps");
+            uSpaceship = GlStateManager._glGetUniformLocation(program, "uSpaceship");
+            uTintColor = GlStateManager._glGetUniformLocation(program, "uTintColor");
 
             if (program <= 0 || uViewProj < 0 || uSceneDepth < 0 || uOrigin < 0 || uDims < 0) {
                 throw new IllegalStateException("IrisJetFlameRenderer uniform/program 缺失");
@@ -581,6 +662,12 @@ public final class IrisJetFlameRenderer {
                 GL20.glUniform1f(uTime, f.timeSeconds());
                 GL20.glUniform1f(uSpeedMps, f.speedMps());
                 GL20.glUniform1i(uSteps, steps);
+                if (uSpaceship >= 0) {
+                    GL20.glUniform1i(uSpaceship, f.spaceship() ? 1 : 0);
+                }
+                if (uTintColor >= 0) {
+                    GL20.glUniform3f(uTintColor, f.tintR(), f.tintG(), f.tintB());
+                }
 
                 GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 36);
                 drawn++;

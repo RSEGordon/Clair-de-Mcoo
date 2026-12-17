@@ -554,16 +554,16 @@ public final class IrisGroundEffectsRenderer {
                 float intensity = vMeta.z;
                 float arcLen = vMeta.w;
 
-                // 长曝光尾灯流光截面：灼热白红 LED 纤芯 + 鲜亮绯红霓虹外晕
+                // 长曝光流光截面：纯白炽热纤芯 + 鲜亮原色霓虹外晕（兼容红尾灯与任意航天器离子色温）
                 float s2 = side * side;
                 float core = exp(-14.0 * s2);
                 float aura = exp(-3.2 * s2) * smoothstep(1.0, 0.18, abs(side));
                 float tailFade = pow(max(0.0, 1.0 - age), 1.45);
                 float flow = 0.91 + 0.09 * sin(arcLen * 2.2 - uTime * 24.0);
-                float nightBoost = mix(1.32, 0.76, uAmbient);
+                float nightBoost = mix(1.32, 0.80, uAmbient);
 
-                vec3 hotCore = mix(vColor, vec3(1.0, 0.80, 0.74), 0.60);
-                vec3 energy = (vColor * aura * 1.20 + hotCore * core * 1.08)
+                vec3 hotCore = mix(vColor, vec3(1.0), 0.62);
+                vec3 energy = (vColor * aura * 1.20 + hotCore * core * 1.12)
                         * (intensity * tailFade * flow * nightBoost * depthSoft);
                 vec3 outRgb = 1.0 - exp(-energy);
                 if (max(outRgb.r, max(outRgb.g, outRgb.b)) < 0.003) {
@@ -983,7 +983,9 @@ public final class IrisGroundEffectsRenderer {
     /** Pass A（在 BEAM 之前绘制）：地面刹车印先贴到路面，后续车灯体积光束与地面光斑自然照在刹车印上！ */
     public void renderSkids(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets) {
         if (!IrisAddonConfig.flymeEnabled()
-                || (!IrisAddonConfig.flymeGroundEffectsEnabled() && !IrisAddonConfig.flymeTaillightTrailEnabled())) {
+                || (!IrisAddonConfig.flymeGroundEffectsEnabled()
+                && !IrisAddonConfig.flymeTaillightTrailEnabled()
+                && !IrisAddonConfig.flymeJetFlameEnabled())) {
             return;
         }
         IrisGroundEffectsCollector.stepSimulation();
@@ -995,14 +997,15 @@ public final class IrisGroundEffectsRenderer {
         renderInternal(pipeline, renderTargets, true, false, false);
     }
 
-    /** Pass B+C（在 BEAM 之后、LAMP/POINT_LIGHT 之前绘制）：3D 体积烧胎浓烟/路面扬尘 + 高速尾灯流光。 */
+    /** Pass B+C（在 BEAM 之后、LAMP/POINT_LIGHT 之前绘制）：3D 体积烧胎浓烟/路面扬尘 + 高速尾灯/航天器离子流光。 */
     public void renderPuffs(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets) {
         if (!IrisAddonConfig.flymeEnabled() || pipeline == null || renderTargets == null) {
             return;
         }
         boolean wantPuffs = IrisAddonConfig.flymeGroundEffectsEnabled()
                 && IrisGroundEffectsCollector.alivePuffCount() > 0;
-        boolean wantTails = IrisAddonConfig.flymeTaillightTrailEnabled()
+        boolean wantTails = (IrisAddonConfig.flymeTaillightTrailEnabled()
+                || IrisAddonConfig.flymeJetFlameEnabled())
                 && IrisGroundEffectsCollector.aliveTaillightRibbonCount() > 0;
         if (!wantPuffs && !wantTails) {
             return;

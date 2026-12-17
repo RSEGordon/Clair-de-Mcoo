@@ -37,8 +37,8 @@ public final class IrisGroundEffectsCollector {
     public static final int MAX_PUFFS = 280;
     /** 高速尾灯流光触发速度门槛（格/秒，约 97.2 km/h）。 */
     public static final float TAILLIGHT_SPEED_THRESHOLD = 27.0F;
-    public static final int MAX_TAILLIGHT_RIBBONS = 48;
-    public static final int MAX_TAILLIGHT_NODES = 96;
+    public static final int MAX_TAILLIGHT_RIBBONS = 64;
+    public static final int MAX_TAILLIGHT_NODES = 128;
 
     public static final float SKID_LIFETIME_SEC = 34.0F;
     public static final float SKID_FADE_SEC = 8.0F;
@@ -333,6 +333,98 @@ public final class IrisGroundEffectsCollector {
             head.r = r;
             head.g = g;
             head.b = b;
+            head.intensity = intensity;
+        }
+        ribbon.lastSampleSec = now;
+        aliveTaillightRibbonCount = TAILLIGHTS.size();
+    }
+
+    /**
+     * 航天器引擎离子流光拖尾（SPACESHIP 专用：支持任意喷口色温、低至 4 m/s 起柔滑渐入、高速/加力拉出修长弧光）。
+     */
+    public static void sampleSpaceshipTrail(int entityId, int nozzleIndex,
+                                            double worldX, double worldY, double worldZ,
+                                            float speedMps, float nozzleRadius,
+                                            float r, float g, float b,
+                                            float enginePower, float boost) {
+        if (!IrisAddonConfig.flymeEnabled() || !IrisAddonConfig.flymeJetFlameEnabled()) {
+            return;
+        }
+        if (speedMps < 4.0F || enginePower < 0.02F) {
+            return;
+        }
+        float now = nowSec();
+        int lampKey = 0x40000000 | (nozzleIndex & 0xFFFF);
+        long ribbonId = (((long) entityId) << 32) ^ (lampKey & 0xFFFFFFFFL);
+        TaillightRibbon ribbon = TAILLIGHTS.get(ribbonId);
+        if (ribbon == null) {
+            if (TAILLIGHTS.size() >= MAX_TAILLIGHT_RIBBONS) {
+                return;
+            }
+            ribbon = new TaillightRibbon();
+            TAILLIGHTS.put(ribbonId, ribbon);
+        }
+        float speedNorm = clamp01((speedMps - 4.0F) / 36.0F);
+        float rampIn = clamp01((speedMps - 4.0F) / 10.0F);
+        float intensity = (0.55F + 0.72F * speedNorm + 0.55F * boost) * rampIn
+                * (0.45F + 0.55F * clamp01(enginePower))
+                * IrisAddonConfig.flymeJetFlameIntensity();
+        float lifetime = Math.clamp((0.62F + 0.78F * speedNorm + 0.45F * boost)
+                * IrisAddonConfig.flymeJetFlameLength(), 0.25F, 2.4F);
+        float halfW = Math.clamp(nozzleRadius * (0.64F + 0.24F * boost), 0.12F, 0.72F);
+
+        if (ribbon.hasLast) {
+            double dx = worldX - ribbon.lastSampleX;
+            double dy = worldY - ribbon.lastSampleY;
+            double dz = worldZ - ribbon.lastSampleZ;
+            double distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq > 10.0D * 10.0D || (now - ribbon.lastSampleSec) > 0.16F) {
+                ribbon.segmentId++;
+                ribbon.totalArcLen = 0.0F;
+                ribbon.hasLast = false;
+            }
+        }
+        if (!ribbon.hasLast || ribbon.nodes.isEmpty()) {
+            if (ribbon.nodes.size() >= MAX_TAILLIGHT_NODES) {
+                ribbon.nodes.pollFirst();
+            }
+            ribbon.nodes.addLast(makeTaillightNode(worldX, worldY, worldZ, now, lifetime,
+                    halfW, r, g, b, intensity, 0.0F, ribbon.segmentId));
+            ribbon.lastSampleX = worldX;
+            ribbon.lastSampleY = worldY;
+            ribbon.lastSampleZ = worldZ;
+            ribbon.lastSampleSec = now;
+            ribbon.hasLast = true;
+            aliveTaillightRibbonCount = TAILLIGHTS.size();
+            return;
+        }
+
+        TaillightNode head = ribbon.nodes.peekLast();
+        double dx = worldX - ribbon.lastSampleX;
+        double dy = worldY - ribbon.lastSampleY;
+        double dz = worldZ - ribbon.lastSampleZ;
+        double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        double minStep = Math.max(0.18D, Math.min(0.65D, speedMps * 0.012D));
+        if (dist >= minStep) {
+            ribbon.totalArcLen += (float) dist;
+            if (ribbon.nodes.size() >= MAX_TAILLIGHT_NODES) {
+                ribbon.nodes.pollFirst();
+            }
+            ribbon.nodes.addLast(makeTaillightNode(worldX, worldY, worldZ, now, lifetime,
+                    halfW, r, g, b, intensity, ribbon.totalArcLen, ribbon.segmentId));
+            ribbon.lastSampleX = worldX;
+            ribbon.lastSampleY = worldY;
+            ribbon.lastSampleZ = worldZ;
+        } else if (head != null && head.segmentId == ribbon.segmentId) {
+            head.x = worldX;
+            head.y = worldY;
+            head.z = worldZ;
+            head.birthSec = now;
+            head.lifetimeSec = lifetime;
+            head.halfWidth = halfW;
+            head.r = clamp01(r);
+            head.g = clamp01(g);
+            head.b = clamp01(b);
             head.intensity = intensity;
         }
         ribbon.lastSampleSec = now;

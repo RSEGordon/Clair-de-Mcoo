@@ -340,7 +340,7 @@ public final class IrisGroundEffectsCollector {
     }
 
     /**
-     * 航天器引擎离子流光拖尾（SPACESHIP 专用：支持任意喷口色温、低至 4 m/s 起柔滑渐入、高速/加力拉出修长弧光）。
+     * 航天器流光与尾灯共用起始速度，松油滑行时按实际速度衰减。
      */
     public static void sampleSpaceshipTrail(int entityId, int nozzleIndex,
                                             double worldX, double worldY, double worldZ,
@@ -350,13 +350,15 @@ public final class IrisGroundEffectsCollector {
         if (!IrisAddonConfig.flymeEnabled() || !IrisAddonConfig.flymeJetFlameEnabled()) {
             return;
         }
-        if (speedMps < 4.0F || enginePower < 0.02F) {
+        if (speedMps < 22.0F) {
             return;
         }
         float now = nowSec();
         int lampKey = 0x40000000 | (nozzleIndex & 0xFFFF);
         long ribbonId = (((long) entityId) << 32) ^ (lampKey & 0xFFFFFFFFL);
         TaillightRibbon ribbon = TAILLIGHTS.get(ribbonId);
+        if (speedMps < TAILLIGHT_SPEED_THRESHOLD && (ribbon == null || !ribbon.hasLast
+                || now - ribbon.lastSampleSec > 0.16F)) return;
         if (ribbon == null) {
             if (TAILLIGHTS.size() >= MAX_TAILLIGHT_RIBBONS) {
                 return;
@@ -364,8 +366,8 @@ public final class IrisGroundEffectsCollector {
             ribbon = new TaillightRibbon();
             TAILLIGHTS.put(ribbonId, ribbon);
         }
-        float speedNorm = clamp01((speedMps - 4.0F) / 36.0F);
-        float rampIn = clamp01((speedMps - 4.0F) / 10.0F);
+        float speedNorm = clamp01((speedMps - TAILLIGHT_SPEED_THRESHOLD) / 18.0F);
+        float rampIn = clamp01((speedMps - 22.0F) / (TAILLIGHT_SPEED_THRESHOLD - 22.0F));
         float intensity = (0.55F + 0.72F * speedNorm + 0.55F * boost) * rampIn
                 * (0.45F + 0.55F * clamp01(enginePower))
                 * IrisAddonConfig.flymeJetFlameIntensity();

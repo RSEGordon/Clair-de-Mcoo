@@ -86,6 +86,11 @@ public final class MicroVoxelRayChecks {
                 || warm.exhaust()!=0 || idle.exhaust()!=0 || ground.exhaust()!=0
                 || ground.wing()!=0 || warm.wing()<=0)
             throw new AssertionError("wing vapor / exhaust separation");
+        var wake = damp.shipWake(45);
+        if (warm.shipWake(45).exhaust() != 0 || damp.shipWake(18).exhaust() != 0
+                || !(wake.exhaust() > 0 && wake.exhaust() < damp.exhaust())
+                || wake.lifetime() >= damp.lifetime() || idle.shipWake(45).exhaust() != 0)
+            throw new AssertionError("spacecraft condensation envelope");
         System.out.println("LabPBR and contrail weather checks passed");
         System.out.println("MicroVoxelRay passed " + checks + " cases");
     }

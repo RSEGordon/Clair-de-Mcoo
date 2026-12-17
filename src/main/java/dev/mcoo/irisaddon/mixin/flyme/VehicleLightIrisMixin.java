@@ -7,6 +7,7 @@ import dev.flymetothemcoo.adapter262.client.render.bbmodel.LodSelection;
 import dev.flymetothemcoo.adapter262.client.render.bbmodel.ModelPartContext;
 import dev.flymetothemcoo.adapter262.client.render.bbmodel.ModelPartRenderHandler;
 import com.mojang.blaze3d.vertex.PoseStack;
+import dev.mcoo.irisaddon.EntityModelShadowPass;
 import dev.mcoo.irisaddon.FlyMeLightBridge;
 import dev.mcoo.irisaddon.IrisAddonConfig;
 import dev.mcoo.irisaddon.IrisCompat;
@@ -106,7 +107,7 @@ public abstract class VehicleLightIrisMixin {
         if (!IrisCompat.shadersActive()) {
             return; // no shaderpack: vanilla/official path is byte-for-byte unchanged
         }
-        if (IrisCompat.shadowPass()) {
+        if (EntityModelShadowPass.isExtractingShadow() || IrisCompat.shadowPass()) {
             callbackInfo.cancel();
             return;
         }
@@ -134,7 +135,7 @@ public abstract class VehicleLightIrisMixin {
         if (!IrisCompat.shadersActive()) {
             return;
         }
-        if (IrisCompat.shadowPass()) {
+        if (EntityModelShadowPass.isExtractingShadow() || IrisCompat.shadowPass()) {
             callbackInfo.cancel();
             return;
         }
@@ -161,7 +162,7 @@ public abstract class VehicleLightIrisMixin {
         if (!IrisCompat.shadersActive()) {
             return;
         }
-        if (IrisCompat.shadowPass()) {
+        if (EntityModelShadowPass.isExtractingShadow() || IrisCompat.shadowPass()) {
             callbackInfo.cancel();
             return;
         }

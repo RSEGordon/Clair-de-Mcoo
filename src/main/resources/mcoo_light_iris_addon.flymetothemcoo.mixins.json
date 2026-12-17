@@ -10,6 +10,8 @@
     "ProxyModelRendererIrisMixin",
     "VehicleLightIrisMixin",
     "NozzleIrisMixin",
+    "ShipDriveMixin",
+    "ShipPlumeIrisMixin",
     "VehicleTrailIrisMixin",
     "WingWakeIrisMixin",
     "VehicleGroundEffectsIrisMixin"

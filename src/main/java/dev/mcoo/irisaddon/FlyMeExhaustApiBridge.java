@@ -224,7 +224,7 @@ public final class FlyMeExhaustApiBridge {
             if (snapshot == null || snapshot.nozzles().isEmpty()) {
                 return false;
             }
-            FlyMeLightBridge.acceptApiEngineStatus(snapshot);
+            if (!FlyMeLightBridge.acceptApiEngineStatus(snapshot)) return false;
             return (snapshot.hasAfterburningNozzle() || snapshot.hasSpaceshipNozzle())
                     && IrisAddonConfig.flymeJetFlameEnabled()
                     && IrisJetFlameCollector.stageReady();

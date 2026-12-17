@@ -7,6 +7,11 @@ record ContrailWeather(float wing, float exhaust, float lifetime) {
         return t*t*(3-2*t);
     }
 
+    // Atmospheric moisture entrained by the jet. Keep the luminous trail visible through it.
+    ContrailWeather shipWake(double speed) {
+        return new ContrailWeather(wing, exhaust * .58f * smooth((speed - 18) / 15), lifetime * .45f);
+    }
+
     static ContrailWeather estimate(double x,double y,double z,float cloudY,float temperature,
                                     boolean precipitation,float rain,float power,float maneuver,
                                     double speed,boolean airborne) {

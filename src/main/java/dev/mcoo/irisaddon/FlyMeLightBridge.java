@@ -406,6 +406,7 @@ public final class FlyMeLightBridge {
             return;
         }
         // 当 3D 体积喷口尾焰接管开启时，跳过多边形替代尾焰面（如协和 1.1.5 的 olympus_gas/mach*），避免重影
+        if (ownsShipExhaust() && "tail_ring".equalsIgnoreCase(container.getName())) return;
         boolean replacePlume = olympusFlames
                 || (currentApiExhaust != null && currentApiExhaust.hasAfterburningNozzle()
                 && IrisAddonConfig.flymeJetFlameEnabled());
@@ -510,10 +511,19 @@ public final class FlyMeLightBridge {
     private static final java.util.Map<ClientProxyStateRegistry.ClientProxyState, IrisJetFlameCollector.Reheat>
             REHEAT = new java.util.WeakHashMap<>();
 
-    public static void acceptApiEngineStatus(FlyMeExhaustApiBridge.StatusSnapshot snapshot) {
-        if (collecting != null && snapshot != null && !snapshot.nozzles().isEmpty()) {
-            currentApiExhaust = snapshot;
-        }
+    public static boolean ownsShipExhaust() {
+        return collecting != null && currentApiExhaust != null && currentApiExhaust.hasSpaceshipNozzle()
+                && IrisAddonConfig.flymeEnabled() && IrisAddonConfig.flymeJetFlameEnabled()
+                && IrisJetFlameCollector.stageReady() && IrisStageHooks.isInWorldRender()
+                && IrisCompat.shadersActive() && !IrisCompat.shadowPass() && !EntityModelShadowPass.isExtractingShadow();
+    }
+
+    public static boolean acceptApiEngineStatus(FlyMeExhaustApiBridge.StatusSnapshot snapshot) {
+        if (collecting == null || collecting.entity == null || !collecting.proxyState.hasTelemetry
+                || !Float.isFinite(snapshot.enginePower()) || EntityModelShadowPass.isExtractingShadow()
+                || !java.util.Objects.equals(collecting.proxyState.config.instanceId(), snapshot.instanceId())) return false;
+        currentApiExhaust = snapshot;
+        return true;
     }
 
     public static void beginNozzles(ProxyModelRenderer.ProxyRenderState<?> state) {
@@ -666,10 +676,7 @@ public final class FlyMeLightBridge {
             }
         }
         if (IrisAddonConfig.flymeTrailEnabled()) {
-            // 纯航天器（SPACESHIP）使用专属离子流光，不拉大气水汽凝结尾迹云
-            if (apiExhaust == null || !apiExhaust.hasSpaceshipNozzle()) {
-                recordWingtipTrails(state, pose, apiExhaust);
-            }
+            recordWingtipTrails(state, pose, apiExhaust);
         }
         if (IrisAddonConfig.flymeJetFlameEnabled()) {
             if (apiExhaust != null) {
@@ -682,6 +689,19 @@ public final class FlyMeLightBridge {
         }
         nozzles.clear();
         framePorts.clear();
+    }
+
+    private static java.lang.ref.WeakReference<Entity> driveVehicle = new java.lang.ref.WeakReference<>(null);
+    private static int driveTick;
+    private static float shipDrive;
+
+    public static void captureShipDrive(float drive) {
+        var player = Minecraft.getInstance().player;
+        if (player == null || !player.isPassenger() || !Float.isFinite(drive)) return;
+        Entity vehicle = player.getRootVehicle();
+        if (driveVehicle.get() != vehicle) driveVehicle = new java.lang.ref.WeakReference<>(vehicle);
+        driveTick = vehicle.tickCount;
+        shipDrive = clamp(drive, 0, 1);
     }
 
     private static void recordApiJetFlames(ProxyModelRenderer.ProxyRenderState<?> state,
@@ -717,12 +737,11 @@ public final class FlyMeLightBridge {
         if (!hasSpaceship && dry <= 0.005F && smoothedReheat <= 0.005F) {
             return;
         }
-        if (hasSpaceship && throttle <= 0.01F && smoothedReheat <= 0.005F) {
+        if (hasSpaceship && throttle <= 0.01F && proxy.onGround) {
             return;
         }
         float speedMps = (float) (Math.sqrt((double) proxy.vx * proxy.vx
                 + (double) proxy.vy * proxy.vy + (double) proxy.vz * proxy.vz) * 20.0D);
-        float speedNorm = clamp(speedMps / 40.0F, 0.0F, 1.0F);
         float userIntensity = IrisAddonConfig.flymeJetFlameIntensity();
         float userLen = IrisAddonConfig.flymeJetFlameLength();
         int entityId = state.entity.getId();
@@ -771,8 +790,12 @@ public final class FlyMeLightBridge {
                 if (tr < 0.02F && tg < 0.02F && tb < 0.02F) {
                     tr = 0.41F; tg = 0.87F; tb = 1.0F;
                 }
-                float plumeLen = avgR * (2.6F + 6.2F * speedNorm + 6.8F * smoothedReheat)
-                        * (0.45F + 0.55F * throttle) * userLen;
+                Entity root = state.entity.getRootVehicle();
+                float forward = -axisWorld.dot(proxy.vx, proxy.vy, proxy.vz) * 20f;
+                float drive = root == driveVehicle.get() && Math.abs(root.tickCount - driveTick) <= 3
+                        ? shipDrive : clamp((forward - 0.5f) / 44.5f, 0, 1);
+                float boost = smoothedReheat * drive;
+                float plumeLen = Math.max(.06f, avgR * drive * (2.4f + .8f * boost) * userLen);
                 IrisJetFlameCollector.add(new IrisJetFlameCollector.JetFlame(
                         camX, camY, camZ,
                         axisWorld.x, axisWorld.y, axisWorld.z,
@@ -780,8 +803,8 @@ public final class FlyMeLightBridge {
                         upWorld.x, upWorld.y, upWorld.z,
                         n.rx(), n.ry(),
                         plumeLen,
-                        throttle,
-                        smoothedReheat,
+                        drive,
+                        boost,
                         (float) (tick / 20.0),
                         speedMps,
                         userIntensity,
@@ -789,12 +812,13 @@ public final class FlyMeLightBridge {
                         true,
                         tr, tg, tb));
                 // 航天器高速离子流光拖尾（衔接喷口尾焰向后延展，随速度与加力拉出修长弧光）
-                double trailX = n.worldX() + axisWorld.x * (avgR * 0.65F);
-                double trailY = n.worldY() + axisWorld.y * (avgR * 0.65F);
-                double trailZ = n.worldZ() + axisWorld.z * (avgR * 0.65F);
+                float trailOffset = Math.min(avgR * .65f, plumeLen * .4f);
+                double trailX = n.worldX() + axisWorld.x * trailOffset;
+                double trailY = n.worldY() + axisWorld.y * trailOffset;
+                double trailZ = n.worldZ() + axisWorld.z * trailOffset;
                 IrisGroundEffectsCollector.sampleSpaceshipTrail(
                         entityId, idx, trailX, trailY, trailZ,
-                        speedMps, avgR, tr, tg, tb, throttle, smoothedReheat);
+                        speedMps, avgR, tr, tg, tb, drive, boost);
                 // 喷口后方方向性离子光学辉光（无星芒刺眼感，强化末地/夜空纵深氛围）
                 if (IrisPointLightCollector.stageReady()) {
                     float distSq = camX * camX + camY * camY + camZ * camZ;
@@ -802,18 +826,18 @@ public final class FlyMeLightBridge {
                         float invDist = (float) (1.0D / Math.sqrt(distSq));
                         float facing = (-camX * axisWorld.x - camY * axisWorld.y - camZ * axisWorld.z) * invDist;
                         if (facing > 0.05F) {
-                            float glowInt = (0.24F + 0.30F * speedNorm + 0.36F * smoothedReheat)
+                            float glowInt = (0.14F + 0.26F * drive + 0.14F * boost)
                                     * (float) Math.pow(facing, 1.15D)
                                     * Math.min(userIntensity, 1.6F)
-                                    * (0.45F + 0.55F * throttle);
+                                    * (0.65F + 0.35F * drive);
                             if (glowInt > 0.02F) {
                                 IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
                                         camX + axisWorld.x * (avgR * 0.20F),
                                         camY + axisWorld.y * (avgR * 0.20F),
                                         camZ + axisWorld.z * (avgR * 0.20F),
                                         axisWorld.x, axisWorld.y, axisWorld.z,
-                                        n.rx() * (1.85F + 0.95F * smoothedReheat),
-                                        n.ry() * (1.85F + 0.95F * smoothedReheat),
+                                        n.rx() * (1.25F + 0.55F * boost),
+                                        n.ry() * (1.25F + 0.55F * boost),
                                         tr, tg, tb,
                                         clamp(glowInt, 0.0F, 0.82F),
                                         0.0F, false, false, false));
@@ -925,8 +949,11 @@ public final class FlyMeLightBridge {
             if (eye == null) {
                 return;
             }
-            boolean airplane = mConfigAirplane == null || Boolean.TRUE.equals(mConfigAirplane.invoke(config));
-            boolean allowEmit = airplane && !proxy.onGround;
+            boolean ship = (hasApiNozzles && apiExhaust.hasSpaceshipNozzle())
+                    || (proxy.flightParams != null && "SPACESHIP".equals(proxy.flightParams.flightProfile()));
+            if (ship && !net.minecraft.world.level.Level.OVERWORLD.equals(state.entity.level().dimension())) return;
+            boolean allowEmit = !proxy.onGround && (ship || mConfigAirplane == null
+                    || Boolean.TRUE.equals(mConfigAirplane.invoke(config)));
             double speed = Math.sqrt((double) proxy.vx * proxy.vx
                     + (double) proxy.vy * proxy.vy + (double) proxy.vz * proxy.vz) * 20.0D;
             int entityId = state.entity.getId();
@@ -1005,6 +1032,7 @@ public final class FlyMeLightBridge {
                         eye.x+tipCam.x,eye.y+tipCam.y,eye.z+tipCam.z,
                         speed,weather.wing(),radius,wingSpan,0,life*lengthScale,nowSec);
             }
+            if (ship) weather = weather.shipWake(speed);
             // Keep the aircraft exhaust separate from aerodynamic wing condensation.
             float amount = weather.exhaust() * contrailAmount;
             int emitter = 2100;

@@ -257,9 +257,9 @@ public final class IrisJetFlameRenderer {
                     // ---------------------------------------------------------
                     // 航天器离子 / 强互作用力推进器：纯净等离子射流 + 磁约束谐振环
                     // ---------------------------------------------------------
-                    float pwr = smoothstep(0.01, 0.25, throttle);
+                    float pwr = throttle * (0.45 + 0.55 * throttle);
                     float boost = smoothstep(0.0, 1.0, ab);
-                    float speedN = clamp(uSpeedMps / 40.0, 0.0, 1.0);
+                    float speedN = throttle;
                     float plasmaAcoustic = 0.985 + 0.015 * sin(uTime * 34.0 + seed * 19.0);
                     float plasmaFlow = uTime * (9.5 + 7.5 * boost) + seed * 13.7;
                     float plasmaStretch = 0.58 / (1.0 + 0.35 * boost + 0.004 * uSpeedMps);
@@ -287,7 +287,7 @@ public final class IrisJetFlameRenderer {
                             float disc = 1.0 - smoothstep(0.55, 0.96, radius);
                             float ring = bell((radius - 0.80) * 11.0);
                             throat += (colCore * disc * (0.95 + 0.85 * boost) + colMid * ring * 1.45)
-                                    * cavity * pwr * (0.75 + 0.90 * throttle) * depthFade;
+                                    * cavity * (0.55 + 1.10 * throttle) * depthFade;
                         }
                         if (axialIn <= 0.001 || pwr <= 0.001) {
                             continue;

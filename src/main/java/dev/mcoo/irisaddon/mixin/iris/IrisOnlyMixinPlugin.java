@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 /**
- * {@code mcoo_light_iris_addon.iris.mixins.json} 的开关：**只有装了 Iris 才应用**。
+ * {@code clair_de_mcoo.iris.mixins.json} 的开关：**只有装了 Iris 才应用**。
  *
  * <p>本类只依赖 Fabric Loader，绝不静态引用 {@code net.irisshaders.*}：Mixin 配置在
  * “没装 Iris”的客户端上也会被读取，插件类里如果出现 Iris 类型就会直接

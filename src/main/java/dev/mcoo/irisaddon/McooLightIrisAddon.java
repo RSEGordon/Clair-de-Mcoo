@@ -26,7 +26,7 @@ import org.slf4j.LoggerFactory;
  * 由 Fabric Loader 依据 mod 列表决定是否应用。</p>
  */
 public final class McooLightIrisAddon implements ClientModInitializer {
-    public static final String MOD_ID = "mcoo_light_iris_addon";
+    public static final String MOD_ID = "clair_de_mcoo";
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
     @Override

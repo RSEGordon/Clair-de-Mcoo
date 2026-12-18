@@ -390,12 +390,12 @@ public final class IrisPointLightRenderer {
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
 
             initialized = true;
-            LOGGER.info("[mcoo_light_iris_addon] IrisPointLightRenderer: 屏幕空间飞机灯光晕程序编译完成 "
+            LOGGER.info("[clair_de_mcoo] IrisPointLightRenderer: 屏幕空间飞机灯光晕程序编译完成 "
                     + "(program={}, vao={}, vbo={}, depthBias={}, 9-point disc visibility)", program, vao, vbo, DEPTH_BIAS);
             return true;
         } catch (Throwable throwable) {
             failed = true;
-            LOGGER.error("[mcoo_light_iris_addon] IrisPointLightRenderer 初始化失败，飞机灯光晕停用", throwable);
+            LOGGER.error("[clair_de_mcoo] IrisPointLightRenderer 初始化失败，飞机灯光晕停用", throwable);
             destroy();
             return false;
         }
@@ -443,7 +443,7 @@ public final class IrisPointLightRenderer {
         if (!(depthTexture instanceof GlTexture glDepth) || glDepth.glId() <= 0 || depthTexture.isClosed()) {
             if (!loggedDepthUnavailable) {
                 loggedDepthUnavailable = true;
-                LOGGER.warn("[mcoo_light_iris_addon] IrisPointLightRenderer: depthtex0 不可用: {}",
+                LOGGER.warn("[clair_de_mcoo] IrisPointLightRenderer: depthtex0 不可用: {}",
                         IrisPipelineAccess.describeTexture(depthTexture));
             }
             IrisPointLightCollector.clear();
@@ -458,7 +458,7 @@ public final class IrisPointLightRenderer {
             reverseZ = false;
             if (!loggedFallbackProjection) {
                 loggedFallbackProjection = true;
-                LOGGER.warn("[mcoo_light_iris_addon] IrisPointLightRenderer: Iris 捕获投影矩阵不可用，改用 Camera FOV 标准 Z 投影");
+                LOGGER.warn("[clair_de_mcoo] IrisPointLightRenderer: Iris 捕获投影矩阵不可用，改用 Camera FOV 标准 Z 投影");
             }
         }
         Matrix4f inverseProjection;
@@ -535,12 +535,12 @@ public final class IrisPointLightRenderer {
             int glError = IrisPipelineAccess.drainGlErrors();
             if (glError != 0 && !loggedGlError) {
                 loggedGlError = true;
-                LOGGER.warn("[mcoo_light_iris_addon] IrisPointLightRenderer 产生 GL 错误：0x{}",
+                LOGGER.warn("[clair_de_mcoo] IrisPointLightRenderer 产生 GL 错误：0x{}",
                         Integer.toHexString(glError));
             }
             if (!loggedFirstDraw) {
                 loggedFirstDraw = true;
-                LOGGER.info("[mcoo_light_iris_addon] 飞机点光源 Pass 已激活：lights={} drawn={} vertices={} "
+                LOGGER.info("[clair_de_mcoo] 飞机点光源 Pass 已激活：lights={} drawn={} vertices={} "
                                 + "depthSource=depthtex0(id={}) target={}x{} reverseZ={} bias={} "
                                 + "flareIntensity={} flareScale={} starburst={} spikes={} intensity={} length={}",
                         lights.size(), drawn, vertexCount, depthId, width, height, reverseZ, DEPTH_BIAS,
@@ -549,7 +549,7 @@ public final class IrisPointLightRenderer {
                         IrisAddonConfig.starburstIntensity(), IrisAddonConfig.starburstLength());
             }
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] 飞机点光源 Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
+            LOGGER.error("[clair_de_mcoo] 飞机点光源 Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
         } finally {
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);

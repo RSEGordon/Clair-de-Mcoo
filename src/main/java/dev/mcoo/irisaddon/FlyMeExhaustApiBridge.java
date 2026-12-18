@@ -168,18 +168,18 @@ public final class FlyMeExhaustApiBridge {
                     registrationHandle = closeable;
                 }
                 registered = true;
-                LOGGER.info("[mcoo_light_iris_addon] 已注册 FlyMeApi 引擎喷口渲染接管（支持 JET / AFTERBURNING_JET 区分）");
+                LOGGER.info("[clair_de_mcoo] 已注册 FlyMeApi 引擎喷口渲染接管（支持 JET / AFTERBURNING_JET 区分）");
             } catch (java.lang.reflect.InvocationTargetException ite) {
                 Throwable cause = ite.getCause();
-                LOGGER.warn("[mcoo_light_iris_addon] FlyMeApi.registerExhaustRenderer 已被其他模组占用，退回只读查询模式：{}",
+                LOGGER.warn("[clair_de_mcoo] FlyMeApi.registerExhaustRenderer 已被其他模组占用，退回只读查询模式：{}",
                         cause != null ? cause.getMessage() : ite.getMessage());
             }
         } catch (ClassNotFoundException | NoSuchMethodException ignored) {
             apiAvailable = false;
-            LOGGER.info("[mcoo_light_iris_addon] 当前 flymetothemcoo 未提供 EngineStatus API，使用模型喷口兼容探测");
+            LOGGER.info("[clair_de_mcoo] 当前 flymetothemcoo 未提供 EngineStatus API，使用模型喷口兼容探测");
         } catch (Throwable throwable) {
             apiAvailable = false;
-            LOGGER.warn("[mcoo_light_iris_addon] 初始化 FlyMeApi 喷口桥接失败（已降级）", throwable);
+            LOGGER.warn("[clair_de_mcoo] 初始化 FlyMeApi 喷口桥接失败（已降级）", throwable);
         }
     }
 
@@ -315,7 +315,7 @@ public final class FlyMeExhaustApiBridge {
     private static void logOnce(Throwable throwable) {
         if (!errorLogged) {
             errorLogged = true;
-            LOGGER.warn("[mcoo_light_iris_addon] FlyMeApi EngineStatus 解析异常（后续不再刷屏）", throwable);
+            LOGGER.warn("[clair_de_mcoo] FlyMeApi EngineStatus 解析异常（后续不再刷屏）", throwable);
         }
     }
 }

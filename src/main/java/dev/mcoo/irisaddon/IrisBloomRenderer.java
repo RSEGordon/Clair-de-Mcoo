@@ -60,7 +60,7 @@ public final class IrisBloomRenderer {
         if (!hasBlockDisplay && !hasLampFaces) {
             if (lastHadCandidates) {
                 lastHadCandidates = false;
-                LOGGER.info("[mcoo_light_iris_addon] Bloom Pass 已跳过：本帧无 Block Display / 飞机灯罩候选"
+                LOGGER.info("[clair_de_mcoo] Bloom Pass 已跳过：本帧无 Block Display / 飞机灯罩候选"
                         + "（Mask/Blur/Composite 全部零 GPU 调用）");
             }
             IrisBloomCollector.clear();
@@ -104,14 +104,14 @@ public final class IrisBloomRenderer {
                 ? "depthtex1(noTranslucents)" : "depthtex0(scene)";
         if ("depthtex0(scene)".equals(depthSource) && !loggedDepthFallback) {
             loggedDepthFallback = true;
-            LOGGER.warn("[mcoo_light_iris_addon] IrisBloomRenderer: depthtex1 不可用，遮挡采样退回 depthtex0");
+            LOGGER.warn("[clair_de_mcoo] IrisBloomRenderer: depthtex1 不可用，遮挡采样退回 depthtex0");
         }
 
         int blockAtlasId = hasBlockDisplay ? resolveBlockAtlasTexture(minecraft) : -1;
         if (hasBlockDisplay && blockAtlasId <= 0) {
             if (!loggedAtlasUnavailable) {
                 loggedAtlasUnavailable = true;
-                LOGGER.warn("[mcoo_light_iris_addon] IrisBloomRenderer: 方块图集 GL 纹理不可用，跳过 Bloom");
+                LOGGER.warn("[clair_de_mcoo] IrisBloomRenderer: 方块图集 GL 纹理不可用，跳过 Bloom");
             }
             IrisBloomCollector.clear();
             IrisLampFaceCollector.clear();
@@ -131,14 +131,14 @@ public final class IrisBloomRenderer {
             reverseZ = false;
             if (!loggedFallbackProjection) {
                 loggedFallbackProjection = true;
-                LOGGER.warn("[mcoo_light_iris_addon] IrisBloomRenderer: Iris 捕获投影矩阵不可用，改用 Camera FOV 标准 Z 投影");
+                LOGGER.warn("[clair_de_mcoo] IrisBloomRenderer: Iris 捕获投影矩阵不可用，改用 Camera FOV 标准 Z 投影");
             }
         }
         Matrix4f inverseProjection;
         try {
             inverseProjection = new Matrix4f(projection).invert();
         } catch (Throwable throwable) {
-            LOGGER.warn("[mcoo_light_iris_addon] IrisBloomRenderer: 投影矩阵不可逆", throwable);
+            LOGGER.warn("[clair_de_mcoo] IrisBloomRenderer: 投影矩阵不可逆", throwable);
             IrisBloomCollector.clear();
             return;
         }
@@ -173,12 +173,12 @@ public final class IrisBloomRenderer {
             int glError = IrisPipelineAccess.drainGlErrors();
             if (glError != 0 && !loggedGlError) {
                 loggedGlError = true;
-                LOGGER.warn("[mcoo_light_iris_addon] Iris Bloom Pass 产生 GL 错误：0x{}", Integer.toHexString(glError));
+                LOGGER.warn("[clair_de_mcoo] Iris Bloom Pass 产生 GL 错误：0x{}", Integer.toHexString(glError));
             }
             frameCount++;
             if (!loggedFirstDraw) {
                 loggedFirstDraw = true;
-                LOGGER.info("[mcoo_light_iris_addon] Iris Bloom Pass 已激活：candidates={} vertices={} "
+                LOGGER.info("[clair_de_mcoo] Iris Bloom Pass 已激活：candidates={} vertices={} "
                                 + "mask={}x{} depthSource={} depthId={} atlasId={} reverseZ={} "
                                 + "strength={} radius={} gamma={} resolutionScale={} glError={}",
                         IrisBloomCollector.size(), vertexCount,
@@ -188,7 +188,7 @@ public final class IrisBloomRenderer {
                         IrisAddonConfig.bloomGamma(), resolutionScale, glError);
             }
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] Iris Bloom Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
+            LOGGER.error("[clair_de_mcoo] Iris Bloom Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
         } finally {
             IrisBloomCollector.clear();
             IrisLampFaceCollector.clear();
@@ -206,7 +206,7 @@ public final class IrisBloomRenderer {
                 return glTexture.glId();
             }
         } catch (Throwable throwable) {
-            LOGGER.debug("[mcoo_light_iris_addon] 读取方块图集纹理失败", throwable);
+            LOGGER.debug("[clair_de_mcoo] 读取方块图集纹理失败", throwable);
         }
         return -1;
     }
@@ -226,7 +226,7 @@ public final class IrisBloomRenderer {
             return;
         }
         loggedDepthUnavailable = true;
-        LOGGER.warn("[mcoo_light_iris_addon] IrisBloomRenderer: 无法取得深度纹理，跳过 Bloom：{}", reason);
+        LOGGER.warn("[clair_de_mcoo] IrisBloomRenderer: 无法取得深度纹理，跳过 Bloom：{}", reason);
     }
 
     private static boolean finite(Matrix4fc matrix) {

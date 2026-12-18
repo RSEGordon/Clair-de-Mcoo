@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "id": "mcoo_light_iris_addon",
+  "id": "clair_de_mcoo",
   "version": "${version}",
   "name": "Clair de Mcoo",
   "description": "Client-only Iris rendering add-on for mcoo-lights-client and flymetothemcoo: volumetric searchlight & aircraft landing-light cones with GPU 3D VoxelShape DDA shadows, Beacon multi-layer stained-glass mixing, deferred spotlight surface light, Block Display HDR bloom, camera aperture starbursts, and 3D ray-marched volumetric aircraft contrails, and PBR beam reflections on supported shaderpacks. Only active while an Iris shaderpack is in use.",
@@ -20,10 +20,10 @@
     ]
   },
   "mixins": [
-    "mcoo_light_iris_addon.client.mixins.json",
-    "mcoo_light_iris_addon.iris.mixins.json",
-    "mcoo_light_iris_addon.mcoo_lights.mixins.json",
-    "mcoo_light_iris_addon.flymetothemcoo.mixins.json"
+    "clair_de_mcoo.client.mixins.json",
+    "clair_de_mcoo.iris.mixins.json",
+    "clair_de_mcoo.mcoo_lights.mixins.json",
+    "clair_de_mcoo.flymetothemcoo.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=0.19.2",

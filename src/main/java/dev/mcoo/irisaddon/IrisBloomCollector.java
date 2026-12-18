@@ -347,7 +347,7 @@ public final class IrisBloomCollector {
                     && blockDisplay.blockRenderState() != null) {
                 block = String.valueOf(blockDisplay.blockRenderState().blockState());
             }
-            LOGGER.info("[mcoo_light_iris_addon] Bloom extract 首次：display={} block={} brightnessOverride={} "
+            LOGGER.info("[clair_de_mcoo] Bloom extract 首次：display={} block={} brightnessOverride={} "
                             + "shadersActive={} shadow={} bloomEnabled={} stageReady={}",
                     display.getType(), block, packed, IrisCompat.shadersActive(), IrisCompat.shadowPass(),
                     IrisAddonConfig.bloomEnabled(), stageReady());
@@ -456,7 +456,7 @@ public final class IrisBloomCollector {
             loggedSubmit = true;
             int packed = state.renderState == null ? Integer.MIN_VALUE
                     : state.renderState.brightnessOverride();
-            LOGGER.info("[mcoo_light_iris_addon] Bloom submitInner 首次：brightnessOverride={} intensity={} "
+            LOGGER.info("[clair_de_mcoo] Bloom submitInner 首次：brightnessOverride={} intensity={} "
                             + "shadersActive={} shadow={} bloomEnabled={} stageReady={}",
                     packed, intensity, IrisCompat.shadersActive(), IrisCompat.shadowPass(),
                     IrisAddonConfig.bloomEnabled(), stageReady());
@@ -464,7 +464,7 @@ public final class IrisBloomCollector {
         if (!IrisCompat.shadersActive() || IrisCompat.shadowPass()) {
             if (!loggedSkipShaders) {
                 loggedSkipShaders = true;
-                LOGGER.info("[mcoo_light_iris_addon] Bloom 候选跳过：shadersActive={} shadowPass={}",
+                LOGGER.info("[clair_de_mcoo] Bloom 候选跳过：shadersActive={} shadowPass={}",
                         IrisCompat.shadersActive(), IrisCompat.shadowPass());
             }
             return;
@@ -472,7 +472,7 @@ public final class IrisBloomCollector {
         if ((!IrisAddonConfig.bloomEnabled() && !IrisAddonConfig.starburstEnabled()) || !stageReady()) {
             if (!loggedSkipConfig) {
                 loggedSkipConfig = true;
-                LOGGER.info("[mcoo_light_iris_addon] Bloom 候选跳过：bloomEnabled={} starburstEnabled={} stageReady={}",
+                LOGGER.info("[clair_de_mcoo] Bloom 候选跳过：bloomEnabled={} starburstEnabled={} stageReady={}",
                         IrisAddonConfig.bloomEnabled(), IrisAddonConfig.starburstEnabled(), stageReady());
             }
             return;
@@ -480,7 +480,7 @@ public final class IrisBloomCollector {
         if (!(intensity > 0.0F) || !Float.isFinite(intensity)) {
             if (!loggedSkipIntensity) {
                 loggedSkipIntensity = true;
-                LOGGER.info("[mcoo_light_iris_addon] Bloom 候选跳过：intensity={}（brightnessOverride={}）",
+                LOGGER.info("[clair_de_mcoo] Bloom 候选跳过：intensity={}（brightnessOverride={}）",
                         intensity, state.renderState == null ? "null"
                                 : state.renderState.brightnessOverride());
             }
@@ -489,7 +489,7 @@ public final class IrisBloomCollector {
         if (!SEEN.add(state)) {
             if (!loggedSeen) {
                 loggedSeen = true;
-                LOGGER.info("[mcoo_light_iris_addon] Bloom 候选跳过：同一 renderState 本帧已登记");
+                LOGGER.info("[clair_de_mcoo] Bloom 候选跳过：同一 renderState 本帧已登记");
             }
             return;
         }
@@ -497,7 +497,7 @@ public final class IrisBloomCollector {
         if (blockModel == null || blockModel.isEmpty()) {
             if (!loggedEmptyModel) {
                 loggedEmptyModel = true;
-                LOGGER.info("[mcoo_light_iris_addon] Bloom 候选跳过：blockModel 空");
+                LOGGER.info("[clair_de_mcoo] Bloom 候选跳过：blockModel 空");
             }
             return;
         }
@@ -540,7 +540,7 @@ public final class IrisBloomCollector {
                     registerStarburst(state, firstFloat, meshFloatCount);
                     if (!loggedFirstCandidate) {
                         loggedFirstCandidate = true;
-                        LOGGER.info("[mcoo_light_iris_addon] Bloom 候选首次登记（FRAPI Mesh）：intensity={} "
+                        LOGGER.info("[clair_de_mcoo] Bloom 候选首次登记（FRAPI Mesh）：intensity={} "
                                         + "vertices={} meshSize={} meshClass={}",
                                 intensity, addedVertexCount, meshSize(mesh),
                                 mesh.getClass().getName());
@@ -551,7 +551,7 @@ public final class IrisBloomCollector {
             }
             if (!loggedNoParts) {
                 loggedNoParts = true;
-                LOGGER.info("[mcoo_light_iris_addon] Bloom 候选跳过：没有静态 quad（modelParts={}, mesh={}）",
+                LOGGER.info("[clair_de_mcoo] Bloom 候选跳过：没有静态 quad（modelParts={}, mesh={}）",
                         parts == null ? "null" : String.valueOf(parts.size()),
                         mesh == null ? "null" : mesh.getClass().getName());
             }
@@ -577,7 +577,7 @@ public final class IrisBloomCollector {
             meshFloatCount = firstFloat;
             if (!loggedNoVertices) {
                 loggedNoVertices = true;
-                LOGGER.info("[mcoo_light_iris_addon] Bloom 候选跳过：parts={} tints={} 但没有产生任何三角形",
+                LOGGER.info("[clair_de_mcoo] Bloom 候选跳过：parts={} tints={} 但没有产生任何三角形",
                         parts.size(), tints.length);
             }
             return;
@@ -588,7 +588,7 @@ public final class IrisBloomCollector {
         registerStarburst(state, firstFloat, meshFloatCount);
         if (!loggedFirstCandidate) {
             loggedFirstCandidate = true;
-            LOGGER.info("[mcoo_light_iris_addon] Bloom 候选首次登记：intensity={} parts={} vertices={} "
+            LOGGER.info("[clair_de_mcoo] Bloom 候选首次登记：intensity={} parts={} vertices={} "
                             + "blockLight={} skyLight={} effective={}",
                     intensity, parts.size(), addedVertexCount, lastBlockLight, lastSkyLight,
                     lastEffectiveLight);
@@ -750,7 +750,7 @@ public final class IrisBloomCollector {
             quadTintIndex = quadView.getMethod("tintIndex");
         } catch (Throwable throwable) {
             meshReflectionFailed = true;
-            LOGGER.warn("[mcoo_light_iris_addon] Bloom: FRAPI Mesh 反射不可用（将只走 BakedQuad 路径）", throwable);
+            LOGGER.warn("[clair_de_mcoo] Bloom: FRAPI Mesh 反射不可用（将只走 BakedQuad 路径）", throwable);
         }
     }
 
@@ -776,13 +776,13 @@ public final class IrisBloomCollector {
         } catch (Throwable throwable) {
             if (!loggedMesh) {
                 loggedMesh = true;
-                LOGGER.warn("[mcoo_light_iris_addon] Bloom: 遍历 FRAPI Mesh 失败", throwable);
+                LOGGER.warn("[clair_de_mcoo] Bloom: 遍历 FRAPI Mesh 失败", throwable);
             }
             return 0;
         }
         if (!loggedMesh) {
             loggedMesh = true;
-            LOGGER.info("[mcoo_light_iris_addon] Bloom FRAPI Mesh：size={} vertices={}",
+            LOGGER.info("[clair_de_mcoo] Bloom FRAPI Mesh：size={} vertices={}",
                     meshSize(mesh), consumer.addedVertices);
         }
         return consumer.addedVertices;

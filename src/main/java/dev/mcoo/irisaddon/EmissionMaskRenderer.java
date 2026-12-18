@@ -361,13 +361,13 @@ public final class EmissionMaskRenderer {
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
 
             initialized = true;
-            LOGGER.info("[mcoo_light_iris_addon] EmissionMaskRenderer: 真实模型轮廓 Mask 程序编译完成 "
+            LOGGER.info("[clair_de_mcoo] EmissionMaskRenderer: 真实模型轮廓 Mask 程序编译完成 "
                     + "(program={}, vao={}, vbo={}) + 纯色发光面程序 (program={}, vao={}, vbo={})",
                     program, vao, vbo, solidProgram, solidVao, solidVbo);
             return true;
         } catch (Throwable throwable) {
             failed = true;
-            LOGGER.error("[mcoo_light_iris_addon] EmissionMaskRenderer 初始化失败，Bloom 停用", throwable);
+            LOGGER.error("[clair_de_mcoo] EmissionMaskRenderer 初始化失败，Bloom 停用", throwable);
             destroy();
             return false;
         }
@@ -509,7 +509,7 @@ public final class EmissionMaskRenderer {
 
             if (!loggedFirstDraw) {
                 loggedFirstDraw = true;
-                LOGGER.info("[mcoo_light_iris_addon] Bloom Emission Mask 已激活：{} 个候选 / {} 个三角形，"
+                LOGGER.info("[clair_de_mcoo] Bloom Emission Mask 已激活：{} 个候选 / {} 个三角形，"
                                 + "目标={}x{} RGBA16F+depth，blockAtlas={}，sceneDepth={}，reverseZ={}，"
                                 + "depthTolerance={}，hdrGain={}",
                         IrisBloomCollector.size(), vertexCount / 3, width, height, blockAtlasId,
@@ -535,14 +535,14 @@ public final class EmissionMaskRenderer {
 
                 if (!loggedFirstSolidDraw) {
                     loggedFirstSolidDraw = true;
-                    LOGGER.info("[mcoo_light_iris_addon] Bloom solid lamp faces active: {} triangles, "
+                    LOGGER.info("[clair_de_mcoo] Bloom solid lamp faces active: {} triangles, "
                                     + "target={}x{}, sceneDepth={}, reverseZ={}, hdrGain={}",
                             solidVertexCount / 3, width, height, sceneDepthId, reverseZ, hdrGain);
                 }
             }
             return true;
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] Bloom Emission Mask 绘制失败（已捕获）", throwable);
+            LOGGER.error("[clair_de_mcoo] Bloom Emission Mask 绘制失败（已捕获）", throwable);
             return false;
         } finally {
             GlStateManager._glBindVertexArray(0);

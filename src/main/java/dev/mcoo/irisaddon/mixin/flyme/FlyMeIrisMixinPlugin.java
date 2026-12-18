@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 /**
- * {@code mcoo_light_iris_addon.flymetothemcoo.mixins.json} 的开关：
+ * {@code clair_de_mcoo.flymetothemcoo.mixins.json} 的开关：
  * <b>只有同时装了 Iris 与 {@code flymetothemcoo} 才应用</b>。
  *
  * <p>本类只依赖 Fabric Loader，不引用任何 {@code net.irisshaders.*} 或

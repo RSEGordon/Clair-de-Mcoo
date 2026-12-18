@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 /**
- * {@code mcoo_light_iris_addon.mcoo_lights.mixins.json} 的开关：
+ * {@code clair_de_mcoo.mcoo_lights.mixins.json} 的开关：
  * **只有同时装了 Iris 与官方 {@code mcoo_lights} 才应用**。
  *
  * <p>本类只依赖 Fabric Loader，不引用任何 {@code net.irisshaders.*} 或

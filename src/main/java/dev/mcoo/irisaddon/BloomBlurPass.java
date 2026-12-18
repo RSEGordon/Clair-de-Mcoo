@@ -113,12 +113,12 @@ public final class BloomBlurPass {
                 throw new IllegalStateException("BloomBlurPass VAO 创建失败");
             }
             initialized = true;
-            LOGGER.info("[mcoo_light_iris_addon] BloomBlurPass: 3 级可分离 9-tap Gaussian 程序编译完成 (program={}, vao={})",
+            LOGGER.info("[clair_de_mcoo] BloomBlurPass: 3 级可分离 9-tap Gaussian 程序编译完成 (program={}, vao={})",
                     program, vao);
             return true;
         } catch (Throwable throwable) {
             failed = true;
-            LOGGER.error("[mcoo_light_iris_addon] BloomBlurPass 初始化失败，Bloom 停用", throwable);
+            LOGGER.error("[clair_de_mcoo] BloomBlurPass 初始化失败，Bloom 停用", throwable);
             destroy();
             return false;
         }
@@ -179,7 +179,7 @@ public final class BloomBlurPass {
             }
             return true;
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] BloomBlurPass 绘制失败（已捕获）", throwable);
+            LOGGER.error("[clair_de_mcoo] BloomBlurPass 绘制失败（已捕获）", throwable);
             return false;
         } finally {
             GlStateManager._glBindVertexArray(0);

@@ -271,7 +271,7 @@ public final class FlyMeLightBridge {
                 starburstWeight, false, false, areaLamp));
         if (!loggedFlare) {
             loggedFlare = true;
-            LOGGER.info("[mcoo_light_iris_addon] flyme flare 接管首次：pos=({}, {}, {}) half={}x{} "
+            LOGGER.info("[clair_de_mcoo] flyme flare 接管首次：pos=({}, {}, {}) half={}x{} "
                             + "rgb=({}, {}, {}) intensity={} flareScale={}",
                     String.format("%.2f", center.x), String.format("%.2f", center.y),
                     String.format("%.2f", center.z),
@@ -370,7 +370,7 @@ public final class FlyMeLightBridge {
         }
         if (!loggedBeam) {
             loggedBeam = true;
-            LOGGER.info("[mcoo_light_iris_addon] flyme beam 接管首次：len={} radiusStart={} radiusEnd={} "
+            LOGGER.info("[clair_de_mcoo] flyme beam 接管首次：len={} radiusStart={} radiusEnd={} "
                             + "angleDeg={} startOffset={} brightness={} axis=({}, {}, {})",
                     String.format("%.2f", length), String.format("%.3f", radiusStart),
                     String.format("%.3f", radiusEnd), String.format("%.2f", angleDeg),
@@ -480,7 +480,7 @@ public final class FlyMeLightBridge {
             IrisLampFaceCollector.countQuad(container.getName());
             if (!loggedLamp) {
                 loggedLamp = true;
-                LOGGER.info("[mcoo_light_iris_addon] flyme 灯罩面接管首次：object={} quads={} rgb=({}, {}, {}) "
+                LOGGER.info("[clair_de_mcoo] flyme 灯罩面接管首次：object={} quads={} rgb=({}, {}, {}) "
                                 + "brightness={}",
                         container.getName(), quads, String.format("%.2f", r),
                         String.format("%.2f", g), String.format("%.2f", b),
@@ -1064,7 +1064,7 @@ public final class FlyMeLightBridge {
         } catch (Throwable throwable) {
             if (!loggedTrailError) {
                 loggedTrailError = true;
-                LOGGER.warn("[mcoo_light_iris_addon] 采集飞机翼尖涡流轨迹失败（后续不再刷屏）", throwable);
+                LOGGER.warn("[clair_de_mcoo] 采集飞机翼尖涡流轨迹失败（后续不再刷屏）", throwable);
             }
         }
     }

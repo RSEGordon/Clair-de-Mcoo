@@ -83,7 +83,7 @@ public final class IrisPipelineAccess {
             found = false;
         }
         undoReverseZPresent = found;
-        LOGGER.info("[mcoo_light_iris_addon] Iris 深度约定探测：hasUndoReverseZ={} (Iris 1.11.2=true, Iris 1.11.4+=false)",
+        LOGGER.info("[clair_de_mcoo] Iris 深度约定探测：hasUndoReverseZ={} (Iris 1.11.2=true, Iris 1.11.4+=false)",
                 found);
         return found;
     }
@@ -245,7 +245,7 @@ public final class IrisPipelineAccess {
             // Fall back to standard MC overworld cloud height 192.
         }
         cachedCloudHeight = resolved;
-        LOGGER.info("[mcoo_light_iris_addon] 光影云层高度已解析：pack={} key={} cloudY={}（尾迹云触发高度 >= Y={}）",
+        LOGGER.info("[clair_de_mcoo] 光影云层高度已解析：pack={} key={} cloudY={}（尾迹云触发高度 >= Y={}）",
                 pack, matchedKey, resolved, resolved - 20.0F);
         return resolved;
     }

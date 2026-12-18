@@ -496,12 +496,12 @@ public final class IrisJetFlameRenderer {
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
 
             initialized = true;
-            LOGGER.info("[mcoo_light_iris_addon] IrisJetFlameRenderer: 3D 体积喷口尾焰与马赫环程序编译完成 (program={})",
+            LOGGER.info("[clair_de_mcoo] IrisJetFlameRenderer: 3D 体积喷口尾焰与马赫环程序编译完成 (program={})",
                     program);
             return true;
         } catch (Throwable throwable) {
             failed = true;
-            LOGGER.error("[mcoo_light_iris_addon] IrisJetFlameRenderer 初始化失败，喷口尾焰停用", throwable);
+            LOGGER.error("[clair_de_mcoo] IrisJetFlameRenderer 初始化失败，喷口尾焰停用", throwable);
             destroy();
             return false;
         }
@@ -676,7 +676,7 @@ public final class IrisJetFlameRenderer {
             if (!loggedFirstDraw && drawn > 0) {
                 loggedFirstDraw = true;
                 IrisJetFlameCollector.JetFlame first = flames.get(0);
-                LOGGER.info("[mcoo_light_iris_addon] IrisJetFlameRenderer 首次绘制：nozzles={} rx={} ry={} len={} "
+                LOGGER.info("[clair_de_mcoo] IrisJetFlameRenderer 首次绘制：nozzles={} rx={} ry={} len={} "
                                 + "throttle={} afterburner={}",
                         drawn,
                         String.format("%.3f", first.rx()),
@@ -688,7 +688,7 @@ public final class IrisJetFlameRenderer {
             int err = IrisPipelineAccess.drainGlErrors();
             if (err != 0 && !loggedGlError) {
                 loggedGlError = true;
-                LOGGER.warn("[mcoo_light_iris_addon] IrisJetFlameRenderer GL error=0x{}",
+                LOGGER.warn("[clair_de_mcoo] IrisJetFlameRenderer GL error=0x{}",
                         Integer.toHexString(err));
             }
         } finally {

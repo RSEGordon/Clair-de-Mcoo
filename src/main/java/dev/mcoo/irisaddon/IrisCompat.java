@@ -15,7 +15,7 @@ import org.slf4j.LoggerFactory;
  *       {@code IrisOnlyMixinPlugin} 放行后加载，所以运行期没装 Iris 也不会
  *       {@code NoClassDefFoundError}。</li>
  *   <li><b>运行期判据</b>：本类用反射回答“光影是否开启 / 是否阴影 pass / 把自建管线登记给 Iris”。
- *       反射的意义是：本类会被 {@code mcoo_light_iris_addon.mcoo_lights.mixins.json} 的
+ *       反射的意义是：本类会被 {@code clair_de_mcoo.mcoo_lights.mixins.json} 的
  *       {@code SearchlightConeIrisMixin} 调用，而那个配置只要求 {@code iris + mcoo_lights}，
  *       不需要在编译期把 Iris 的强类型带进官方模组的注入路径。</li>
  * </ol>

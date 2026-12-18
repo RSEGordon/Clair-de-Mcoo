@@ -279,7 +279,7 @@ public final class ScreenSpaceStarburstPass {
             initialized = true;
             return true;
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] Kawase 屏幕空间星芒/光晕 Pass 初始化失败", throwable);
+            LOGGER.error("[clair_de_mcoo] Kawase 屏幕空间星芒/光晕 Pass 初始化失败", throwable);
             destroy();
             failed = true;
             return false;
@@ -318,7 +318,7 @@ public final class ScreenSpaceStarburstPass {
             halfHeight = targetH;
             return true;
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] Kawase 星芒半分辨率 FBO 分配失败", throwable);
+            LOGGER.error("[clair_de_mcoo] Kawase 星芒半分辨率 FBO 分配失败", throwable);
             destroyTargets();
             return false;
         } finally {
@@ -550,13 +550,13 @@ public final class ScreenSpaceStarburstPass {
 
             if (!loggedFirstDraw) {
                 loggedFirstDraw = true;
-                LOGGER.info("[mcoo_light_iris_addon] Kawase 3 级连续星芒 + 高斯光晕 Pass 已激活（支持 Voxy 远景）："
+                LOGGER.info("[clair_de_mcoo] Kawase 3 级连续星芒 + 高斯光晕 Pass 已激活（支持 Voxy 远景）："
                                 + "half={}x{} blades={} rays={} atten={} stepScale={}",
                         halfWidth, halfHeight, blades, rayCount,
                         String.format("%.3f", baseAtten), String.format("%.2f", stepScale));
             }
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] Kawase 屏幕空间星芒 Pass 绘制失败（已捕获）", throwable);
+            LOGGER.error("[clair_de_mcoo] Kawase 屏幕空间星芒 Pass 绘制失败（已捕获）", throwable);
         } finally {
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glUseProgram(0);

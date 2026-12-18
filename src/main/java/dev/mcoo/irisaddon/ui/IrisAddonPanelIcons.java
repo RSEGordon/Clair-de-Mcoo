@@ -8,14 +8,14 @@ import dev.hiore.components.IconSpec;
  * HiOre 抽屉和面板共用的 8×8 点阵图标。抽屉可在面板打开前显示。
  */
 final class IrisAddonPanelIcons {
-    static final IconKey ADVANCED = IconKey.of("mcoo_light_iris_addon:advanced");
-    static final IconKey GROUND = IconKey.of("mcoo_light_iris_addon:ground");
-    static final IconKey RADIANCE = IconKey.of("mcoo_light_iris_addon:radiance");
-    static final IconKey BEAM = IconKey.of("mcoo_light_iris_addon:beam");
-    static final IconKey BLOOM = IconKey.of("mcoo_light_iris_addon:bloom");
-    static final IconKey STARBURST = IconKey.of("mcoo_light_iris_addon:starburst");
-    static final IconKey PLANE = IconKey.of("mcoo_light_iris_addon:plane");
-    static final IconKey INFO = IconKey.of("mcoo_light_iris_addon:info");
+    static final IconKey ADVANCED = IconKey.of("clair_de_mcoo:advanced");
+    static final IconKey GROUND = IconKey.of("clair_de_mcoo:ground");
+    static final IconKey RADIANCE = IconKey.of("clair_de_mcoo:radiance");
+    static final IconKey BEAM = IconKey.of("clair_de_mcoo:beam");
+    static final IconKey BLOOM = IconKey.of("clair_de_mcoo:bloom");
+    static final IconKey STARBURST = IconKey.of("clair_de_mcoo:starburst");
+    static final IconKey PLANE = IconKey.of("clair_de_mcoo:plane");
+    static final IconKey INFO = IconKey.of("clair_de_mcoo:info");
 
     private static boolean registered;
 

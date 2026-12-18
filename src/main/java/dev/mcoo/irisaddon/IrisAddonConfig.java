@@ -11,7 +11,7 @@ import java.util.TreeMap;
 import net.fabricmc.loader.api.FabricLoader;
 
 /**
- * Iris 附加模组配置（{@code config/mcoo_light_iris_addon.properties}）。
+ * Iris 附加模组配置（{@code config/clair_de_mcoo.properties}）。
  *
  * <p>本类是<b>纯客户端、零 Iris 依赖</b>的：只读写一个 properties 文件，Iris 缺席时也能安全加载。
  * 光束（Round 1）、Block Display Bloom（Phase 3 迁移）、以及 Round 2 的飞机探照灯共用同一份配置。</p>
@@ -26,7 +26,7 @@ import net.fabricmc.loader.api.FabricLoader;
  * </ul>
  */
 public final class IrisAddonConfig {
-    private static final String FILE_NAME = "mcoo_light_iris_addon.properties";
+    private static final String FILE_NAME = "clair_de_mcoo.properties";
     private static final long RELOAD_CHECK_INTERVAL_NANOS = 1_000_000_000L;
 
     public static final int[] GRID_OPTIONS = {16, 32, 64, 128};
@@ -287,7 +287,7 @@ public final class IrisAddonConfig {
         }
     }
 
-    /** 把所有当前值写回 {@code config/mcoo_light_iris_addon.properties}（Round 3 面板用）。 */
+    /** 把所有当前值写回 {@code config/clair_de_mcoo.properties}（Round 3 面板用）。 */
     public static synchronized void save() {
         Path path = configFile();
         try {

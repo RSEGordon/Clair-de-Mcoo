@@ -907,7 +907,7 @@ public final class IrisWingtipTrailRenderer {
             initialized = true;
             return true;
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] 翼尖扰流 / 体积尾迹云渲染器初始化失败", throwable);
+            LOGGER.error("[clair_de_mcoo] 翼尖扰流 / 体积尾迹云渲染器初始化失败", throwable);
             destroy();
             failed = true;
             return false;
@@ -1066,7 +1066,7 @@ public final class IrisWingtipTrailRenderer {
 
                 if (!loggedFirstRibbon) {
                     loggedFirstRibbon = true;
-                    LOGGER.info("[mcoo_light_iris_addon] 翼尖扰流丝带 Pass 已激活：ribbons={} verts={} cloudY={} playerOcc={} cloudOcc={}",
+                    LOGGER.info("[clair_de_mcoo] 翼尖扰流丝带 Pass 已激活：ribbons={} verts={} cloudY={} playerOcc={} cloudOcc={}",
                             IrisWingtipTrailCollector.ribbons().size(), ribbonVerts,
                             cloudY, voxelReady, sceneColorReady);
                 }
@@ -1118,7 +1118,7 @@ public final class IrisWingtipTrailRenderer {
 
                 if (!loggedFirstVol) {
                     loggedFirstVol = true;
-                    LOGGER.info("[mcoo_light_iris_addon] 真 3D 蓬松体积尾迹云 Pass 已激活：verts={} cloudY={} "
+                    LOGGER.info("[clair_de_mcoo] 真 3D 蓬松体积尾迹云 Pass 已激活：verts={} cloudY={} "
                                     + "playerOcc={} contrail={} width={} length={}",
                             volVerts, IrisPipelineAccess.shaderCloudHeight(), voxelReady,
                             IrisAddonConfig.flymeContrailAmount(),
@@ -1127,7 +1127,7 @@ public final class IrisWingtipTrailRenderer {
                 }
             }
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] 翼尖扰流 / 体积尾迹云绘制失败（已捕获）", throwable);
+            LOGGER.error("[clair_de_mcoo] 翼尖扰流 / 体积尾迹云绘制失败（已捕获）", throwable);
         } finally {
             GlStateManager._viewport(0,0,width,height);
             GL11.glCullFace(GL11.GL_BACK);

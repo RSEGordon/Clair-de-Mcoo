@@ -35,15 +35,15 @@ $env:GRADLE_USER_HOME = "<repo>/.gradle-user"
 - `ui/IrisAddonModSwitcher`：唯一直接引用 `HiOreScreenRegistry` / `LiteralText` / `OreIcons` 的注册类；由 `McooLightIrisAddon#onInitializeClient()` 在 `HiOreBridge.available()` 为 true 时**反射调用**。
 - `IrisAddonPanelScreen` / `IrisAddonTheme` / `IrisAddonPanelIcons`：直接引用 HiOre 控件，只由上面的反射路径加载。
 - `fabric.mod.json` 的 `depends` 仍只有 `fabricloader` / `minecraft` / `java`；HiOre 仅出现在 `suggests`（`>=26.52.57`）。
-- 注册参数：`SCREEN_ID = "mcoo_light_iris_addon:panel"`、标题 `Mcoo Light Iris`、图标 `OreIcons.MENU`、`priority = 110`、打开回调 `IrisAddonPanelUi::open`。
+- 注册参数：`SCREEN_ID = "clair_de_mcoo:panel"`、标题 `Mcoo Light Iris`、图标 `OreIcons.MENU`、`priority = 110`、打开回调 `IrisAddonPanelUi::open`。
 
 ### 2.2 按键绑定
 
-- 新增常驻 `mcoo_light_iris_addon.client.mixins.json`：
+- 新增常驻 `clair_de_mcoo.client.mixins.json`：
   - `OptionsMixin` 在 `Options.load()` HEAD 把本模组 `KeyMapping` 追加进 `keyMappings`；
   - `KeyboardHandlerMixin` 在 `KeyboardHandler.keyPress` HEAD 匹配按键，只有面板成功打开才取消事件。
 - 默认键位为 `InputConstants.UNKNOWN`（未绑定），不与 `L` / `K` / `R` / `I` 冲突。
-- 语言键：`key.mcoo_light_iris_addon.open_panel`、`key.category.mcoo_light_iris_addon.client`；提供 `zh_cn.json` 与 `en_us.json`。
+- 语言键：`key.clair_de_mcoo.open_panel`、`key.category.clair_de_mcoo.client`；提供 `zh_cn.json` 与 `en_us.json`。
 - 实机验证时只在 `run/options.txt` 临时把该键绑定到 `F8`，用于自动打开面板；这**不是**模组默认值。测试完成后未修改用户日常按键。
 
 ### 2.3 面板

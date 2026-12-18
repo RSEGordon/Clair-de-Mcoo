@@ -20,7 +20,7 @@ public final class IrisAddonKeys {
             Identifier.fromNamespaceAndPath(McooLightIrisAddon.MOD_ID, "client"));
 
     public static final KeyMapping OPEN_PANEL = new KeyMapping(
-            "key.mcoo_light_iris_addon.open_panel",
+            "key.clair_de_mcoo.open_panel",
             InputConstants.Type.KEYSYM,
             InputConstants.UNKNOWN.getValue(),
             CATEGORY);

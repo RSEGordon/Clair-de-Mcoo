@@ -172,12 +172,12 @@ public final class IrisLampFaceRenderer {
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
             initialized = true;
-            LOGGER.info("[mcoo_light_iris_addon] IrisLampFaceRenderer: 灯罩自发光程序编译完成 "
+            LOGGER.info("[clair_de_mcoo] IrisLampFaceRenderer: 灯罩自发光程序编译完成 "
                     + "(program={}, vao={}, vbo={}, tolerance={})", program, vao, vbo, DEPTH_TOLERANCE);
             return true;
         } catch (Throwable throwable) {
             failed = true;
-            LOGGER.error("[mcoo_light_iris_addon] IrisLampFaceRenderer 初始化失败，灯罩自发光停用", throwable);
+            LOGGER.error("[clair_de_mcoo] IrisLampFaceRenderer 初始化失败，灯罩自发光停用", throwable);
             destroy();
             return false;
         }
@@ -217,7 +217,7 @@ public final class IrisLampFaceRenderer {
         if (!(depthTexture instanceof GlTexture glDepth) || glDepth.glId() <= 0 || depthTexture.isClosed()) {
             if (!loggedDepthUnavailable) {
                 loggedDepthUnavailable = true;
-                LOGGER.warn("[mcoo_light_iris_addon] IrisLampFaceRenderer: 深度纹理不可用: {}",
+                LOGGER.warn("[clair_de_mcoo] IrisLampFaceRenderer: 深度纹理不可用: {}",
                         IrisPipelineAccess.describeTexture(depthTexture));
             }
             IrisLampFaceCollector.clear();
@@ -301,18 +301,18 @@ public final class IrisLampFaceRenderer {
             int glError = IrisPipelineAccess.drainGlErrors();
             if (glError != 0 && !loggedGlError) {
                 loggedGlError = true;
-                LOGGER.warn("[mcoo_light_iris_addon] IrisLampFaceRenderer 产生 GL 错误：0x{}",
+                LOGGER.warn("[clair_de_mcoo] IrisLampFaceRenderer 产生 GL 错误：0x{}",
                         Integer.toHexString(glError));
             }
             if (!loggedFirstDraw) {
                 loggedFirstDraw = true;
-                LOGGER.info("[mcoo_light_iris_addon] 飞机灯罩自发光 Pass 已激活：quads={} vertices={} "
+                LOGGER.info("[clair_de_mcoo] 飞机灯罩自发光 Pass 已激活：quads={} vertices={} "
                                 + "depthSource=depthtex0(id={}) target={}x{} reverseZ={} tolerance={} gain={}",
                         IrisLampFaceCollector.quadCount(), vertexCount, depthId, width, height,
                         reverseZ, DEPTH_TOLERANCE, SCREEN_GAIN);
             }
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] 飞机灯罩自发光 Pass 绘制失败（已捕获）", throwable);
+            LOGGER.error("[clair_de_mcoo] 飞机灯罩自发光 Pass 绘制失败（已捕获）", throwable);
         } finally {
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);

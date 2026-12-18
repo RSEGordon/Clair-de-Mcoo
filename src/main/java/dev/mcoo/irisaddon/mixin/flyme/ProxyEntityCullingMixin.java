@@ -21,7 +21,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * 跑道光斑仍向前延伸 40~60 格进入玩家视野时，原版视锥剔除（以及 {@code entityculling} 模组）
  * 会把小小的代理实体直接剔掉，导致光束与机翼突然消失。</p>
  *
- * <p>本 Mixin 位于 {@code mcoo_light_iris_addon.flymetothemcoo.mixins.json}，仅在 Iris 与
+ * <p>本 Mixin 位于 {@code clair_de_mcoo.flymetothemcoo.mixins.json}，仅在 Iris 与
  * {@code flymetothemcoo} 同时加载时应用，且只在 Iris 光影开启 + 飞机灯光适配启用时介入：</p>
  * <ul>
  *   <li>将开灯载具的剔除包围盒扩大 {@value #LIGHT_CULL_INFLATE} 格（关灯扩大 {@value #WING_CULL_INFLATE} 格

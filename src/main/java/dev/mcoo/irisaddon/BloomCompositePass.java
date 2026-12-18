@@ -100,12 +100,12 @@ public final class BloomCompositePass {
                 throw new IllegalStateException("BloomCompositePass VAO 创建失败");
             }
             initialized = true;
-            LOGGER.info("[mcoo_light_iris_addon] BloomCompositePass: Screen Blend 合成程序编译完成 (program={}, vao={})",
+            LOGGER.info("[clair_de_mcoo] BloomCompositePass: Screen Blend 合成程序编译完成 (program={}, vao={})",
                     program, vao);
             return true;
         } catch (Throwable throwable) {
             failed = true;
-            LOGGER.error("[mcoo_light_iris_addon] BloomCompositePass 初始化失败，Bloom 停用", throwable);
+            LOGGER.error("[clair_de_mcoo] BloomCompositePass 初始化失败，Bloom 停用", throwable);
             destroy();
             return false;
         }
@@ -151,14 +151,14 @@ public final class BloomCompositePass {
 
             if (!loggedFirstDraw) {
                 loggedFirstDraw = true;
-                LOGGER.info("[mcoo_light_iris_addon] Bloom Composite 已激活：target=mainRenderTarget(fbo={}, color0={}, {}x{})，"
+                LOGGER.info("[clair_de_mcoo] Bloom Composite 已激活：target=mainRenderTarget(fbo={}, color0={}, {}x{})，"
                                 + "weights={}/{}/{}，softShoulder={}，blend=ONE/ONE_MINUS_SRC_COLOR，rgbMask=0x7",
                         screenTarget.getId(), screenTarget.getColorAttachment(0), width, height,
                         WEIGHT_L0, WEIGHT_L1, WEIGHT_L2, SOFT_SHOULDER);
             }
             return true;
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] Bloom Composite 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
+            LOGGER.error("[clair_de_mcoo] Bloom Composite 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
             return false;
         } finally {
             GlStateManager._glBindVertexArray(0);

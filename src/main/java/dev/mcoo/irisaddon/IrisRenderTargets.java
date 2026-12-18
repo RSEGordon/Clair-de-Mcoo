@@ -96,13 +96,13 @@ public final class IrisRenderTargets {
         }
         if (scratch == null) {
             scratch = new TextureTarget("mcoo_lights_probe_scratch", width, height, true, GpuFormat.RGBA16_FLOAT);
-            LOGGER.info("[mcoo_light_iris_addon] IrisRenderTargets: 创建自有 HDR 离屏目标 {}x{} RGBA16_FLOAT + depth",
+            LOGGER.info("[clair_de_mcoo] IrisRenderTargets: 创建自有 HDR 离屏目标 {}x{} RGBA16_FLOAT + depth",
                     width, height);
         } else if (scratch.width != width || scratch.height != height) {
             int oldWidth = scratch.width;
             int oldHeight = scratch.height;
             scratch.resize(width, height);
-            LOGGER.info("[mcoo_light_iris_addon] IrisRenderTargets: resize 自有离屏目标 {}x{} -> {}x{}",
+            LOGGER.info("[clair_de_mcoo] IrisRenderTargets: resize 自有离屏目标 {}x{} -> {}x{}",
                     oldWidth, oldHeight, width, height);
         }
         this.width = width;
@@ -156,7 +156,7 @@ public final class IrisRenderTargets {
                             bloomTexture[level][ping], -1);
                 }
             }
-            LOGGER.info("[mcoo_light_iris_addon] Bloom GPU 资源已按需分配：mask={}x{} RGBA16F+depth，"
+            LOGGER.info("[clair_de_mcoo] Bloom GPU 资源已按需分配：mask={}x{} RGBA16F+depth，"
                             + "L0={}x{}，L1={}x{}，L2={}x{}（scale={}）",
                     maskWidth, maskHeight,
                     bloomWidth[0], bloomHeight[0],
@@ -164,7 +164,7 @@ public final class IrisRenderTargets {
                     bloomWidth[2], bloomHeight[2], scale);
             return true;
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] Bloom GPU 资源分配失败，本帧跳过 Bloom", throwable);
+            LOGGER.error("[clair_de_mcoo] Bloom GPU 资源分配失败，本帧跳过 Bloom", throwable);
             destroyBloomTargets();
             return false;
         } finally {
@@ -360,11 +360,11 @@ public final class IrisRenderTargets {
             sceneColorCopy = texture;
             sceneColorCopyWidth = targetWidth;
             sceneColorCopyHeight = targetHeight;
-            LOGGER.info("[mcoo_light_iris_addon] 延迟光斑：原场景颜色副本已分配 {}x{} RGBA8（unit 4）",
+            LOGGER.info("[clair_de_mcoo] 延迟光斑：原场景颜色副本已分配 {}x{} RGBA8（unit 4）",
                     targetWidth, targetHeight);
             return true;
         } catch (Throwable throwable) {
-            LOGGER.error("[mcoo_light_iris_addon] 延迟光斑：原场景颜色副本分配失败", throwable);
+            LOGGER.error("[clair_de_mcoo] 延迟光斑：原场景颜色副本分配失败", throwable);
             destroySceneColorCopy();
             return false;
         }
@@ -392,13 +392,13 @@ public final class IrisRenderTargets {
             int error = GL11.glGetError();
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             if (error != 0) {
-                LOGGER.warn("[mcoo_light_iris_addon] 延迟光斑：场景颜色拷贝 glError=0x{}",
+                LOGGER.warn("[clair_de_mcoo] 延迟光斑：场景颜色拷贝 glError=0x{}",
                         Integer.toHexString(error));
                 return false;
             }
             return true;
         } catch (Throwable throwable) {
-            LOGGER.debug("[mcoo_light_iris_addon] 延迟光斑：场景颜色拷贝异常", throwable);
+            LOGGER.debug("[clair_de_mcoo] 延迟光斑：场景颜色拷贝异常", throwable);
             return false;
         }
     }
@@ -469,7 +469,7 @@ public final class IrisRenderTargets {
         screenTextureId = textureId;
         screenWidth = targetWidth;
         screenHeight = targetHeight;
-        LOGGER.info("[mcoo_light_iris_addon] IrisRenderTargets: 最终画面 FBO 指向 mainRenderTarget 颜色纹理 "
+        LOGGER.info("[clair_de_mcoo] IrisRenderTargets: 最终画面 FBO 指向 mainRenderTarget 颜色纹理 "
                         + "(fbo={}, color0={}, {}x{}, format={}, status={}{})",
                 framebuffer.getId(), textureId, targetWidth, targetHeight, colorTexture.getFormat(), status,
                 status == 36053 ? " (FRAMEBUFFER_COMPLETE)" : " (INCOMPLETE)");
@@ -482,7 +482,7 @@ public final class IrisRenderTargets {
                 // GlFramebuffer#destroy 只删除 FBO 对象；颜色纹理归 Minecraft，绝不能在这里释放。
                 screenFramebuffer.destroy();
             } catch (Throwable throwable) {
-                LOGGER.debug("[mcoo_light_iris_addon] IrisRenderTargets: 旧屏幕空间 FBO 已经随 GL 上下文一起销毁", throwable);
+                LOGGER.debug("[clair_de_mcoo] IrisRenderTargets: 旧屏幕空间 FBO 已经随 GL 上下文一起销毁", throwable);
             }
         }
         screenFramebuffer = null;
@@ -501,9 +501,9 @@ public final class IrisRenderTargets {
         if (scratch != null) {
             try {
                 scratch.destroyBuffers();
-                LOGGER.info("[mcoo_light_iris_addon] IrisRenderTargets: 已销毁自有离屏目标");
+                LOGGER.info("[clair_de_mcoo] IrisRenderTargets: 已销毁自有离屏目标");
             } catch (Throwable throwable) {
-                LOGGER.debug("[mcoo_light_iris_addon] IrisRenderTargets: 自有离屏目标销毁异常", throwable);
+                LOGGER.debug("[clair_de_mcoo] IrisRenderTargets: 自有离屏目标销毁异常", throwable);
             }
             scratch = null;
         }

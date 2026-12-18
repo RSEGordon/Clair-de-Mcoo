@@ -39,7 +39,7 @@ import org.slf4j.LoggerFactory;
  * </ul>
  */
 public final class IrisJetFlameRenderer {
-    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
 
     /** 标准右手法则外向逆时针单位盒（X,Y in [-1,1], Z in [0,1]），36 顶点静态上传一次。 */
     private static final float[] UNIT_BOX_VERTS = {

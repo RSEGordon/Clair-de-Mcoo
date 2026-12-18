@@ -25,7 +25,7 @@ import org.slf4j.LoggerFactory;
  * </ul>
  */
 public final class FlyMeExhaustApiBridge {
-    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
 
     public enum NozzleType {
         JET,

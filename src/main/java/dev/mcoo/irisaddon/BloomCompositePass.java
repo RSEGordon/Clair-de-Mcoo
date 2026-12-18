@@ -28,7 +28,7 @@ import org.slf4j.LoggerFactory;
  * 本 Pass 不采样、不修改原 Block Display 材质，只往最终画面叠加辉光。</p>
  */
 public final class BloomCompositePass {
-    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
 
     private static final float WEIGHT_L0 = 0.32F;
     private static final float WEIGHT_L1 = 0.40F;

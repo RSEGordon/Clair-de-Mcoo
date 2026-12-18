@@ -22,7 +22,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
  * Block Display Bloom 的候选队列）保持休眠。</p>
  */
 public final class IrisOnlyMixinPlugin implements IMixinConfigPlugin {
-    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
 
     private static final boolean IRIS_LOADED = detectIris();
 

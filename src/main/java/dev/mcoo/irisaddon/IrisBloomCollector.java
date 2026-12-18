@@ -79,7 +79,7 @@ import org.slf4j.LoggerFactory;
  * 两条路径都保留真实模型轮廓，绝不使用 1x1x1 包围盒；只有 specialRenderer 的模型安全跳过。
  */
 public final class IrisBloomCollector {
-    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
     /** 每个顶点：position(3) + uv(2) + tint(3) + intensity(1)。 */
     public static final int FLOATS_PER_VERTEX = 9;
 

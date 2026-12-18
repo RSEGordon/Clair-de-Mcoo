@@ -1148,7 +1148,7 @@ public final class IrisAddonConfig {
     private static void writeFile(Path path) throws IOException {
         Files.createDirectories(path.getParent());
         StringBuilder out = new StringBuilder();
-        out.append("# Mcoo Radiance configuration (client-only; edits hot-reload within 1s)\n")
+        out.append("# Clair de Mcoo configuration (client-only; edits hot-reload within 1s)\n")
                 .append("# beam.enabled: master switch for the Iris volumetric searchlight beam path\n")
                 .append("# beam.occlusionMode: gpu (3D voxel DDA, default) | cpu (legacy 2D disk rays)\n")
                 .append("# beam.gridSize: disk ray grid per cone (16 / 32 / 64 / 128; 64 = default, 128 = 16384 rays)\n")

@@ -32,7 +32,7 @@ public final class IrisAddonModSwitcher {
             IrisAddonPanelIcons.ensureRegistered();
             HiOreScreenRegistry.register(new HiOreScreenRegistry.Entry(
                     SCREEN_ID,
-                    new LiteralText("Mcoo Radiance"),
+                    new LiteralText("Clair de Mcoo"),
                     IrisAddonPanelIcons.RADIANCE,
                     null,
                     PRIORITY,

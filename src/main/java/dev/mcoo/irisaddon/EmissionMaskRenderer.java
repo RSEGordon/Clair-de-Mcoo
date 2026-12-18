@@ -36,7 +36,7 @@ import org.slf4j.LoggerFactory;
  * 半分辨率 Z-fighting；玻璃后的发光体因为只采样不透明深度而自然透出。</p>
  */
 public final class EmissionMaskRenderer {
-    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
 
     /** 防自遮挡线性容差（格）。 */
     private static final float DEPTH_TOLERANCE = 0.10F;

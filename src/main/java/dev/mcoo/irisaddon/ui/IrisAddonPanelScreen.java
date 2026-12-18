@@ -43,7 +43,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * Mcoo Radiance 的 HiOre 实时可视化配置面板（v2.2.0 重构版）。
+ * Clair de Mcoo 的 HiOre 实时可视化配置面板（v2.2.0 重构版）。
  *
  * <p><b>架构</b>：顶部常驻「性能档位条（Potato / Low / Med / High / Ultra / 自定义 + 存为自定义）」，
  * 下方 7 个清晰分页（光束 / 高级 / 光晕 / 星芒 / 飞机 / 地面 / 关于），高级光效按类别分组并提供
@@ -123,7 +123,7 @@ public final class IrisAddonPanelScreen extends Screen {
     private boolean saved;
 
     public IrisAddonPanelScreen() {
-        super(Component.literal("Mcoo Radiance"));
+        super(Component.literal("Clair de Mcoo"));
     }
 
     @Override
@@ -314,14 +314,14 @@ public final class IrisAddonPanelScreen extends Screen {
         return this.root;
     }
 
-    /** 标题行：汉堡菜单 + Mcoo Radiance + 实时状态/提示。 */
+    /** 标题行：汉堡菜单 + Clair de Mcoo + 实时状态/提示。 */
     private OreBox titleRow(ComponentContext context) {
         OreBox row = row(context, CONTENT_W, TITLE_H);
         OreIconButton menu = new OreIconButton(context, OreIcons.MENU, (int) MENU_ICON, this::openModSwitcher);
         menu.setHitPadding(3f);
         menu.style().width(20f).height(TITLE_H);
         row.addChild(menu);
-        row.addChild(label(context, "Mcoo Radiance", TypeRole.HEADING, TITLE_W));
+        row.addChild(label(context, "Clair de Mcoo", TypeRole.HEADING, TITLE_W));
         float statusWidth = CONTENT_W - 20f - TITLE_W - 8f;
         this.statusLabel = alignedLabel(context, statusText(), TypeRole.LABEL, statusWidth, TextAlign.END);
         row.addChild(this.statusLabel);

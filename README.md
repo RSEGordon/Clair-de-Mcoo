@@ -1,4 +1,4 @@
-# Mcoo Radiance
+# Clair de Mcoo
 
 2.0.0 沿用原有模组 ID 和配置文件，升级时请移除旧版 JAR。在高级选项中开启 PBR 和「PBR 光束倒影」（`optics.beamMirror`）后，兼容的 Complementary / Euphoria 光影会使用 colortex4 的世界法线和反射强度显示主光束倒影。每盏灯增加一次全屏绘制，反射视线遮挡采用有限步体素采样，多灯场景可单独关闭倒影。
 
@@ -38,10 +38,10 @@
 
 ### 5. HiOre 实时可视化配置面板（Round 3 / Round 4）
 - **HiOre 是可选依赖**：安装 HiOre `>= 26.52.57` 后自动注册配置面板与跨模组切换条目；未安装或版本过旧时只记录一条日志并跳过 UI，**光束 / Bloom / 飞机灯光渲染完全照常**。`fabric.mod.json` 只把 HiOre 放在 `suggests`，不会产生硬依赖或 `NoClassDefFoundError`。
-- **左上角汉堡跨模组抽屉**：本模组以 `mcoo_light_iris_addon:panel`、优先级 `110` 注册到 `HiOreScreenRegistry`；从 Mcoo Lights / Fly Me to the Mcoo 任意面板左上角汉堡按钮即可切换到 `Mcoo Radiance`，风格、顺序、图标与 HiOre 原面板一致。
+- **左上角汉堡跨模组抽屉**：本模组以 `mcoo_light_iris_addon:panel`、优先级 `110` 注册到 `HiOreScreenRegistry`；从 Mcoo Lights / Fly Me to the Mcoo 任意面板左上角汉堡按钮即可切换到 `Clair de Mcoo`，风格、顺序、图标与 HiOre 原面板一致。
 - **五个页签实时调参**：光束（开关 / GPU DDA 或 CPU 2D / 16–128 射线栅格 / **实体遮挡射线** / 强度 / 边缘锐度 / 透光上限 / 光斑伪照亮）、光晕（Block Display Bloom / 触发亮度 / 强度 / 半径 / Gamma / 分辨率比例）、**星芒（开关 / 4–9 片光圈分段按钮 + 实时星芒数说明 / 强度 / 长度）**、飞机（着陆灯与 PSF 点光源参数）、关于（版本 / 集成状态 / 恢复默认 / GPL-3.0-only）。
 - **实时生效**：开关、分段按钮、滑条直接写 `IrisAddonConfig` 运行时值，下一帧立即读取；切换遮挡后端、栅格或 Bloom 分辨率时渲染器自行平滑重建 GL 目标。`完成` / `Esc` 落盘到 `config/mcoo_light_iris_addon.properties`。
-- **可选快捷键**：默认 **未绑定**（`InputConstants.UNKNOWN`），不与 Mcoo Lights / Fly Me to the Mcoo 的 `L` 或 Iris 的 `K`/`R`/`I` 冲突；可在「按键设置 → Mcoo Radiance」中自行绑定「打开 Mcoo Radiance 面板」。
+- **可选快捷键**：默认 **未绑定**（`InputConstants.UNKNOWN`），不与 Mcoo Lights / Fly Me to the Mcoo 的 `L` 或 Iris 的 `K`/`R`/`I` 冲突；可在「按键设置 → Clair de Mcoo」中自行绑定「打开 Clair de Mcoo 面板」。
 - **自适应窗口**：`420×312` 逻辑面板使用 `FitPolicy.CONTAIN`，在 `854×480` 与 `1920×1080` 下均居中完整显示；所有控件用低层 widget API + 明确宽度，避免按钮塌成 0 宽。
 
 ### 6. 镜头光圈星芒（Starburst / Aperture Diffraction，Round 4）
@@ -83,8 +83,8 @@
 
 ## 配置面板与快捷键
 
-- **从汉堡按钮打开**：按 `L`（或对应模组快捷键）打开 Mcoo Lights / Fly Me to the Mcoo 面板 → 点击标题左侧 **☰** → 选择 `Mcoo Radiance`。
-- **从快捷键打开**：进入「选项 → 控制 → 按键绑定 → Mcoo Radiance」，把「打开 Mcoo Radiance 面板」绑定到任意空闲按键（默认未绑定）。绑定后按该键直接打开面板。
+- **从汉堡按钮打开**：按 `L`（或对应模组快捷键）打开 Mcoo Lights / Fly Me to the Mcoo 面板 → 点击标题左侧 **☰** → 选择 `Clair de Mcoo`。
+- **从快捷键打开**：进入「选项 → 控制 → 按键绑定 → Clair de Mcoo」，把「打开 Clair de Mcoo 面板」绑定到任意空闲按键（默认未绑定）。绑定后按该键直接打开面板。
 - 面板透明背景保留实时世界画面；拖动滑条/点击开关时效果立即变化。`恢复默认` 会重置并保存全部参数（默认值见下表），`完成` / `Esc` 关闭并保存。
 - 当 Iris 未开启光影、或未安装某个集成模组时，面板顶部状态与「关于」页会明确标注；这不会影响本模组渲染代码的安全休眠。
 

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "mcoo_light_iris_addon",
   "version": "${version}",
-  "name": "Mcoo Radiance",
+  "name": "Clair de Mcoo",
   "description": "Client-only Iris rendering add-on for mcoo-lights-client and flymetothemcoo: volumetric searchlight & aircraft landing-light cones with GPU 3D VoxelShape DDA shadows, Beacon multi-layer stained-glass mixing, deferred spotlight surface light, Block Display HDR bloom, camera aperture starbursts, and 3D ray-marched volumetric aircraft contrails, and PBR beam reflections on supported shaderpacks. Only active while an Iris shaderpack is in use.",
   "authors": [
     "RSEGordon"

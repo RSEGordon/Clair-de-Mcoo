@@ -6,7 +6,7 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.resources.Identifier;
 
 /**
- * 本模组唯一的按键绑定：打开 Mcoo Radiance 面板。
+ * 本模组唯一的按键绑定：打开 Clair de Mcoo 面板。
  *
  * <p>默认值故意是 {@link InputConstants#UNKNOWN}（未绑定），避免与 Mcoo Lights /
  * Fly Me to the Mcoo 的 {@code L} 键及 Iris 的 {@code K}/{@code R}/{@code I} 冲突。

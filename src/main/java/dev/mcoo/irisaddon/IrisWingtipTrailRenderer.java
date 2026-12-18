@@ -42,7 +42,7 @@ import org.slf4j.LoggerFactory;
  * </ul>
  */
 public final class IrisWingtipTrailRenderer {
-    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
 
     private static final int RIBBON_FLOATS = 12;
     private static final int INITIAL_RIBBON_VERTICES = 8192;

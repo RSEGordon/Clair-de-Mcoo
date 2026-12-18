@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.lwjgl.glfw.GLFW;
 
 /**
- * 可选的「打开 Mcoo Radiance 面板」快捷键（默认未绑定）。
+ * 可选的「打开 Clair de Mcoo 面板」快捷键（默认未绑定）。
  *
  * <p>在 {@link KeyboardHandler#keyPress} 的 HEAD 截获，只有真正打开面板成功才取消事件；
  * HiOre 不可用时放行，不影响玩家把该键绑到其它用途。玩家从任意 Mcoo 面板的左上角汉堡

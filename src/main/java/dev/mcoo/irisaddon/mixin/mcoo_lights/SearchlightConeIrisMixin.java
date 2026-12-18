@@ -49,7 +49,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(value = SearchlightCone.class, remap = false)
 public abstract class SearchlightConeIrisMixin {
-    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
 
     /** 官方 {@code SearchlightCone.pipeline}（private static，26.12.22 字节码已核实）。 */
     @Shadow

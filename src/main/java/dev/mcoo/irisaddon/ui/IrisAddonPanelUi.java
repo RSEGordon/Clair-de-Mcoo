@@ -31,7 +31,7 @@ public final class IrisAddonPanelUi {
             Minecraft.getInstance().setScreenAndShow((Screen) screen);
             return true;
         } catch (Throwable throwable) {
-            McooLightIrisAddon.LOGGER.error("Mcoo Radiance 面板打开失败（HiOre）", throwable);
+            McooLightIrisAddon.LOGGER.error("Clair de Mcoo 面板打开失败（HiOre）", throwable);
             return false;
         }
     }

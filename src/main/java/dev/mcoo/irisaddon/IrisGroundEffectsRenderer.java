@@ -37,7 +37,7 @@ import org.slf4j.LoggerFactory;
  * </ul>
  */
 public final class IrisGroundEffectsRenderer {
-    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
 
     // Pass A: Skid mark ribbon vertex: pos(3) + uv(2) + rgba(4) = 9 floats
     private static final int SKID_FLOATS_PER_VERTEX = 9;

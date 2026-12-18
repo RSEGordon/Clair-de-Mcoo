@@ -41,7 +41,7 @@ import org.slf4j.LoggerFactory;
  * </ul>
  */
 public final class FlyMeLightBridge {
-    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
 
     /** {@code VehicleLightRenderer.BEAM_START_RADIUS}（private static final，字节码已核实）。 */
     private static final float BEAM_START_RADIUS = 0.15F;
@@ -1746,7 +1746,7 @@ public final class FlyMeLightBridge {
         } catch (Throwable throwable) {
             if (!loggedGroundFxError) {
                 loggedGroundFxError = true;
-                LOGGER.warn("[Mcoo Radiance] 采集地面载具车轮特效失败（后续不再刷屏）", throwable);
+                LOGGER.warn("[Clair de Mcoo] 采集地面载具车轮特效失败（后续不再刷屏）", throwable);
             }
         }
     }

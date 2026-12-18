@@ -22,7 +22,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(value = GlowRenderTypes.class, remap = false)
 public abstract class GlowRenderTypesIrisMixin {
-    private static final Logger LOGGER = LoggerFactory.getLogger("Mcoo Radiance");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
 
     @Inject(method = "register", at = @At("TAIL"), require = 0)
     private static void mcooIris$assignPipeline(CallbackInfo callbackInfo) {

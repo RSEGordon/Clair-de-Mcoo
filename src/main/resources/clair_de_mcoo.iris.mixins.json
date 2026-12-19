@@ -10,6 +10,8 @@
     "MinecraftIrisLifecycleMixin",
     "MinecraftTickIrisMixin",
     "VoxelChangesMixin",
+    "VoxyMeshLightsMixin",
+    "VoxyVisibleLightsMixin",
     "DisplayEntityRenderStateMixin",
     "DisplayRendererExtractMixin",
     "BlockDisplaySubmitMixin",

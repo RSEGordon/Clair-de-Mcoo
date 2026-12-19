@@ -410,7 +410,7 @@ public final class IrisPointLightRenderer {
         boolean flymeLights = IrisAddonConfig.flymeEnabled()
                 && IrisAddonConfig.flymeFlareIntensity() > 0.0F;
         boolean starburstLights = IrisAddonConfig.starburstEnabled();
-        boolean worldBlockLights = IrisAddonConfig.starburstWorldBlocksEnabled();
+        boolean worldBlockLights = IrisAddonConfig.starburstWorldBlocksEnabled() || IrisAddonConfig.bloomWorldBlockHaloEnabled();
         if (!flymeLights && !starburstLights && !worldBlockLights) {
             IrisPointLightCollector.clear();
             return;
@@ -582,7 +582,7 @@ public final class IrisPointLightRenderer {
         float halfWidthPx = width * 0.5F;
         float halfHeightPx = height * 0.5F;
         boolean starburstEnabled = IrisAddonConfig.starburstEnabled();
-        boolean worldBlockLights = IrisAddonConfig.starburstWorldBlocksEnabled();
+        boolean worldBlockLights = IrisAddonConfig.bloomWorldBlockHaloEnabled();
         boolean flymeLights = IrisAddonConfig.flymeEnabled()
                 && IrisAddonConfig.flymeFlareIntensity() > 0.0F;
         float starLength = IrisAddonConfig.starburstLength();
@@ -600,7 +600,7 @@ public final class IrisPointLightRenderer {
                     continue;
                 }
             } else if (worldBlock) {
-                if (!worldBlockLights) {
+                if (!worldBlockLights && !allowStar) {
                     continue;
                 }
             } else if (!flymeLights) {
@@ -626,10 +626,12 @@ public final class IrisPointLightRenderer {
             float worldHalf = Math.max(light.halfWidth(), light.halfHeight());
             // 按 1080p 基准归一化屏幕直径，保证 1080p / 2K / 4K 屏的「最大屏幕尺寸」门槛一致！
             float screenDiameter1080 = 2.0F * worldHalf * pixelsPerUnit * (1080.0F / Math.max(1.0F, height));
+            // A verified emitter becomes point-like at distance, even for full cube lamps.
+            float pointWeight = worldBlock ? clamp((10f-screenDiameter1080)/5f,0f,1f) : 0f;
             if (light.applySizeThreshold() && !(screenDiameter1080 <= IrisAddonConfig.starburstMaxScreenPx()
-                    && worldHalf <= IrisAddonConfig.starburstMaxWorldRadius())) {
-                // BlockDisplay & real world light blocks share the exact same world/screen size thresholds.
-                continue;
+                    && (pointWeight > 0 || worldHalf <= IrisAddonConfig.starburstMaxWorldRadius()))) {
+                if (!worldBlock || !worldBlockLights) continue;
+                allowStar = false;
             }
             boolean areaLamp = !starOnly && !worldBlock && light.areaLamp();
             float haloMult = worldBlock ? 0.90F : (areaLamp ? GROUND_HALO_RADIUS_SCALE : HALO_RADIUS_SCALE);
@@ -637,6 +639,11 @@ public final class IrisPointLightRenderer {
                     MIN_RADIUS_PX, maxRadius);
             float baseRadiusY = clamp(light.halfHeight() * pixelsPerUnit * haloMult,
                     MIN_RADIUS_PX, maxRadius);
+            if (worldBlock) {
+                float floor = pointWeight * clamp(height / 90f, 8f, 22f);
+                baseRadiusX = Math.max(baseRadiusX,floor);
+                baseRadiusY = Math.max(baseRadiusY,floor);
+            }
             float bulb;
             if (starOnly) {
                 bulb = clamp(worldHalf * pixelsPerUnit, MIN_BULB_PX, MAX_BULB_PX);
@@ -664,6 +671,7 @@ public final class IrisPointLightRenderer {
                     quadRadiusX / Math.max(baseRadiusX, 1.0E-4F),
                     quadRadiusY / Math.max(baseRadiusY, 1.0E-4F));
             float rawStarWeight = allowStar ? light.starburstWeight() : 0.0F;
+            if (worldBlock && worldHalf > IrisAddonConfig.starburstMaxWorldRadius()) rawStarWeight *= pointWeight;
             if (allowStar && !starOnly && !worldBlock) {
                 // Directional flare attenuation can make a perfectly visible nav light very
                 // dim (e.g. intensity 0.045 at a grazing angle). Keep its diffraction star
@@ -675,7 +683,7 @@ public final class IrisPointLightRenderer {
             // 6 vertices in NDC directly (screen-space quad, no perspective division needed).
             index = putQuad(index, ndcX, ndcY, quadRadiusX / halfWidthPx, quadRadiusY / halfHeightPx,
                     light, bulb, viewDepth, centerU, centerV, worldHalf,
-                    rawStarWeight, starOnly ? 1.0F : 0.0F, haloScale, areaLamp ? 1.0F : 0.0F);
+                    rawStarWeight, starOnly || (worldBlock && !worldBlockLights) ? 1.0F : 0.0F, haloScale, areaLamp ? 1.0F : 0.0F);
             drawn++;
         }
         return drawn;

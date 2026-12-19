@@ -62,7 +62,9 @@ public final class WorldLightBlockScanner {
 
     /** 每帧在 {@code IrisPointLightRenderer#render} 之前调用，增量更新缓存并提交可见方块光源。 */
     public static void collect(Minecraft minecraft) {
-        if (!IrisAddonConfig.starburstWorldBlocksEnabled()) {
+        boolean stars = IrisAddonConfig.starburstEnabled() && IrisAddonConfig.starburstWorldBlocksEnabled();
+        boolean halo = IrisAddonConfig.bloomWorldBlockHaloEnabled();
+        if (!stars && !halo) {
             return;
         }
         if (minecraft == null || minecraft.level == null || minecraft.gameRenderer == null
@@ -100,7 +102,8 @@ public final class WorldLightBlockScanner {
         int totalSlots = spanXZ * spanXZ * spanY;
         long started = System.nanoTime();
         int scanned = 0;
-        for (int step = 0; step < totalSlots && scanned < MAX_SCANS_PER_FRAME; step++) {
+        int step = 0;
+        for (; step < totalSlots && scanned < MAX_SCANS_PER_FRAME; step++) {
             if (scanned > 0 && System.nanoTime() - started > SCAN_BUDGET_NANOS) {
                 break;
             }
@@ -122,18 +125,17 @@ public final class WorldLightBlockScanner {
                 scanned++;
             }
         }
-        sweepCursor = (sweepCursor + Math.max(1, scanned)) % Math.max(1, totalSlots);
+        sweepCursor = (sweepCursor + Math.max(1, step)) % totalSlots;
 
         // 汇总当前窗口内满足最低亮度阈值的世界发光方块，按近到远截取前 MAX_SUBMITTED_PER_FRAME 颗
         float minB = IrisAddonConfig.starburstMinBrightness();
-        float maxWorldR = IrisAddonConfig.starburstMaxWorldRadius();
         SCRATCH.clear();
         for (SectionCache sc : CACHE.values()) {
             if (sc.lights.isEmpty()) {
                 continue;
             }
             for (BlockLight bl : sc.lights) {
-                if (bl.emission < minB || bl.worldRadius > maxWorldR) {
+                if (bl.emission < minB) {
                     continue;
                 }
                 double rx = bl.x - eye.x;
@@ -143,9 +145,15 @@ public final class WorldLightBlockScanner {
                 if (distSq < 0.09D || distSq > MAX_RANGE_SQ) {
                     continue;
                 }
-                SCRATCH.add(new Candidate(bl, rx, ry, rz, distSq));
+                SCRATCH.add(new Candidate(bl, rx, ry, rz, distSq,false));
             }
         }
+        VoxyLights.collect(level, eye, (pos,state) -> {
+            if (state.getLightEmission() < minB) return;
+            BlockLight bl = extractBlockLight(level,state,pos);
+            double x=bl.x-eye.x, y=bl.y-eye.y, z=bl.z-eye.z;
+            SCRATCH.add(new Candidate(bl,x,y,z,x*x+y*y+z*z,true));
+        });
         if (SCRATCH.isEmpty()) {
             return;
         }
@@ -161,6 +169,8 @@ public final class WorldLightBlockScanner {
         for (int i = 0; i < limit; i++) {
             Candidate c = SCRATCH.get(i);
             BlockLight bl = c.light;
+            if (c.distant && VoxyLights.blocked(bl.pos,eye)) continue;
+            if (!c.distant && (!level.hasChunkAt(bl.pos) || level.getBlockState(bl.pos)!=bl.state)) continue;
             double dist = Math.sqrt(c.distSq);
             // 向相机方向微移至方块外表面前（对火把/灯笼仅 ~0.10 格，对 1×1 实心发光块 ~0.46 格），
             // 彻底避免实心灯块被自身前表面 depthtex0 自遮挡，同时墙壁与玩家依然严格遮挡！
@@ -179,13 +189,14 @@ public final class WorldLightBlockScanner {
                     0.0F, 1.0F, 0.0F,
                     bl.worldRadius, bl.worldRadius,
                     bl.r, bl.g, bl.b,
-                    haloIntensity, starWeight, false, true));
+                    haloIntensity, stars ? starWeight : 0, false, true));
         }
     }
 
     public static void clear() {
         CACHE.clear();
         SCRATCH.clear();
+        VoxyLights.clear();
         lastLevel = null;
         sweepCursor = 0;
     }
@@ -193,6 +204,8 @@ public final class WorldLightBlockScanner {
     private static boolean refreshSection(ClientLevel level, SectionCache entry) {
         LevelChunk chunk = level.getChunkSource().getChunkNow(entry.cx, entry.cz);
         if (chunk == null) {
+            entry.lights.clear();
+            entry.scanned=false;
             return false;
         }
         int sectionIndex = level.getSectionIndexFromSectionY(entry.cy);
@@ -259,7 +272,7 @@ public final class WorldLightBlockScanner {
         return true;
     }
 
-    private static boolean isEmissiveCandidate(BlockState state) {
+    static boolean isEmissiveCandidate(BlockState state) {
         if (state == null || state.getLightEmission() <= 0) {
             return false;
         }
@@ -268,7 +281,7 @@ public final class WorldLightBlockScanner {
             return true;
         }
         // 排除大面积岩浆海、火焰与传送门，避免熔岩湖刷出上千颗星芒
-        return !path.equals("lava")
+        return !path.equals("light") && !path.equals("lava")
                 && !path.equals("fire")
                 && !path.equals("soul_fire")
                 && !path.equals("nether_portal")
@@ -319,7 +332,7 @@ public final class WorldLightBlockScanner {
         }
 
         float[] rgb = colorForBlock(level, state, pos, path);
-        return new BlockLight(cx, cy, cz, worldRadius, surfacePull, emission, rgb[0], rgb[1], rgb[2]);
+        return new BlockLight(cx, cy, cz, worldRadius, surfacePull, emission, rgb[0], rgb[1], rgb[2],pos.immutable(),state);
     }
 
     private static float[] colorForBlock(ClientLevel level, BlockState state, BlockPos pos, String path) {
@@ -394,10 +407,10 @@ public final class WorldLightBlockScanner {
     }
 
     private record BlockLight(double x, double y, double z, float worldRadius, float surfacePull,
-                              int emission, float r, float g, float b) {
+                              int emission, float r, float g, float b, BlockPos pos, BlockState state) {
     }
 
-    private record Candidate(BlockLight light, double rx, double ry, double rz, double distSq) {
+    private record Candidate(BlockLight light, double rx, double ry, double rz, double distSq, boolean distant) {
     }
 
     private static final class SectionCache {

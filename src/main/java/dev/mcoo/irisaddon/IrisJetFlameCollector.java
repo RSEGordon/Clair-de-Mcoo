@@ -32,7 +32,7 @@ public final class IrisJetFlameCollector {
             float speedMps,
             float intensity,
             float seed,
-            boolean spaceship,
+            boolean spaceship, boolean heatOnly,
             float tintR, float tintG, float tintB
     ) {
         public JetFlame(
@@ -52,7 +52,7 @@ public final class IrisJetFlameCollector {
                     rightX, rightY, rightZ, upX, upY, upZ,
                     rx, ry, length, throttle, afterburner,
                     timeSeconds, speedMps, intensity, seed,
-                    false, 1.0F, 1.0F, 1.0F);
+                    false, false, 1.0F, 1.0F, 1.0F);
         }
     }
 

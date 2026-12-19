@@ -37,7 +37,6 @@ public final class IrisStageHooks {
     private static final IrisWingtipTrailRenderer WINGTIP_TRAIL = new IrisWingtipTrailRenderer();
     private static final IrisJetFlameRenderer JET_FLAME = new IrisJetFlameRenderer();
     private static final IrisGroundEffectsRenderer GROUND_EFFECTS = new IrisGroundEffectsRenderer();
-    private static final ScreenSpaceStarburstPass SCREEN_STARBURST = new ScreenSpaceStarburstPass();
     private static final IrisLampFaceRenderer LAMP = new IrisLampFaceRenderer();
     private static final IrisPointLightRenderer POINT_LIGHT = new IrisPointLightRenderer();
     private static final IrisBloomRenderer BLOOM = new IrisBloomRenderer();
@@ -249,12 +248,9 @@ public final class IrisStageHooks {
             }
             PassTimings.mark(6);
             try {
-                // v1.9.1: screen-space isolated-hotspot halo & aperture starburst pass
-                // (works on Voxy distant LOD city/airport lights AND all loaded world blocks).
-                // Runs before POINT_LIGHT so aircraft flares aren't double-starbursted.
-                SCREEN_STARBURST.render(pipeline, RENDER_TARGETS);
+                WorldLightBlockScanner.collect(Minecraft.getInstance());
             } catch (Throwable throwable) {
-                logFailure("ScreenSpaceStarburstPass", throwable);
+                logFailure("WorldLightBlockScanner", throwable);
             }
             PassTimings.mark(7);
             // Keep the compact Mach cells out of the isolated point-source starburst detector.
@@ -354,7 +350,6 @@ public final class IrisStageHooks {
         WINGTIP_TRAIL.destroy();
         JET_FLAME.destroy();
         GROUND_EFFECTS.destroy();
-        SCREEN_STARBURST.destroy();
         LAMP.destroy();
         POINT_LIGHT.destroy();
         BLOOM.destroy();

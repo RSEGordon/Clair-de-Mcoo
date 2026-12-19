@@ -780,10 +780,13 @@ public final class VolumetricBeamRenderer {
                                     ? max(0.0, dot(nSurf, toLight))
                                     : (0.45 * shadowVis);
                             float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
-                            float rimSpot = 1.0 - smoothstep(edgeStart, 1.0, rNormSurf);
+                            // A focused centre over a broad feathered spill, independent of the fog rim.
+                            float focus = exp(-rNormSurf * rNormSurf * mix(4.5, 2.8, edgeStart));
+                            float rimSpot = (0.42 + 0.78 * focus)
+                                    * (1.0 - smoothstep(0.24 * edgeStart, 1.0, rNormSurf));
                             float trueSurfDist = uAxialPathOffset + max(axialSurf - axialOrigin, 0.0);
                             float uSurf = clamp(trueSurfDist / max(uTotalRange, 1.0), 0.0, 1.0);
-                            float distAtten = (1.0 - uSurf)
+                            float distAtten = (1.0 - smoothstep(0.0, 1.0, uSurf))
                                     / (1.0 + 0.0016 * trueSurfDist * trueSurfDist);
                             float spotEnergy = ndotl * rimSpot * distAtten * shadowVis * uBrightness;
                             // ---- animated underwater caustics on riverbeds / sea floors ----
@@ -801,10 +804,11 @@ public final class VolumetricBeamRenderer {
                             // their OWN real colours instead of washing out to flat white.
                             vec3 sceneCol = texture(uSceneColor, screenUv).rgb;
                             float sceneLuma = max(dot(sceneCol, vec3(0.2126, 0.7152, 0.0722)), 1.0e-4);
-                            vec3 surfaceTint = clamp(sceneCol / max(sceneLuma, 0.045), vec3(0.0), vec3(2.2));
-                            vec3 litColor = surfaceTint * max(sceneLuma, 0.075) * spotLight * 2.85;
-                            litDelta = litColor + spotLight * 0.03;
-                            litDelta = litDelta / (1.0 + 0.55 * litDelta);
+                            float night = 1.0 - smoothstep(0.035, 0.36, sceneLuma);
+                            vec3 response = mix(sceneCol, sqrt(max(sceneCol, vec3(0.0))), 0.68 * night);
+                            vec3 reflected = spotLight * (response * 2.45 + 0.018);
+                            float strongest = max(reflected.r, max(reflected.g, reflected.b));
+                            litDelta = reflected / (1.0 + 0.94 * strongest);
                         }
                     }
                 }

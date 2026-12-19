@@ -32,6 +32,7 @@ public final class IrisBloomRenderer {
     private final EmissionMaskRenderer maskRenderer = new EmissionMaskRenderer();
     private final BloomBlurPass blurPass = new BloomBlurPass();
     private final BloomCompositePass compositePass = new BloomCompositePass();
+    private final DisplayLightPass displayLights = new DisplayLightPass();
     private boolean loggedFirstDraw;
     private boolean loggedDepthFallback;
     private boolean loggedDepthUnavailable;
@@ -154,6 +155,10 @@ public final class IrisBloomRenderer {
 
         int meshFloatCount = IrisBloomCollector.meshFloatCount();
         int vertexCount = IrisBloomCollector.meshVertexCount();
+        if (hasBlockDisplay && voxelGrid != null && voxelGrid.isReady()) {
+            displayLights.render(renderTargets, mainTarget.width, mainTarget.height, fullDepthId,
+                    viewProjection, camera.position(), voxelGrid, reverseZ);
+        }
 
         try {
             if (!maskRenderer.render(renderTargets, IrisBloomCollector.mesh(), meshFloatCount, vertexCount,
@@ -250,6 +255,7 @@ public final class IrisBloomRenderer {
     }
 
     public void destroy() {
+        displayLights.destroy();
         maskRenderer.destroy();
         blurPass.destroy();
         compositePass.destroy();

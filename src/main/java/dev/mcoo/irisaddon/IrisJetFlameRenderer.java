@@ -116,6 +116,8 @@ public final class IrisJetFlameRenderer {
             uniform int uSteps;
             uniform int uSpaceship;
             uniform vec3 uTintColor;
+            uniform sampler2D uBackground;
+            uniform int uEnvironment; // 1 = lit exhaust, 2 = dry jet distortion only
 
             const ivec3 VOXEL_MASK = ivec3(255, 255, 255);
 
@@ -232,6 +234,57 @@ public final class IrisJetFlameRenderer {
                 float intensity = uParams.z;
                 float seed = uParams.w;
 
+                if (uEnvironment != 0) {
+                    float power = throttle * (0.58 + 0.42 * throttle);
+                    float reach = plumeLen + 6.0 * avgR * power;
+                    // Closest visible point on the ray to the exhaust axis.
+                    float lateral = dot(rdL.xy, rdL.xy);
+                    float t = lateral > 0.0001 ? -dot(roL.xy, rdL.xy) / lateral : (tStart + tEnd) * 0.5;
+                    t = clamp(t, tStart, tEnd);
+                    vec3 q = roL + t * rdL;
+                    float u = clamp(q.z / reach, 0.0, 1.0);
+                    float radial = length(q.xy / vec2(rx, ry));
+                    float heat = smoothstep(0.0, 0.12, u) * (1.0 - smoothstep(0.48, 1.0, u))
+                            * (1.0 - smoothstep(0.32, 1.35 + u, radial)) * power;
+                    vec3 light = vec3(0.0);
+                    if (uEnvironment == 1 && tScene < tFar) {
+                        vec3 surface = roL + rdL * tScene;
+                        vec3 delta = surface - vec3(0, 0, clamp(surface.z, 0.0, plumeLen * 0.55));
+                        float reachLight = min(5.5, avgR * (6.0 + 4.0 * power + 3.0 * ab));
+                        float distanceRatio = length(delta) / reachLight;
+                        float attenuation = (1.0 - smoothstep(0.36, 1.0, distanceRatio))
+                                / (1.0 + 4.0 * distanceRatio * distanceRatio);
+                        float cooling = 1.0 - 0.62 * smoothstep(0.0, plumeLen, surface.z);
+                        vec3 color = uSpaceship != 0 ? uTintColor : vec3(1.0, 0.32, 0.055);
+                        light = color * attenuation * cooling * (0.36 + 0.58 * ab) * power
+                                * intensity * mix(0.5, 1.0, uDarkness);
+                    }
+                    if (heat < 0.001 && max(light.r,max(light.g,light.b)) < 0.001) discard;
+                    vec3 original = textureLod(uBackground, screenUv, 0.0).rgb;
+                    vec3 shifted = original;
+                    if (heat > 0.001) {
+                        vec3 field = vec3(q.xy / avgR * 2.8, q.z / avgR * 0.78 - uTime * 6.0 + seed);
+                        vec2 jitter = vec2(vnoise3(field), vnoise3(field + 17.4)) - 0.5;
+                        vec2 offset = jitter * heat * (6.0 + 5.0 * ab) * min(1.0, 12.0 / max(t, 0.1)) / uResolution;
+                        vec2 uv = clamp(screenUv + offset, vec2(0.0), vec2(1.0));
+                        if (effectiveSceneDist(uv, camOrigin) > t) {
+                            shifted = textureLod(uBackground, uv, 0.0).rgb;
+                            if (uSpaceship != 0) {
+                                shifted.r = textureLod(uBackground, mix(screenUv,uv,0.68), 0.0).r;
+                                shifted.b = textureLod(uBackground, mix(screenUv,uv,0.85), 0.0).b;
+                            }
+                        }
+                    }
+                    // Premultiplied difference preserves previous nozzles on uniform backgrounds.
+                    vec3 delta = shifted - original;
+                    vec3 loss = -delta / max(original, vec3(0.004));
+                    float alpha = clamp(max(loss.r, max(loss.g, loss.b)), 0.0, 1.0);
+                    vec3 bounce = light * (0.08 + 1.35 * sqrt(max(original, vec3(0.0))));
+                    bounce *= (1.0 - original) / (1.0 + max(bounce.r, max(bounce.g, bounce.b)));
+                    fragColor = vec4(max(vec3(0), delta + alpha * original) + bounce, alpha);
+                    return;
+                }
+
                 float dry = smoothstep(0.08, 0.90, throttle);
                 float throatVis = max(0.72 * smoothstep(0.06, 0.35, throttle), smoothstep(0.0, 0.28, ab));
                 float plumeVis = max(0.86 * dry, smoothstep(0.0, 0.68, ab));
@@ -241,7 +294,9 @@ public final class IrisJetFlameRenderer {
                 // Oblique rays cross several shock fronts. Keep the sample spacing below
                 // their thickness even when the nozzle is only a few pixels across.
                 float axialSpan = abs(rdL.z) * (tEnd - tStart) / plumeLen;
-                int steps = clamp(max(uSteps, int(ceil(42.0 * axialSpan))), 12, 48);
+                // A hovering ship has only a recessed ring, no axial shock cells.
+                float detail = uSpaceship != 0 ? 24.0 * throttle : 42.0;
+                int steps = clamp(max(uSteps, int(ceil(detail * axialSpan))), 12, 48);
                 float stepLen = (tEnd - tStart) / float(steps);
 
                 // 声学高频脉动（每台发动机独立相位，模拟奥林匹斯 593 加力轰鸣）
@@ -261,7 +316,8 @@ public final class IrisJetFlameRenderer {
                     float boost = smoothstep(0.0, 1.0, ab);
                     float speedN = throttle;
                     float plasmaAcoustic = 0.985 + 0.015 * sin(uTime * 34.0 + seed * 19.0);
-                    float plasmaFlow = uTime * (9.5 + 7.5 * boost) + seed * 13.7;
+                    // Avoid a phase discontinuity when boost changes after a long flight.
+                    float plasmaFlow = uTime * 8.0 + seed * 13.7;
                     float plasmaStretch = 0.58 / (1.0 + 0.35 * boost + 0.004 * uSpeedMps);
 
                     vec3 baseTint = max(uTintColor, vec3(0.04));
@@ -284,9 +340,16 @@ public final class IrisJetFlameRenderer {
                         float axialIn = smoothstep(-0.14 * avgR, 0.08 * avgR, p.z);
                         if (axialIn < 1.0 && radius < 1.04) {
                             float cavity = smoothstep(-throatDepth, -0.30 * throatDepth, p.z) * (1.0 - axialIn);
-                            float disc = 1.0 - smoothstep(0.55, 0.96, radius);
-                            float ring = bell((radius - 0.80) * 11.0);
-                            throat += (colCore * disc * (0.95 + 0.85 * boost) + colMid * ring * 1.45)
+                            float disc = 1.0 - smoothstep(0.36, 0.90, radius);
+                            // Two opposed highlights travel around the lip without an angular seam.
+                            float angle = uTime * 2.2 + seed;
+                            float sweep = dot(crossSection, vec2(cos(angle), sin(angle)));
+                            float glint = bell(sweep * 5.0);
+                            float ring = bell((radius - 0.84) * 18.0);
+                            float inner = bell((radius - 0.56) * 21.0);
+                            throat += (colCore * disc * (0.07 + 0.42 * pwr + 0.20 * boost)
+                                    + colMid * ring * (3.6 + 2.4 * glint)
+                                    + colOuter * inner * (2.7 - 1.5 * glint))
                                     * cavity * (0.55 + 1.10 * throttle) * depthFade;
                         }
                         if (axialIn <= 0.001 || pwr <= 0.001) {
@@ -294,7 +357,8 @@ public final class IrisJetFlameRenderer {
                         }
                         float u = clamp(p.z / plumeLen, 0.0, 1.0);
                         // 水滴形流线收束包络：喷口饱满，往后收成锐利高速等离子尾锥
-                        float width = 0.96 - 0.50 * pow(u, 0.72) - 0.28 * u * u;
+                        float width = 0.94 - 0.46 * pow(u, 0.72) - 0.30 * u * u
+                                - 0.09 * bell((u - 0.27) * 9.0) * pwr;
                         float r = radius / max(width, 0.06);
                         if (r >= 1.50) {
                             continue;
@@ -321,9 +385,13 @@ public final class IrisJetFlameRenderer {
                         vec3 col = mix(colOuter, colMid, midMix);
                         col = mix(col, colCore, coreMix);
 
-                        float density = (spine * (1.25 + 0.85 * boost) + sheath * (0.92 + 0.35 * speedN))
-                                * (1.0 + 0.38 * pinch + 0.08 * noise);
-                        plume += col * density * (1.25 + 1.10 * speedN + 2.15 * boost)
+                        float jacket = bell((r - 0.81) * 6.5) * (1.0 - smoothstep(0.0, 0.74, u));
+                        vec3 plasma = col * (spine * (1.16 + 0.60 * boost) + sheath * 0.68)
+                                + colOuter * jacket * (0.65 + 0.3 * noise);
+                        float pulse = bell(12.0 * (fract(2.4 * u - uTime * 2.0 + seed) - 0.5));
+                        plasma += colMid * jacket * pulse * (0.85 + boost);
+                        plasma += colCore * bell(6.0 * r) * (1.0 - smoothstep(0.45, 1.0, u)) * (0.7 + boost);
+                        plume += plasma * (1.0 + 0.52 * pinch + 0.08 * noise) * (1.2 + speedN + 1.25 * boost)
                                 * pwr * axialIn * plasmaAcoustic * depthFade;
                     }
                 } else {
@@ -357,10 +425,11 @@ public final class IrisJetFlameRenderer {
                         // perturbs its boundary, so it cannot produce detached sparks or puffs.
                         float u = clamp(p.z / plumeLen, 0.0, 1.0);
                         float width = 0.94 - 0.31 * sqrt(u) - 0.11 * u * u;
+                        width *= 1.0 + 0.085 * shock * sin(27.0 * u) * exp(-1.6 * u);
                         float r = radius / width;
                         if (r >= 1.55) continue;
-                        float noise = fbm2(vec3(crossSection * 1.9, p.z / avgR * stretch - flow)) - 0.5;
-                        r *= 1.0 + (0.07 + 0.18 * u) * noise;
+                        float noise = fbm2(vec3(crossSection * 3.8, p.z / avgR * stretch - flow)) - 0.5;
+                        r *= 1.0 + (0.09 + 0.38 * u) * noise;
                         float body = bell(1.22 * r) * (1.0 - smoothstep(0.85, 1.34, r));
                         float falloff = exp(-u * (1.70 + 2.15 * u)) * (1.0 - smoothstep(0.84, 1.0, u));
 
@@ -378,8 +447,14 @@ public final class IrisJetFlameRenderer {
                         float phase = u * (4.7 + u) - 0.22;
                         float cell = abs(fract(phase) - 0.5);
                         float band = bell(5.0 * (cell - 0.22 * r)) * shock * exp(-3.2 * u);
-                        float density = body * (1.0 + 0.32 * band + 0.12 * noise);
-                        plume += tint * density * falloff * (1.08 * dry + 0.07 * shock + 3.25 * ab)
+                        float shear = bell((r - 0.86 - 0.14 * noise) * 6.8);
+                        float ridge = bell((cell - 0.38 * r) * 10.0) * shock * exp(-2.6 * u);
+                        float knot = bell(7.5 * (cell + 0.18 * r)) * shock * exp(-1.6 * u);
+                        vec3 emission = tint * body * (0.76 - 0.24 * shock + 0.30 * band + 0.25 * noise)
+                                + vec3(1.0, 0.17, 0.015) * shear * (0.31 + 0.40 * noise)
+                                + vec3(1.0, 0.70, 0.19) * ridge * body * 1.65
+                                + vec3(1.0, 0.87, 0.48) * knot * 2.1;
+                        plume += emission * falloff * (1.08 * dry + 0.07 * shock + 3.25 * ab)
                                 * plumeVis * axialIn * acoustic * depthFade;
                     }
                 }
@@ -432,6 +507,7 @@ public final class IrisJetFlameRenderer {
     private int uSteps = -1;
     private int uSpaceship = -1;
     private int uTintColor = -1;
+    private int uBackground, uEnvironment;
 
     private final FloatBuffer matrixBuffer = BufferUtils.createFloatBuffer(16);
     private boolean loggedFirstDraw;
@@ -475,6 +551,8 @@ public final class IrisJetFlameRenderer {
             uSteps = GlStateManager._glGetUniformLocation(program, "uSteps");
             uSpaceship = GlStateManager._glGetUniformLocation(program, "uSpaceship");
             uTintColor = GlStateManager._glGetUniformLocation(program, "uTintColor");
+            uBackground = GL20.glGetUniformLocation(program, "uBackground");
+            uEnvironment = GL20.glGetUniformLocation(program, "uEnvironment");
 
             if (program <= 0 || uViewProj < 0 || uSceneDepth < 0 || uOrigin < 0 || uDims < 0) {
                 throw new IllegalStateException("IrisJetFlameRenderer uniform/program 缺失");
@@ -590,6 +668,7 @@ public final class IrisJetFlameRenderer {
         int prevFrontFace = GL11.glGetInteger(GL11.GL_FRONT_FACE);
         try {
             IrisPipelineAccess.forceBindFramebuffer(screenTarget);
+            boolean copied = renderTargets.ensureSceneColorCopy(width, height) && renderTargets.copySceneColor(width, height);
             GlStateManager._viewport(0, 0, width, height);
             GlStateManager._disableScissorTest();
             GlStateManager._disableDepthTest();
@@ -615,6 +694,7 @@ public final class IrisJetFlameRenderer {
             GlStateManager._glUseProgram(program);
 
             GL20.glUniform1i(uSceneDepth, 0);
+            GL20.glUniform1i(uBackground, 4);
             GL20.glUniform1i(uFullDepth, 1);
             GL20.glUniform1i(uVoxelTex, 2);
             GL20.glUniform1i(uHasVoxelGrid, hasGrid ? 1 : 0);
@@ -641,12 +721,24 @@ public final class IrisJetFlameRenderer {
             GlStateManager._glBindVertexArray(vao);
 
             int drawn = 0;
+            for (int pass = copied ? 0 : 1; pass <= 1; pass++) {
             for (IrisJetFlameCollector.JetFlame f : flames) {
+                if (pass == 1 && f.heatOnly()) continue;
                 float avgR = 0.5F * (f.rx() + f.ry());
                 float throatDepth = Math.max(0.20F, avgR * 0.72F);
                 float padRx = f.rx() * 1.46F;
                 float padRy = f.ry() * 1.46F;
                 float zMax = f.length();
+                float zMin = -throatDepth;
+                GL20.glUniform1i(uEnvironment, pass == 1 ? 0 : f.heatOnly() ? 2 : 1);
+                if (pass == 0) {
+                    if (f.throttle() <= 0.01F) continue;
+                    float reach = f.heatOnly() ? 0 : Math.min(5.5f, avgR * 13f);
+                    padRx = Math.max(reach, f.rx() * 2.4f);
+                    padRy = Math.max(reach, f.ry() * 2.4f);
+                    zMin = -reach;
+                    zMax = Math.max(zMax + avgR * 6f, zMax * .55f + reach);
+                }
 
                 float distSq = f.camX() * f.camX() + f.camY() * f.camY() + f.camZ() * f.camZ();
                 int steps = distSq > 48.0F * 48.0F ? Math.max(12, baseSteps - 8)
@@ -657,7 +749,7 @@ public final class IrisJetFlameRenderer {
                 GL20.glUniform3f(uUp, f.upX(), f.upY(), f.upZ());
                 GL20.glUniform3f(uAxis, f.axisX(), f.axisY(), f.axisZ());
                 GL20.glUniform4f(uDims, f.rx(), f.ry(), throatDepth, f.length());
-                GL20.glUniform4f(uBoxBounds, padRx, padRy, -throatDepth, zMax);
+                GL20.glUniform4f(uBoxBounds, padRx, padRy, zMin, zMax);
                 GL20.glUniform4f(uParams, f.throttle(), f.afterburner(), f.intensity(), f.seed());
                 GL20.glUniform1f(uTime, f.timeSeconds());
                 GL20.glUniform1f(uSpeedMps, f.speedMps());
@@ -670,7 +762,8 @@ public final class IrisJetFlameRenderer {
                 }
 
                 GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 36);
-                drawn++;
+                if (pass == 1 || f.heatOnly()) drawn++;
+            }
             }
 
             if (!loggedFirstDraw && drawn > 0) {
@@ -694,6 +787,8 @@ public final class IrisJetFlameRenderer {
         } finally {
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glUseProgram(0);
+            GlStateManager._activeTexture(GL13.GL_TEXTURE4);
+            GlStateManager._bindTexture(0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE2);
             GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE1);

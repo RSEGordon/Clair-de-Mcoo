@@ -680,7 +680,7 @@ public final class FlyMeLightBridge {
         }
         if (IrisAddonConfig.flymeJetFlameEnabled()) {
             if (apiExhaust != null) {
-                if (apiExhaust.hasAfterburningNozzle() || apiExhaust.hasSpaceshipNozzle()) {
+                if (!apiExhaust.nozzles().isEmpty()) {
                     recordApiJetFlames(state, apiExhaust);
                 }
             } else if (olympusFlames && !nozzles.isEmpty()) {
@@ -748,9 +748,6 @@ public final class FlyMeLightBridge {
         int idx = 0;
         for (FlyMeExhaustApiBridge.NozzleSnapshot n : apiExhaust.nozzles()) {
             boolean isShip = n.isSpaceship();
-            if (!isShip && !n.supportsAfterburner()) {
-                continue;
-            }
             if (!isShip && dry <= 0.005F && smoothedReheat <= 0.005F) {
                 continue;
             }
@@ -782,7 +779,13 @@ public final class FlyMeLightBridge {
             }
             float avgR = 0.5F * (n.rx() + n.ry());
             float seed = ((entityId * 31 + idx * 97) & 1023) * 0.137F;
-            if (isShip) {
+            if (n.type() == FlyMeExhaustApiBridge.NozzleType.JET) {
+                if (dry > 0.005F) IrisJetFlameCollector.add(new IrisJetFlameCollector.JetFlame(
+                        camX, camY, camZ, axisWorld.x, axisWorld.y, axisWorld.z,
+                        rightWorld.x, rightWorld.y, rightWorld.z, upWorld.x, upWorld.y, upWorld.z,
+                        n.rx(), n.ry(), avgR * (3 + 13 * dry) * userLen, throttle, 0,
+                        (float) (tick / 20.0), speedMps, userIntensity, seed, false, true, 0, 0, 0));
+            } else if (isShip) {
                 int rgb = n.colorRgb();
                 float tr = ((rgb >>> 16) & 0xFF) / 255.0F;
                 float tg = ((rgb >>> 8) & 0xFF) / 255.0F;
@@ -809,7 +812,7 @@ public final class FlyMeLightBridge {
                         speedMps,
                         userIntensity,
                         seed,
-                        true,
+                        true, false,
                         tr, tg, tb));
                 // 航天器高速离子流光拖尾（衔接喷口尾焰向后延展，随速度与加力拉出修长弧光）
                 float trailOffset = Math.min(avgR * .65f, plumeLen * .4f);

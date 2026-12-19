@@ -52,7 +52,7 @@ public final class IrisGroundEffectsCollector {
 
     /** 环形缓冲区：一条连接两个触地点的连续斜接轮胎印带段（p0 用 right0、p1 用 right1 无缝衔接）。 */
     public static final class SkidSegment {
-        public float arcStart, arcEnd;
+        public float arcStart, arcEnd, slip;
         public double x0, y0, z0;
         public double x1, y1, z1;
         public float right0X, right0Z;
@@ -101,30 +101,48 @@ public final class IrisGroundEffectsCollector {
         static final SurfaceMaterial PAVED = new SurfaceMaterial(
                 false, 0.0F, 0.0F, 0.0F, 0.0F,
                 0.085F, 0.084F, 0.09F, 0.84F);
+        static final SurfaceMaterial GRASS = new SurfaceMaterial(false, 0, 0, 0, 0, 0.25F, 0.26F, 0.12F, 0.46F);
     }
 
-    /** 单辆地面载具 4 个车轮的连续追踪状态（0=FL, 1=FR, 2=RL, 3=RR）。 */
+    /** 0=FL, 1=FR, 2=RL, 3=RR. API 1.9 may also supply extra axles. */
     private static final class VehicleTrack {
-        final double[] prevX = new double[4];
-        final double[] prevY = new double[4];
-        final double[] prevZ = new double[4];
-        final float[] prevRightX = new float[4];
-        final float[] prevRightZ = new float[4];
-        final float[] prevHalfW = new float[4];
-        final boolean[] hasPrev = new boolean[4];
-        final boolean[] hasPrevDir = new boolean[4];
-        final Plume[] smoke = {new Plume(), new Plume()};
-        final Plume[] dust = {new Plume(), new Plume()};
-        final float[] stationary = new float[4];
-        final double[] restX = new double[4], restZ = new double[4];
-        final float[] arc = new float[4];
+        final Object proxy;
+        final int mask;
+        long tick;
+        final int size;
+        final WheelSlip[] wheels = {new WheelSlip(), new WheelSlip(), new WheelSlip(), new WheelSlip()};
+        final double[] prevX, prevY, prevZ, restX, restZ, x, y, z;
+        final float[] prevRightX, prevRightZ, prevHalfW, stationary, arc;
+        final boolean[] hasPrev, hasPrevDir, grounded;
+        final SurfaceMaterial[] materials;
+        final Plume[] smoke, dust;
+        VehicleTrack(Object proxy, int mask, float now) {
+            this.proxy = proxy;
+            this.mask = mask;
+            lastSampleSec = now;
+            size = Integer.SIZE - Integer.numberOfLeadingZeros(mask);
+            prevX = new double[size]; prevY = new double[size]; prevZ = new double[size];
+            x = new double[size]; y = new double[size]; z = new double[size];
+            restX = new double[size]; restZ = new double[size];
+            prevRightX = new float[size]; prevRightZ = new float[size]; prevHalfW = new float[size];
+            stationary = new float[size]; arc = new float[size];
+            hasPrev = new boolean[size]; hasPrevDir = new boolean[size]; grounded = new boolean[size];
+            materials = new SurfaceMaterial[size];
+            smoke = new Plume[size]; dust = new Plume[size];
+            for (int i = 0; i < size; i++) { smoke[i] = new Plume(); dust[i] = new Plume(); }
+        }
+
+        void detach() {
+            for (Plume p : smoke) p.reset();
+            for (Plume p : dust) p.reset();
+        }
         float prevLaunchCharge;
         float prevAbsSpeed;
         float launchSpinTimer;
         float lastSampleSec;
     }
 
-    // One independent track per rear wheel and medium. Store the fractional distance
+    // One independent track per wheel and medium. Store the fractional distance
     // from the previous emission, including when a single frame spans several nodes.
     private static final class Plume {
         double x, y, z, dx, dy, dz, phase, first, step;
@@ -470,12 +488,12 @@ public final class IrisGroundEffectsCollector {
     }
 
     /** 每帧采样一辆地面载具（从 ProxyModelRenderer 满帧率调用，优先使用 4 个真实渲染车轮位置）。 */
-    public static void sampleGroundVehicle(ClientLevel level, int entityId,
+    public static void sampleGroundVehicle(ClientLevel level, int entityId, Object proxy, float partialTick,
                                            double centerX, double baseY, double centerZ,
                                            float yawDeg, float trackWidth, float wheelbase,
                                            double[] exactWX, double[] exactWY, double[] exactWZ,
                                            boolean[] exactValid,
-                                           float speedMps, float driftAngleDeg,
+                                           float speedMps, float steerDeg, float rollingMps,
                                            float launchCharge, boolean onGround,
                                            boolean braking, boolean handbraking,
                                            boolean drifting, boolean reversing) {
@@ -483,18 +501,30 @@ public final class IrisGroundEffectsCollector {
             return;
         }
         float now = nowSec();
-        VehicleTrack track = VEHICLES.computeIfAbsent(entityId, k -> {
-            VehicleTrack vt = new VehicleTrack();
-            vt.lastSampleSec = now;
-            return vt;
-        });
+        FlyMeWheels frame = FlyMeWheels.read(entityId, partialTick);
+        VehicleTrack track = VEHICLES.get(entityId);
+        if (frame == null && FlyMeWheels.available()) {
+            if (track != null) { track.detach(); VEHICLES.remove(entityId); }
+            return;
+        }
+        int mask = frame == null ? 15 : frame.mask;
+        if (track == null || track.proxy != proxy || track.mask != mask || (frame != null
+                && (frame.tick < track.tick || frame.tick - track.tick > 10))) {
+            if (track != null) track.detach();
+            track = new VehicleTrack(proxy, mask, now);
+            VEHICLES.put(entityId, track);
+        }
+        if (frame != null) {
+            track.tick = frame.tick;
+            onGround = true; // Individual contacts below supersede the vehicle-wide flag.
+        }
         float elapsed = now - track.lastSampleSec;
         if (!onGround || elapsed > 0.22F) {
+            for (WheelSlip wheel : track.wheels) wheel.reset();
             Arrays.fill(track.hasPrev, false);
             Arrays.fill(track.hasPrevDir, false);
             Arrays.fill(track.stationary, 0);
-            for (Plume p : track.smoke) p.reset();
-            for (Plume p : track.dust) p.reset();
+            track.detach();
         }
         float dt = Math.max(0.0F, Math.min(0.10F, elapsed));
         track.lastSampleSec = now;
@@ -503,12 +533,11 @@ public final class IrisGroundEffectsCollector {
         }
 
         float absSpeed = Math.abs(speedMps);
-        // 弹射起步检测：蓄力后松开手刹的瞬间（launchCharge 骤降）触发 1.9 秒后轮打滑拖印与浓烟！
+        // 起步计时只影响烟尘，轮胎痕迹由各轮的滑移决定。
         if (track.prevLaunchCharge > 0.15F && launchCharge < track.prevLaunchCharge - 0.12F) {
             float boostDur = 1.9F * Math.max(0.45F, Math.min(1.0F, track.prevLaunchCharge));
             track.launchSpinTimer = Math.max(track.launchSpinTimer, boostDur);
         }
-        // 低速猛冲打滑加速也触发短暂起步轮胎印
         float accel = (absSpeed - track.prevAbsSpeed) / dt;
         if (onGround && accel > 8.5F && absSpeed > 0.6F && absSpeed < 16.0F && !braking) {
             track.launchSpinTimer = Math.max(track.launchSpinTimer, 0.35F);
@@ -544,17 +573,23 @@ public final class IrisGroundEffectsCollector {
         boolean handbrakeSlide = handbraking && absSpeed > 1.0F;
         boolean driftSlide = drifting && absSpeed > 1.2F;
         boolean rearSkidding = burnout || launchSpin || driftSlide || handbrakeSlide || hardBrake;
-        boolean frontSkidding = hardBrake && absSpeed > 7.5F;
 
-        double[] wheelLocalX = {-halfTrack, halfTrack, -halfTrack, halfTrack};
-        double[] wheelLocalZ = {frontZ, frontZ, rearZ, rearZ};
-        double[] wheelWX = new double[4];
-        double[] wheelWY = new double[4];
-        double[] wheelWZ = new double[4];
-        SurfaceMaterial[] wheelMat = new SurfaceMaterial[4];
-        boolean[] wheelGrounded = new boolean[4];
+        double[] wheelWX = track.x, wheelWY = track.y, wheelWZ = track.z;
+        SurfaceMaterial[] wheelMat = track.materials;
+        boolean[] wheelGrounded = track.grounded;
 
-        for (int w = 0; w < 4; w++) {
+        for (int w = 0; w < track.size; w++) {
+            if (frame != null) {
+                FlyMeWheels.Contact c = frame.contacts[w];
+                wheelGrounded[w] = (mask & (1 << w)) != 0 && c.grounded;
+                if (!wheelGrounded[w]) continue;
+                wheelWX[w] = c.x; wheelWY[w] = c.y; wheelWZ[w] = c.z;
+                CURSOR.set(floorInt(c.x), floorInt(c.y - .001), floorInt(c.z));
+                BlockState surface = level.getBlockState(CURSOR);
+                wheelGrounded[w] = !surface.isAir() && surface.getFluidState().isEmpty();
+                wheelMat[w] = classifySurface(surface.getBlock());
+                continue;
+            }
             double wx;
             double refY;
             double wz;
@@ -563,9 +598,10 @@ public final class IrisGroundEffectsCollector {
                 refY = exactWY[w];
                 wz = exactWZ[w];
             } else {
-                wx = centerX + wheelLocalX[w] * cos - wheelLocalZ[w] * sin;
+                double lx = (w & 1) == 0 ? -halfTrack : halfTrack, lz = w < 2 ? frontZ : rearZ;
+                wx = centerX + lx * cos - lz * sin;
                 refY = baseY;
-                wz = centerZ + wheelLocalX[w] * sin + wheelLocalZ[w] * cos;
+                wz = centerZ + lx * sin + lz * cos;
             }
             wheelWX[w] = wx;
             wheelWZ[w] = wz;
@@ -581,48 +617,30 @@ public final class IrisGroundEffectsCollector {
             }
         }
 
-        // ---- 1. 持久地面刹车印 / 弹射起步印 / 漂移印 / 原地烧胎橡胶印 ----
+        // ---- 1. 每个接地点只铺一层，胎纹随滑移逐渐模糊 ----
         boolean skidsOn = IrisAddonConfig.flymeSkidMarksEnabled();
+        boolean tracksOn = IrisAddonConfig.flymeTireTracksEnabled();
         float skidMul = IrisAddonConfig.flymeSkidIntensity();
         float skidLife = IrisAddonConfig.flymeSkidLifetimeSec();
-        float skidIntensity = 0.0F;
-        if (burnout) {
-            skidIntensity = Math.max(skidIntensity, 0.55F + 0.35F * Math.min(1.0F, launchCharge));
-        }
-        if (launchSpin) {
-            float spinFactor = Math.min(1.0F, track.launchSpinTimer / 0.85F);
-            skidIntensity = Math.max(skidIntensity, 0.78F * spinFactor);
-        }
-        if (driftSlide) {
-            float slip = Math.min(1.0F, Math.abs(driftAngleDeg) / 28.0F + 0.35F);
-            skidIntensity = Math.max(skidIntensity, 0.52F + 0.36F * slip);
-        }
-        if (handbrakeSlide) {
-            skidIntensity = Math.max(skidIntensity, 0.72F);
-        }
-        if (hardBrake) {
-            skidIntensity = Math.max(skidIntensity, 0.45F + 0.30F * Math.min(1.0F, (absSpeed - 4.5F) / 14.0F));
-        }
-
-        // 松散路面（沙子/沙砾/混凝土粉末/泥土/雪）高速开过也会留下浅车辙！
-        for (int w = 0; w < 4; w++) {
+        for (int w = 0; w < track.size; w++) {
             boolean isRear = w >= 2;
             SurfaceMaterial mat = wheelMat[w];
-            boolean looseTrack = mat.dusty && absSpeed > 2.2F;
-            boolean shouldMark = skidsOn && wheelGrounded[w] && ((isRear && rearSkidding) || (!isRear && frontSkidding) || looseTrack);
-            if (!shouldMark) {
+            FlyMeWheels.Contact contact = frame == null ? null : frame.contacts[w];
+            float slip = 0;
+            if (skidsOn && wheelGrounded[w]) {
+                slip = contact != null ? contact.slip : track.wheels[w].sample(wheelWX[w], wheelWZ[w], rad,
+                        isRear, steerDeg, absSpeed, rollingMps, braking, handbraking, launchCharge, dt);
+            } else if (contact == null) track.wheels[w].reset();
+            boolean looseTrack = tracksOn && wheelGrounded[w] && (mat.dusty || mat == SurfaceMaterial.GRASS) && absSpeed > .25f;
+            if (!wheelGrounded[w] || (!looseTrack && slip <= 0)) {
                 track.stationary[w] = 0;
                 track.hasPrev[w] = false;
                 track.hasPrevDir[w] = false;
                 continue;
             }
-            float markAlpha;
-            if ((isRear && rearSkidding) || (!isRear && frontSkidding)) {
-                markAlpha = skidIntensity * skidMul * mat.skidAlphaMul * (isRear ? 1.0F : 0.65F);
-            } else {
-                markAlpha = 0.28F * skidMul * mat.skidAlphaMul * Math.min(1.0F, absSpeed / 10.0F);
-            }
-            markAlpha = Math.min(0.62F, markAlpha * 0.66F);
+            float pressure = looseTrack ? .34f : 0;
+            float halfWidth = contact != null ? contact.halfWidth : (isRear ? .195f : .165f);
+            float markAlpha = Math.min(.62f, (.66f * skidMul * mat.skidAlphaMul) * (pressure + (.95f - pressure) * slip));
 
             if (track.hasPrev[w]) {
                 double dx = wheelWX[w] - track.prevX[w];
@@ -631,7 +649,8 @@ public final class IrisGroundEffectsCollector {
                 double distSq = dx * dx + dz * dz;
                 // 车身原地旋转时，轮心仍在移动。只有接地点持续静止才允许短印。
                 double restDx = wheelWX[w] - track.restX[w], restDz = wheelWZ[w] - track.restZ[w];
-                if (!burnout || !isRear || restDx * restDx + restDz * restDz > 0.035 * 0.035 || Math.abs(dy) > 0.05) {
+                boolean spinning = contact != null ? contact.spinning : burnout && isRear;
+                if (!spinning || slip <= 0 || restDx * restDx + restDz * restDz > 0.035 * 0.035 || Math.abs(dy) > 0.05) {
                     track.restX[w] = wheelWX[w];
                     track.restZ[w] = wheelWZ[w];
                     track.stationary[w] = 0;
@@ -641,8 +660,8 @@ public final class IrisGroundEffectsCollector {
                         double px = wheelWX[w], py = wheelWY[w], pz = wheelWZ[w];
                         addSkidSegment(px - backX * 0.18, py, pz - backZ * 0.18,
                                 px + backX * 0.18, py, pz + backZ * 0.18,
-                                rightX, rightZ, rightX, rightZ, 0.195F, 0.195F,
-                                mat.skidR, mat.skidG, mat.skidB, markAlpha, now, skidLife, 0, 0.36F);
+                                rightX, rightZ, rightX, rightZ, halfWidth, halfWidth,
+                                mat.skidR, mat.skidG, mat.skidB, markAlpha, now, skidLife, 0, 0.36F, slip);
                         track.stationary[w] = 0;
                     }
                 }
@@ -656,10 +675,7 @@ public final class IrisGroundEffectsCollector {
                     // 按各轮接地点轨迹展开，横向滑移和原地转向也保持胎宽。
                     float perpX = (float) (dz / len);
                     float perpZ = (float) (-dx / len);
-                    float tireHalfW = isRear ? 0.195F : 0.165F;
-                    if (driftSlide) {
-                        tireHalfW *= 1.0F + 0.30F * Math.min(1.0F, Math.abs(driftAngleDeg) / 35.0F);
-                    }
+                    float tireHalfW = halfWidth * (1.0F + 0.30F * slip);
                     float r0x = track.hasPrevDir[w] ? track.prevRightX[w] : perpX;
                     float r0z = track.hasPrevDir[w] ? track.prevRightZ[w] : perpZ;
                     float hw0 = track.hasPrevDir[w] ? track.prevHalfW[w] : tireHalfW;
@@ -672,7 +688,7 @@ public final class IrisGroundEffectsCollector {
                             wheelWX[w], wheelWY[w], wheelWZ[w],
                             r0x, r0z, perpX, perpZ, hw0, tireHalfW,
                             mat.skidR, mat.skidG, mat.skidB, markAlpha, now, skidLife,
-                            track.arc[w], track.arc[w] + (float) len);
+                            track.arc[w], track.arc[w] + (float) len, slip);
                     track.arc[w] += (float) len;
                     track.prevX[w] = wheelWX[w];
                     track.prevY[w] = wheelWY[w];
@@ -693,10 +709,10 @@ public final class IrisGroundEffectsCollector {
             }
         }
 
-        // ---- 2. 后轮轮拱外溢 + 车尾翻滚的 3D 体积烧胎 / 弹射 / 漂移浓烟 ----
+        // ---- 2. API 1.9 按轮胎耗散功率发烟，旧版沿用后轮模式 ----
         float smokeUserInt = IrisAddonConfig.flymeTireSmokeIntensity();
         float spreadMul = IrisAddonConfig.flymeTireSmokeSpread();
-        if (rearSkidding && smokeUserInt > 0.01F) {
+        if ((frame != null || rearSkidding) && smokeUserInt > 0.01F) {
             float smokeRate = 0.0F;
             if (burnout) {
                 smokeRate = Math.max(smokeRate, 4.2F + 4.8F * Math.min(1.0F, launchCharge));
@@ -714,14 +730,18 @@ public final class IrisGroundEffectsCollector {
                 smokeRate = Math.max(smokeRate, 3.8F + 3.2F * Math.min(1.0F, (absSpeed - 4.5F) / 14.0F));
             }
             ThreadLocalRandom rng = ThreadLocalRandom.current();
-            for (int w = 2; w < 4; w++) {
-                Plume path = track.smoke[w - 2];
-                if (!wheelGrounded[w]) { path.reset(); continue; }
-                int nodes = path.advance(wheelWX[w], wheelWY[w], wheelWZ[w], wheelMat[w], dt, smokeRate, 1.65f);
+            for (int w = frame == null ? 2 : 0; w < track.size; w++) {
+                Plume path = track.smoke[w];
+                float strength = frame == null ? 1 : frame.contacts[w].slip;
+                if (!wheelGrounded[w] || strength <= .04f) { path.reset(); continue; }
+                boolean spin = frame == null ? burnout || launchSpin : frame.contacts[w].spinning;
+                float spinLevel = frame == null ? clamp01(Math.max(launchCharge, track.launchSpinTimer * .6f)) : strength;
+                float rate = frame == null ? smokeRate : 2 + 8 * strength;
+                int nodes = path.advance(wheelWX[w], wheelWY[w], wheelWZ[w], wheelMat[w], dt, rate, 1.65f);
                 for (int i = 0; i < nodes; i++) {
                     double lag = 1 - (path.first + i * path.step);
                     SurfaceMaterial mat = wheelMat[w];
-                    float sideSign = (w == 2) ? -1.0F : 1.0F;
+                    float sideSign = (w & 1) == 0 ? -1.0F : 1.0F;
                     // 真实烧胎烟从后轮轮拱外侧与胎底同时涌出并向车尾翻滚扩散，绝不在原地堆成死板一团！
                     double sx = path.x - lag * path.dx + backX * 0.16 + rightX * sideSign * 0.10;
                     double sy = path.y - lag * path.dy + 0.22;
@@ -729,8 +749,8 @@ public final class IrisGroundEffectsCollector {
                     CURSOR.set(floorInt(sx), floorInt(sy + 0.5D), floorInt(sz));
                     float blkLight = level.getBrightness(LightLayer.BLOCK, CURSOR) / 15.0F;
 
-                    float ejectSpeed = (burnout || launchSpin)
-                            ? (4.6F + 3.4F * Math.min(1.0F, Math.max(launchCharge, track.launchSpinTimer * 0.6F))
+                    float ejectSpeed = spin
+                            ? (4.6F + 3.4F * spinLevel
                                 + rng.nextFloat() * 1.8F)
                             : (2.0F + 0.25F * absSpeed + rng.nextFloat() * 1.2F);
                     // 强外扩侧喷 + 涡旋扰动，让烧胎烟真正向车后与两侧翻涌拉出宽阔的流动烟尾！
@@ -745,15 +765,15 @@ public final class IrisGroundEffectsCollector {
 
                     // Keep dust pigment separate from rubber aerosol on loose surfaces.
                     float sr = 0.90F, sg = 0.92F, sb = 0.95F;
-                    float baseAlpha = (burnout || launchSpin)
-                            ? (0.28F + 0.12F * Math.min(1.0F, Math.max(launchCharge, track.launchSpinTimer * 0.6F)))
+                    float baseAlpha = spin
+                            ? (0.28F + 0.12F * spinLevel)
                             : (0.24F + 0.10F * Math.min(1.0F, absSpeed / 16.0F));
-                    float alpha = Math.min(0.55F, baseAlpha * smokeUserInt * (mat.dusty ? 0.28F : 1.0F));
-                    float startR = ((burnout || launchSpin) ? 0.38F : 0.32F) * (0.78F + 0.22F * spreadMul);
-                    float maxR = ((burnout || launchSpin)
+                    float alpha = Math.min(0.55F, strength * baseAlpha * smokeUserInt * (mat.dusty ? 0.28F : 1.0F));
+                    float startR = (spin ? 0.38F : 0.32F) * (0.78F + 0.22F * spreadMul);
+                    float maxR = (spin
                             ? (2.55F + rng.nextFloat() * 0.85F)
                             : (2.15F + rng.nextFloat() * 0.65F)) * spreadMul;
-                    float life = (burnout || launchSpin)
+                    float life = spin
                             ? (5.2F + rng.nextFloat() * 2.4F)
                             : (4.4F + rng.nextFloat() * 1.8F);
                     path.link(addPuff(sx, sy, sz, sy - .22, vx, vy, vz, startR, maxR, sr, sg, sb, alpha, life,
@@ -764,20 +784,19 @@ public final class IrisGroundEffectsCollector {
 
         // ---- 3. 路面颗粒卷吸：沙砾 / 沙子 / 16 色混凝土粉末 / 泥土 / 雪地扬尘 ----
         float dustUserInt = IrisAddonConfig.flymeRoadDustIntensity();
-        boolean anyDustyRear = (wheelGrounded[2] && wheelMat[2].dusty) || (wheelGrounded[3] && wheelMat[3].dusty);
-        if (anyDustyRear && dustUserInt > 0.01F && (absSpeed > 2.4F || burnout || launchSpin || driftSlide)) {
+        if (dustUserInt > 0.01F) {
             float speedNorm = Math.min(1.0F, absSpeed / 18.0F);
-            float dustRate = 4.4F + 9.6F * speedNorm + (driftSlide ? 4.5F : 0.0F)
-                    + ((burnout || launchSpin) ? 4.0F : 0.0F);
             ThreadLocalRandom rng = ThreadLocalRandom.current();
-            for (int w = 2; w < 4; w++) {
-                Plume path = track.dust[w - 2];
+            for (int w = frame == null ? 2 : 0; w < track.size; w++) {
+                Plume path = track.dust[w];
                 SurfaceMaterial mat = wheelMat[w];
-                if (!wheelGrounded[w] || !mat.dusty) { path.reset(); continue; }
+                float slip = frame == null ? (driftSlide || burnout || launchSpin ? 1 : 0) : frame.contacts[w].slip;
+                if (!wheelGrounded[w] || !mat.dusty || (absSpeed <= 2.4f && slip <= .04f)) { path.reset(); continue; }
+                float dustRate = 4.4f + 9.6f * speedNorm + 4.5f * slip;
                 int nodes = path.advance(wheelWX[w], wheelWY[w], wheelWZ[w], mat, dt, dustRate * .7f, 1.55f);
                 for (int i = 0; i < nodes; i++) {
                     double lag = 1 - (path.first + i * path.step);
-                    float sideSign = (w == 2) ? -1.0F : 1.0F;
+                    float sideSign = (w & 1) == 0 ? -1.0F : 1.0F;
                     float dirSign = reversing ? -1.0F : 1.0F;
                     double sx = path.x - lag * path.dx + backX * dirSign * 0.16;
                     double sy = path.y - lag * path.dy + 0.22;
@@ -785,11 +804,11 @@ public final class IrisGroundEffectsCollector {
                     CURSOR.set(floorInt(sx), floorInt(sy + 0.5D), floorInt(sz));
                     float blkLight = level.getBrightness(LightLayer.BLOCK, CURSOR) / 15.0F;
 
-                    float kickSpeed = (0.85F + 0.10F * absSpeed + ((burnout || launchSpin) ? 2.4F : 0.0F)) * dirSign;
+                    float kickSpeed = (0.85F + 0.10F * absSpeed + 2.4f * slip) * dirSign;
                     float wakePull = sideSign * (0.35F + rng.nextFloat() * 0.95F) * spreadMul;
                     float vx = backX * kickSpeed + rightX * wakePull;
                     float vz = backZ * kickSpeed + rightZ * wakePull;
-                    float lift = speedNorm + (driftSlide || burnout || launchSpin ? 0.43F : 0.0F);
+                    float lift = speedNorm + .43f * slip;
                     float vy = 1.08F + 1.68F * lift + rng.nextFloat() * 0.65F;
 
                     float shade = 0.94F + rng.nextFloat() * 0.10F;
@@ -955,7 +974,7 @@ public final class IrisGroundEffectsCollector {
                                        float right1X, float right1Z,
                                        float halfWidth0, float halfWidth1,
                                        float r, float g, float b, float alpha,
-                                       float birthSec, float lifetimeSec, float arcStart, float arcEnd) {
+                                        float birthSec, float lifetimeSec, float arcStart, float arcEnd, float slip) {
         // Reuse the same contact patch on repeated laps. Keep adjacent segments and crossings.
         double mx = (x0 + x1) * 0.5, mz = (z0 + z1) * 0.5;
         float length = arcEnd - arcStart;
@@ -969,10 +988,12 @@ public final class IrisGroundEffectsCollector {
             old.birthSec = birthSec;
             old.lifetimeSec = lifetimeSec;
             old.alpha = Math.max(old.alpha, alpha);
+            old.slip = Math.max(old.slip, slip);
             return;
         }
         SkidSegment seg = SKIDS[nextSkidSlot];
         seg.arcStart = arcStart;
+        seg.slip = slip;
         seg.arcEnd = arcEnd;
         nextSkidSlot = (nextSkidSlot + 1) % MAX_SKID_SEGMENTS;
         if (!seg.alive) {
@@ -1059,7 +1080,7 @@ public final class IrisGroundEffectsCollector {
                 continue;
             }
             double top = by + shape.max(net.minecraft.core.Direction.Axis.Y);
-            if (Math.abs(top - baseY) <= 0.75D) {
+            if (Math.abs(top - baseY) <= 0.32D) {
                 return top;
             }
         }
@@ -1080,7 +1101,13 @@ public final class IrisGroundEffectsCollector {
         }
         String path = id.getPath();
         if (path.equals("grass_block") || path.equals("moss_block") || path.equals("mycelium")) {
-            return new SurfaceMaterial(false, 0, 0, 0, 0, 0.25F, 0.26F, 0.12F, 0.46F);
+            return SurfaceMaterial.GRASS;
+        }
+        if (path.equals("ice") || path.endsWith("_ice")) {
+            return new SurfaceMaterial(false, 0, 0, 0, 0, .88f, .94f, 1f, .55f);
+        }
+        if (path.equals("stone") || path.contains("stone_brick") || path.equals("cobblestone")) {
+            return new SurfaceMaterial(false, 0, 0, 0, 0, .14f, .14f, .15f, .76f);
         }
         if (path.endsWith("_planks") || path.endsWith("_wood")) {
             return new SurfaceMaterial(false, 0, 0, 0, 0, 0.17F, 0.12F, 0.08F, 0.60F);

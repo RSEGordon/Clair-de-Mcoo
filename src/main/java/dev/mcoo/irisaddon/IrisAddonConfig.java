@@ -73,6 +73,7 @@ public final class IrisAddonConfig {
     private static final String KEY_FLYME_TRAIL_ENABLED = "flyme.trailEnabled";
     private static final String KEY_FLYME_GROUND_EFFECTS_ENABLED = "flyme.groundEffectsEnabled";
     private static final String KEY_FLYME_SKID_ENABLED = "flyme.skidMarksEnabled";
+    private static final String KEY_FLYME_TRACKS_ENABLED = "flyme.tireTracksEnabled";
     private static final String KEY_FLYME_SKID_INTENSITY = "flyme.skidIntensity";
     private static final String KEY_FLYME_SKID_LIFETIME = "flyme.skidLifetimeSec";
     private static final String KEY_FLYME_TIRE_SMOKE_INTENSITY = "flyme.tireSmokeIntensity";
@@ -185,6 +186,7 @@ public final class IrisAddonConfig {
     /** 是否启用地面载具真实车轮特效（刹车印/漂移印、沙砾/沙子/混凝土粉末扬尘、后轮体积烧胎烟）。 */
     private static volatile boolean flymeGroundEffectsEnabled = true;
     private static volatile boolean flymeSkidMarksEnabled = true;
+    private static volatile boolean flymeTireTracksEnabled = true;
     private static volatile float flymeSkidIntensity = 1.0f;
     private static volatile float flymeSkidLifetimeSec = 34.0f;
     private static volatile float flymeTireSmokeIntensity = 1.0f;
@@ -541,7 +543,7 @@ public final class IrisAddonConfig {
                 flymeContrailAmount = 0.6f;
                 flymeJetFlameEnabled = true;
                 flymeGroundEffectsEnabled = true;
-                flymeSkidMarksEnabled = true;
+                flymeSkidMarksEnabled = flymeTireTracksEnabled = true;
                 flymeSkidLifetimeSec = 20.0f;
                 flymeTireSmokeIntensity = 0.70f;
                 flymeRoadDustIntensity = 0.70f;
@@ -576,7 +578,7 @@ public final class IrisAddonConfig {
                 flymeContrailAmount = 0.9f;
                 flymeJetFlameEnabled = true;
                 flymeGroundEffectsEnabled = true;
-                flymeSkidMarksEnabled = true;
+                flymeSkidMarksEnabled = flymeTireTracksEnabled = true;
                 flymeSkidLifetimeSec = 28.0f;
                 flymeTireSmokeIntensity = 0.90f;
                 flymeRoadDustIntensity = 0.90f;
@@ -614,7 +616,7 @@ public final class IrisAddonConfig {
                 flymeJetFlameIntensity = 1.0f;
                 flymeJetFlameLength = 1.0f;
                 flymeGroundEffectsEnabled = true;
-                flymeSkidMarksEnabled = true;
+                flymeSkidMarksEnabled = flymeTireTracksEnabled = true;
                 flymeSkidIntensity = 1.0f;
                 flymeSkidLifetimeSec = 34.0f;
                 flymeTireSmokeIntensity = 1.0f;
@@ -656,7 +658,7 @@ public final class IrisAddonConfig {
                 flymeJetFlameIntensity = 1.15f;
                 flymeJetFlameLength = 1.05f;
                 flymeGroundEffectsEnabled = true;
-                flymeSkidMarksEnabled = true;
+                flymeSkidMarksEnabled = flymeTireTracksEnabled = true;
                 flymeSkidIntensity = 1.15f;
                 flymeSkidLifetimeSec = 48.0f;
                 flymeTireSmokeIntensity = 1.25f;
@@ -682,6 +684,14 @@ public final class IrisAddonConfig {
 
     public static boolean flymeSkidMarksEnabled() {
         return flymeSkidMarksEnabled;
+    }
+
+    public static boolean flymeTireTracksEnabled() {
+        return flymeTireTracksEnabled;
+    }
+
+    public static void setFlymeTireTracksEnabled(boolean value) {
+        flymeTireTracksEnabled = value;
     }
 
     public static float flymeSkidIntensity() {
@@ -1063,6 +1073,7 @@ public final class IrisAddonConfig {
         flymeTrailEnabled = parseBoolean(values.get(KEY_FLYME_TRAIL_ENABLED), true);
         flymeGroundEffectsEnabled = parseBoolean(values.get(KEY_FLYME_GROUND_EFFECTS_ENABLED), true);
         flymeSkidMarksEnabled = parseBoolean(values.get(KEY_FLYME_SKID_ENABLED), true);
+        flymeTireTracksEnabled = parseBoolean(values.get(KEY_FLYME_TRACKS_ENABLED), flymeSkidMarksEnabled);
         flymeSkidIntensity = clamp(parseFloat(values.get(KEY_FLYME_SKID_INTENSITY), 1.0f), 0.20f, 2.00f, 1.0f);
         flymeSkidLifetimeSec = clamp(parseFloat(values.get(KEY_FLYME_SKID_LIFETIME), 34.0f), 10.0f, 60.0f, 34.0f);
         flymeTireSmokeIntensity = clamp(parseFloat(values.get(KEY_FLYME_TIRE_SMOKE_INTENSITY), 1.0f), 0.00f, 2.00f, 1.0f);
@@ -1127,7 +1138,7 @@ public final class IrisAddonConfig {
         activePreset = Preset.HIGH;
         flymeTrailEnabled = true;
         flymeGroundEffectsEnabled = true;
-        flymeSkidMarksEnabled = true;
+        flymeSkidMarksEnabled = flymeTireTracksEnabled = true;
         flymeSkidIntensity = 1.0f;
         flymeSkidLifetimeSec = 34.0f;
         flymeTireSmokeIntensity = 1.0f;
@@ -1215,6 +1226,7 @@ public final class IrisAddonConfig {
         out.append(KEY_FLYME_TRAIL_ENABLED).append('=').append(flymeTrailEnabled).append('\n');
         out.append(KEY_FLYME_GROUND_EFFECTS_ENABLED).append('=').append(flymeGroundEffectsEnabled).append('\n');
         out.append(KEY_FLYME_SKID_ENABLED).append('=').append(flymeSkidMarksEnabled).append('\n');
+        out.append(KEY_FLYME_TRACKS_ENABLED).append('=').append(flymeTireTracksEnabled).append('\n');
         out.append(KEY_FLYME_SKID_INTENSITY).append('=').append(flymeSkidIntensity).append('\n');
         out.append(KEY_FLYME_SKID_LIFETIME).append('=').append(flymeSkidLifetimeSec).append('\n');
         out.append(KEY_FLYME_TIRE_SMOKE_INTENSITY).append('=').append(flymeTireSmokeIntensity).append('\n');

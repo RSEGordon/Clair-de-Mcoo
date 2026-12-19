@@ -39,7 +39,37 @@ public final class MicroVoxelRayChecks {
         System.out.println("Reheat transition checks passed");
     }
 
+    private static void checkWheelSlip() {
+        for (int i = 0; i < 4; i++) {
+            boolean rear = i >= 2;
+            WheelSlip wheel = new WheelSlip();
+            double x = i % 2 == 0 ? -.8 : .8, z = rear ? -1.4 : 1.4;
+            wheel.sample(x, z, 0, rear, 0, 12, 12, false, false, 0, .05f);
+            if (wheel.sample(x, z - .6, 0, rear, 0, 12, 12, true, false, 0, .05f) != 0)
+                throw new AssertionError("rolling backwards under braking");
+            if (wheel.sample(x + .6, z, 0, rear, 0, 12, 12, false, false, 0, .05f) < .9)
+                throw new AssertionError("missing sideways skid on wheel " + i);
+            wheel.reset();
+            for (int n = 0; n < 5; n++) {
+                double yaw = -n * .04, radius = 8 - x;
+                double ax = 8 - radius * Math.cos(yaw) - (z + 1.4) * Math.sin(yaw);
+                double az = -radius * Math.sin(yaw) + (z + 1.4) * Math.cos(yaw);
+                if (wheel.sample(ax, az, yaw, rear, 19.3f, 6.4f, 6.4f, false, false, 0, .05f) != 0)
+                    throw new AssertionError("ordinary curve on wheel " + i);
+            }
+            wheel.reset();
+            for (int n = 0; n < 5; n++) {
+                float slip = wheel.sample(x, z + .5 * n, 0, rear, 0, 10, 0, true, true, 0, .05f);
+                if ((slip > 0) != (rear && n >= 3)) throw new AssertionError("handbrake lock timing");
+            }
+            if (wheel.sample(x, z + 2.5, 0, rear, 0, 10, 10, true, false, 0, .05f) != 0)
+                throw new AssertionError("grip recovery");
+        }
+        System.out.println("Four-wheel slip checks passed");
+    }
+
     public static void main(String[] args) {
+        checkWheelSlip();
         checkReheat();
         checkOpticalSampling();
         for (int y=0; y<16; y++) for (int z=0; z<16; z++)

@@ -1554,7 +1554,7 @@ public final class FlyMeLightBridge {
     private static Method mGroundWheelbase;
     private static Method mGtSpeedMps;
     private static Method mGtLaunchCharge;
-    private static Method mGtDriftAngleDeg;
+    private static Method mGtWheelSteer, mGtWheelSpin, mGroundWheelRadius;
     private static Method mGtInitialized;
 
     public static void sampleGroundEffects(ProxyModelRenderer.ProxyRenderState<?> state, PoseStack poseStack) {
@@ -1604,6 +1604,7 @@ public final class FlyMeLightBridge {
                 if (mGroundTrackWidth == null) {
                     mGroundTrackWidth = findNoArgMethod(gCfg.getClass(), "trackWidth");
                     mGroundWheelbase = findNoArgMethod(gCfg.getClass(), "wheelbase");
+                    mGroundWheelRadius = findNoArgMethod(gCfg.getClass(), "wheelRadius");
                 }
                 if (mGroundTrackWidth != null) {
                     float tw = ((Number) mGroundTrackWidth.invoke(gCfg)).floatValue();
@@ -1627,14 +1628,16 @@ public final class FlyMeLightBridge {
 
             float speedMps = (float) (Math.sqrt(ps.vx * ps.vx + ps.vz * ps.vz) * 20.0D);
             float launchCharge = fGroundLaunchCharge != null ? fGroundLaunchCharge.getFloat(ps) : 0.0F;
-            float driftAngleDeg = 0.0F;
+            float pt = BeamEntityOccluder.currentPartialTick();
+            float steerDeg = Float.NaN, rollingMps = Float.NaN;
             Object gt = fGroundTelemetry != null ? fGroundTelemetry.get(ps) : null;
             if (gt != null) {
                 if (mGtInitialized == null) {
                     mGtInitialized = findNoArgMethod(gt.getClass(), "isInitialized");
                     mGtSpeedMps = findFloatArgMethod(gt.getClass(), "speedMps");
                     mGtLaunchCharge = findFloatArgMethod(gt.getClass(), "launchCharge");
-                    mGtDriftAngleDeg = findFloatArgMethod(gt.getClass(), "driftAngleDeg");
+                    mGtWheelSteer = findFloatArgMethod(gt.getClass(), "wheelSteerDeg");
+                    mGtWheelSpin = findFloatArgMethod(gt.getClass(), "wheelSpinDeg");
                 }
                 boolean gtReady = mGtInitialized == null || Boolean.TRUE.equals(mGtInitialized.invoke(gt));
                 if (gtReady) {
@@ -1650,11 +1653,15 @@ public final class FlyMeLightBridge {
                             launchCharge = Math.max(launchCharge, lc);
                         }
                     }
-                    if (mGtDriftAngleDeg != null) {
-                        float da = ((Number) mGtDriftAngleDeg.invoke(gt, 1.0F)).floatValue();
-                        if (Float.isFinite(da)) {
-                            driftAngleDeg = da;
-                        }
+                    if (!FlyMeWheels.available() && mGtWheelSteer != null) {
+                        steerDeg = ((Number) mGtWheelSteer.invoke(gt, pt)).floatValue();
+                    }
+                    if (!FlyMeWheels.available() && gCfg != null && mGroundWheelRadius != null && mGtWheelSpin != null) {
+                        // FlyMe integrates spin in physics units before model scaling, once per tick.
+                        float radius = ((Number) mGroundWheelRadius.invoke(gCfg)).floatValue();
+                        float spin0 = ((Number) mGtWheelSpin.invoke(gt, 0f)).floatValue();
+                        float spin1 = ((Number) mGtWheelSpin.invoke(gt, 1f)).floatValue();
+                        if (radius > 0) rollingMps = (float) Math.toRadians(Math.abs(spin1 - spin0)) * radius * 20f;
                     }
                 }
             }
@@ -1664,7 +1671,6 @@ public final class FlyMeLightBridge {
             boolean drifting = fGroundDrifting != null && fGroundDrifting.getBoolean(ps);
             boolean reversing = fGroundReversing != null && fGroundReversing.getBoolean(ps);
 
-            float pt = BeamEntityOccluder.currentPartialTick();
             Entity ent = state.entity;
             double cx = ent.xo + (ent.getX() - ent.xo) * pt;
             double cy = ent.yo + (ent.getY() - ent.yo) * pt;
@@ -1689,7 +1695,7 @@ public final class FlyMeLightBridge {
             double[] exactWY = null;
             double[] exactWZ = null;
             boolean[] exactValid = null;
-            if (cachedRig != null) {
+            if (!FlyMeWheels.available() && cachedRig != null) {
                 exactWX = new double[4];
                 exactWY = new double[4];
                 exactWZ = new double[4];
@@ -1709,10 +1715,10 @@ public final class FlyMeLightBridge {
             }
 
             if (IrisAddonConfig.flymeGroundEffectsEnabled()) {
-                IrisGroundEffectsCollector.sampleGroundVehicle(mc.level, ent.getId(),
+                IrisGroundEffectsCollector.sampleGroundVehicle(mc.level, ent.getId(), ent, pt,
                         baseWX, baseWY, baseWZ, smoothYaw, trackWidth, wheelbase,
                         exactWX, exactWY, exactWZ, exactValid,
-                        speedMps, driftAngleDeg, launchCharge,
+                        speedMps, steerDeg, rollingMps, launchCharge,
                         onGround, braking, handbraking, drifting, reversing);
             }
             // 高速尾灯流光（>= 27 m/s 点燃，22..27 m/s 时保持吸附灯罩平滑淡出，绝不在灯后脱节悬空！）

@@ -673,13 +673,15 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::flymeTaillightTrailLength, IrisAddonConfig::setFlymeTaillightTrailLength,
                 IrisAddonPanelScreen::percent));
 
-        body.addChild(sectionHeader(context, "刹车印 / 漂移与弹射起步胎印"));
-        body.addChild(toggleRow(context, "地面刹车印 / 车辙印开关",
+        body.addChild(sectionHeader(context, "四轮轮胎痕迹"));
+        body.addChild(toggleRow(context, "车辙印（松软路面碾压）",
+                IrisAddonConfig::flymeTireTracksEnabled, IrisAddonConfig::setFlymeTireTracksEnabled));
+        body.addChild(toggleRow(context, "滑移印（打滑、漂移、烧胎）",
                 IrisAddonConfig::flymeSkidMarksEnabled, IrisAddonConfig::setFlymeSkidMarksEnabled));
-        body.addChild(sliderRow(context, "刹车印浓度：", 0.20f, 2.00f,
+        body.addChild(sliderRow(context, "轮胎痕迹浓度：", 0.20f, 2.00f,
                 IrisAddonConfig::flymeSkidIntensity, IrisAddonConfig::setFlymeSkidIntensity,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sliderRow(context, "刹车印保留时长：", 10.0f, 60.0f,
+        body.addChild(sliderRow(context, "轮胎痕迹保留时长：", 10.0f, 60.0f,
                 IrisAddonConfig::flymeSkidLifetimeSec, IrisAddonConfig::setFlymeSkidLifetimeSec,
                 v -> Math.round(v) + " 秒"));
 

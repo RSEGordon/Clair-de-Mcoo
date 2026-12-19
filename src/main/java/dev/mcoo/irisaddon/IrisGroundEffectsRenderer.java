@@ -39,8 +39,8 @@ import org.slf4j.LoggerFactory;
 public final class IrisGroundEffectsRenderer {
     private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
 
-    // Pass A: Skid mark ribbon vertex: pos(3) + uv(2) + rgba(4) = 9 floats
-    private static final int SKID_FLOATS_PER_VERTEX = 9;
+    // Pass A: position, track coordinates, slip, colour.
+    private static final int SKID_FLOATS_PER_VERTEX = 10;
     private static final int SKID_VERTICES_PER_SEG = 6;
 
     // Pass B: True 3D ray-marched evolving ellipsoid smoke/dust cloud:
@@ -56,17 +56,19 @@ public final class IrisGroundEffectsRenderer {
     private static final String SKID_VERTEX_SHADER = """
             #version 330 core
             layout(location = 0) in vec3 aPos;
-            layout(location = 1) in vec2 aUv;
+            layout(location = 1) in vec3 aUv;
             layout(location = 2) in vec4 aColor;
 
             uniform mat4 uViewProj;
 
             out vec2 vUv;
+            out float vSlip;
             out vec4 vColor;
             out float vLinearZ;
 
             void main() {
-                vUv = aUv;
+                vUv = aUv.xy;
+                vSlip = aUv.z;
                 vColor = aColor;
                 vec4 clip = uViewProj * vec4(aPos, 1.0);
                 vLinearZ = clip.w;
@@ -78,6 +80,7 @@ public final class IrisGroundEffectsRenderer {
             #version 330 core
 
             in vec2 vUv;
+            in float vSlip;
             in vec4 vColor;
             in float vLinearZ;
             layout(location = 0) out vec4 fragColor;
@@ -127,7 +130,9 @@ public final class IrisGroundEffectsRenderer {
                 float groove2 = 1.0 - detail * 0.20 * exp(-u * u * 256.0);
                 float grain = 0.90 + 0.10 * (1.0 - smoothstep(0.05, 0.16, footprint.y))
                         * sin(vUv.y * 24.0 + abs(u) * 7.0);
-                float alpha = vColor.a * edge * groove1 * groove2 * grain;
+                float tread = smoothstep(0.35, 0.85, cos(vUv.y * 42.0 - abs(u) * 4.5));
+                float cuts = 1.0 - 0.56 * tread * detail * (1.0 - smoothstep(0.035, 0.09, footprint.y));
+                float alpha = vColor.a * edge * mix(groove1 * groove2 * cuts, 1.0, vSlip) * grain;
                 if (alpha < 0.008) {
                     discard;
                 }
@@ -931,8 +936,8 @@ public final class IrisGroundEffectsRenderer {
             GlStateManager._glBindVertexArray(skidVao);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, skidVbo);
             GlStateManager._vertexAttribPointer(0, 3, GL11.GL_FLOAT, false, skidStride, 0L);
-            GlStateManager._vertexAttribPointer(1, 2, GL11.GL_FLOAT, false, skidStride, 3L * Float.BYTES);
-            GlStateManager._vertexAttribPointer(2, 4, GL11.GL_FLOAT, false, skidStride, 5L * Float.BYTES);
+            GlStateManager._vertexAttribPointer(1, 3, GL11.GL_FLOAT, false, skidStride, 3L * Float.BYTES);
+            GlStateManager._vertexAttribPointer(2, 4, GL11.GL_FLOAT, false, skidStride, 6L * Float.BYTES);
             for (int i = 0; i <= 2; i++) {
                 GlStateManager._enableVertexAttribArray(i);
             }
@@ -1320,28 +1325,29 @@ public final class IrisGroundEffectsRenderer {
             float v0 = s.arcStart;
             float v1 = s.arcEnd;
 
-            idx = putSkidVert(idx, x0L, y0, z0L, -1.0F, v0, s.r, s.g, s.b, alpha);
-            idx = putSkidVert(idx, x0R, y0, z0R, 1.0F, v0, s.r, s.g, s.b, alpha);
-            idx = putSkidVert(idx, x1R, y1, z1R, 1.0F, v1, s.r, s.g, s.b, alpha);
-            idx = putSkidVert(idx, x0L, y0, z0L, -1.0F, v0, s.r, s.g, s.b, alpha);
-            idx = putSkidVert(idx, x1R, y1, z1R, 1.0F, v1, s.r, s.g, s.b, alpha);
-            idx = putSkidVert(idx, x1L, y1, z1L, -1.0F, v1, s.r, s.g, s.b, alpha);
+            idx = putSkidVert(idx, x0L, y0, z0L, -1.0F, v0, s, alpha);
+            idx = putSkidVert(idx, x0R, y0, z0R, 1.0F, v0, s, alpha);
+            idx = putSkidVert(idx, x1R, y1, z1R, 1.0F, v1, s, alpha);
+            idx = putSkidVert(idx, x0L, y0, z0L, -1.0F, v0, s, alpha);
+            idx = putSkidVert(idx, x1R, y1, z1R, 1.0F, v1, s, alpha);
+            idx = putSkidVert(idx, x1L, y1, z1L, -1.0F, v1, s, alpha);
             vertCount += SKID_VERTICES_PER_SEG;
         }
         return vertCount;
     }
 
     private int putSkidVert(int i, float x, float y, float z, float u, float v,
-                            float r, float g, float b, float a) {
+                            IrisGroundEffectsCollector.SkidSegment s, float a) {
         skidVerts[i] = x;
         skidVerts[i + 1] = y;
         skidVerts[i + 2] = z;
         skidVerts[i + 3] = u;
         skidVerts[i + 4] = v;
-        skidVerts[i + 5] = r;
-        skidVerts[i + 6] = g;
-        skidVerts[i + 7] = b;
-        skidVerts[i + 8] = a;
+        skidVerts[i + 5] = s.slip;
+        skidVerts[i + 6] = s.r;
+        skidVerts[i + 7] = s.g;
+        skidVerts[i + 8] = s.b;
+        skidVerts[i + 9] = a;
         return i + SKID_FLOATS_PER_VERTEX;
     }
 

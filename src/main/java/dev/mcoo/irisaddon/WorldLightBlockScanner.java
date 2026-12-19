@@ -13,6 +13,8 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -148,12 +150,17 @@ public final class WorldLightBlockScanner {
                 SCRATCH.add(new Candidate(bl, rx, ry, rz, distSq,false));
             }
         }
-        VoxyLights.collect(level, eye, (pos,state) -> {
-            if (state.getLightEmission() < minB) return;
-            BlockLight bl = extractBlockLight(level,state,pos);
-            double x=bl.x-eye.x, y=bl.y-eye.y, z=bl.z-eye.z;
-            SCRATCH.add(new Candidate(bl,x,y,z,x*x+y*y+z*z,true));
-        });
+        // Voxy has no reliable local skylight for unloaded terrain. Skip its entire
+        // candidate pass in daylight, keeping the mesh cache ready for dusk.
+        float night = level.dimension() == Level.OVERWORLD ? nightVisibility(level.getOverworldClockTime()) : 1f;
+        if (night > 0) {
+            VoxyLights.collect(level, eye, (pos,state) -> {
+                if (state.getLightEmission() < minB) return;
+                BlockLight bl = extractBlockLight(level,state,pos);
+                double x=bl.x-eye.x, y=bl.y-eye.y, z=bl.z-eye.z;
+                SCRATCH.add(new Candidate(bl,x,y,z,x*x+y*y+z*z,true));
+            });
+        }
         if (SCRATCH.isEmpty()) {
             return;
         }
@@ -169,8 +176,17 @@ public final class WorldLightBlockScanner {
         for (int i = 0; i < limit; i++) {
             Candidate c = SCRATCH.get(i);
             BlockLight bl = c.light;
-            if (c.distant && VoxyLights.blocked(bl.pos,eye)) continue;
             if (!c.distant && (!level.hasChunkAt(bl.pos) || level.getBlockState(bl.pos)!=bl.state)) continue;
+            float visibility = night;
+            if (!c.distant && night < 1f) {
+                // Solid lamps can have zero skylight inside the block even in direct sun.
+                BlockPos sample = bl.state.isSolidRender() ? MUTABLE_POS.set(bl.pos).move(0, 1, 0) : bl.pos;
+                int sky = level.getBrightness(LightLayer.SKY, sample);
+                float shelter = Math.clamp((12f - sky) / 8f, 0f, 1f);
+                visibility += (1f - night) * shelter;
+            }
+            if (visibility <= 0f) continue;
+            if (VoxyLights.blocked(level, bl.pos, new Vec3(bl.x, bl.y, bl.z), eye, c.distant)) continue;
             double dist = Math.sqrt(c.distSq);
             // 向相机方向微移至方块外表面前（对火把/灯笼仅 ~0.10 格，对 1×1 实心发光块 ~0.46 格），
             // 彻底避免实心灯块被自身前表面 depthtex0 自遮挡，同时墙壁与玩家依然严格遮挡！
@@ -181,7 +197,7 @@ public final class WorldLightBlockScanner {
 
             float norm = Math.max(0.0F, Math.min(1.0F, (bl.emission - minB + 1.0F) / denom));
             // 柔和自然的光晕强度（不刺眼、不抢飞机强航行灯风头）
-            float haloIntensity = (0.36F + 0.42F * norm) * nightBoost;
+            float haloIntensity = (0.36F + 0.42F * norm) * nightBoost * visibility;
             float starWeight = 0.75F + 0.25F * norm;
             // halfWidth/halfHeight 沿用与 BlockDisplay 一致的真实包围半径，直接进入共享阈值过滤！
             IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
@@ -191,6 +207,13 @@ public final class WorldLightBlockScanner {
                     bl.r, bl.g, bl.b,
                     haloIntensity, stars ? starWeight : 0, false, true));
         }
+    }
+
+    private static float nightVisibility(long ticks) {
+        // Smoothly fade over 1500 ticks on either side of the night, even in a storm.
+        int time = Math.floorMod(ticks, 24000);
+        float t = Math.clamp(Math.min(time - 12000, 24000 - time) / 1500f, 0f, 1f);
+        return t * t * (3f - 2f * t);
     }
 
     public static void clear() {

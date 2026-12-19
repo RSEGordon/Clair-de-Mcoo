@@ -3,17 +3,21 @@ package dev.mcoo.irisaddon;
 import java.lang.reflect.Field;
 import java.util.*;
 import java.util.function.BiConsumer;
+import it.unimi.dsi.fastutil.shorts.Short2ObjectOpenHashMap;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
-/** Optional Voxy 0.2.19 bridge. Copy only emissive positions during meshing, never acquire terrain from disk. */
+/** Optional Voxy bridge. Capture lamps and occluders during meshing without loading terrain. */
 public final class VoxyLights {
     private record Section(int x,int y,int z) {}
     private record Lamp(BlockPos pos,BlockState state) {}
     private static final Map<Section,List<Lamp>> cache = new LinkedHashMap<>();
-    private static final Map<Section,BitSet> solids = new LinkedHashMap<>();
+    private record Occluders(BitSet full, Short2ObjectOpenHashMap<VoxelShape> partial) {}
+    private static final Map<Section,Occluders> solids = new LinkedHashMap<>();
     private static volatile Object engine;
     private static volatile boolean failed;
     private static int frame = -1;
@@ -52,6 +56,8 @@ public final class VoxyLights {
             if (data.length!=32768) return;
             List<Lamp> lights=new ArrayList<>();
             BitSet solid = new BitSet();
+            Short2ObjectOpenHashMap<VoxelShape> partial = null;
+            VoxelShape shape = null;
             boolean opaque = false;
             int last=-1;
             BlockState state=null;
@@ -62,15 +68,21 @@ public final class VoxyLights {
                     last=id;
                     state=(BlockState)lookup.invoke(mapper,id);
                     opaque=state!=null && state.isSolidRender();
+                    shape = !opaque && state != null && state.canOcclude() ? state.getOcclusionShape() : null;
+                    if (shape != null && shape.isEmpty()) shape = null;
                     if(!WorldLightBlockScanner.isEmissiveCandidate(state)) state=null;
                 }
                 if(opaque) solid.set(i);
+                else if (shape != null) {
+                    if (partial == null) partial = new Short2ObjectOpenHashMap<>();
+                    partial.put((short)i, shape);
+                }
                 if(state!=null && lights.size()<128) lights.add(new Lamp(new BlockPos(x*32+(i&31),y*32+(i>>10),z*32+((i>>5)&31)),state));
             }
             synchronized(VoxyLights.class) {
                 if(world!=engine) return;
-                if(solid.isEmpty()) solids.remove(key);
-                else solids.put(key,solid);
+                solids.remove(key);
+                if(!solid.isEmpty() || partial != null) solids.put(key,new Occluders(solid,partial));
                 if(solids.size()>4096) solids.remove(solids.keySet().iterator().next());
                 if(lights.isEmpty()) cache.remove(key);
                 else cache.put(key,List.copyOf(lights));
@@ -101,27 +113,54 @@ public final class VoxyLights {
         }
     }
 
-    // Traverse the full-resolution Voxy cells from the lamp towards the camera.
-    // Skip the emitter's own cell. Iris still handles near geometry and entities.
-    static boolean blocked(BlockPos pos, Vec3 eye) {
+    // Start at the rendered flame, not the cell centre. For nearby lamps only test
+    // the immediate surround, where the screen depth bias can hide thin occluders.
+    static boolean blocked(ClientLevel level, BlockPos pos, Vec3 source, Vec3 eye, boolean distant) {
         int x=pos.getX(), y=pos.getY(), z=pos.getZ();
-        double dx=eye.x-x-.5, dy=eye.y-y-.5, dz=eye.z-z-.5;
+        double dx=eye.x-source.x, dy=eye.y-source.y, dz=eye.z-source.z;
         double sx=1/Math.abs(dx), sy=1/Math.abs(dy), sz=1/Math.abs(dz);
-        double tx=sx*.5, ty=sy*.5, tz=sz*.5;
+        double tx=firstBoundary(source.x,x,dx), ty=firstBoundary(source.y,y,dy), tz=firstBoundary(source.z,z,dz);
+        double end = distant ? 1 : Math.min(1, 8 / source.distanceTo(eye));
         int cx=Integer.MIN_VALUE, cy=0, cz=0;
-        BitSet cells=null;
+        Occluders cells=null;
+        LevelChunk chunk=null;
+        int chunkX=Integer.MIN_VALUE, chunkZ=0;
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         while(true) {
             double t=Math.min(tx,Math.min(ty,tz));
-            if(!(t<1)) return false;
+            if(!(t<end)) return false;
             if(tx==t){x+=dx>0?1:-1;tx+=sx;}
             if(ty==t){y+=dy>0?1:-1;ty+=sy;}
             if(tz==t){z+=dz>0?1:-1;tz+=sz;}
-            if(cx!=(x>>5)||cy!=(y>>5)||cz!=(z>>5)) {
-                cx=x>>5; cy=y>>5; cz=z>>5;
-                synchronized(VoxyLights.class) { cells=solids.get(new Section(cx,cy,cz)); }
+            if (chunkX != (x>>4) || chunkZ != (z>>4)) {
+                chunkX = x>>4; chunkZ = z>>4;
+                chunk = level.getChunkSource().getChunkNow(chunkX,chunkZ);
             }
-            if(cells!=null && cells.get(((y&31)<<10)|((z&31)<<5)|(x&31))) return true;
+            VoxelShape shape;
+            if (chunk != null) {
+                BlockState state = chunk.getBlockState(cursor.set(x,y,z));
+                if (state.isSolidRender()) return true;
+                if (!state.canOcclude()) continue;
+                shape = state.getOcclusionShape();
+            } else {
+                if (!distant) continue;
+                if(cx!=(x>>5)||cy!=(y>>5)||cz!=(z>>5)) {
+                    cx=x>>5; cy=y>>5; cz=z>>5;
+                    synchronized(VoxyLights.class) { cells=solids.get(new Section(cx,cy,cz)); }
+                }
+                if (cells == null) continue;
+                int index = ((y&31)<<10)|((z&31)<<5)|(x&31);
+                if (cells.full.get(index)) return true;
+                if (cells.partial == null) continue;
+                shape = cells.partial.get((short)index);
+            }
+            if (shape != null && shape.clip(source,eye,cursor.set(x,y,z)) != null) return true;
         }
+    }
+
+    private static double firstBoundary(double origin, int cell, double direction) {
+        if (direction == 0) return Double.POSITIVE_INFINITY;
+        return ((direction > 0 ? cell + 1 : cell) - origin) / direction;
     }
 
     private static void disable(Exception e) {

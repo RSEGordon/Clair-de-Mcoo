@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(targets = {"net.minecraft.client.particle.FireworkParticles$SparkParticle",
         "net.minecraft.client.particle.FireworkParticles$OverlayParticle"})
-abstract class FireworkParticleMixin extends SingleQuadParticle {
+abstract class FireworkParticleMixin extends SingleQuadParticle implements FireworkLights.Emitter {
     private FireworkParticleMixin(ClientLevel level, double x, double y, double z, TextureAtlasSprite sprite) {
         super(level,x,y,z,sprite);
     }

@@ -553,8 +553,6 @@ public final class IrisAddonPanelScreen extends Screen {
     private OreBox bloomPage(ComponentContext context) {
         OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
         body.addChild(sectionHeader(context, "Block Display HDR 辉光"));
-        body.addChild(toggleRow(context, "烟花柔光与星芒",
-                IrisAddonConfig::fireworksEnabled, IrisAddonConfig::setFireworksEnabled));
         body.addChild(toggleRow(context, "Block Display 光晕开关",
                 IrisAddonConfig::bloomEnabled, IrisAddonConfig::setBloomEnabled));
         body.addChild(sliderRow(context, "最低触发亮度：", 0f, 15f,
@@ -570,7 +568,9 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::bloomGamma, IrisAddonConfig::setBloomGamma,
                 IrisAddonPanelScreen::decimal));
         body.addChild(resolutionRow(context));
-        body.addChild(sectionHeader(context, "世界与 Voxy 远景方块光晕"));
+        body.addChild(sectionHeader(context, "世界、Voxy 与烟花光晕"));
+        body.addChild(toggleRow(context, "烟花光晕",
+                IrisAddonConfig::fireworkHaloEnabled, IrisAddonConfig::setFireworkHaloEnabled));
         body.addChild(toggleRow(context, "世界/Voxy 方块光晕",
                 IrisAddonConfig::bloomWorldBlockHaloEnabled, IrisAddonConfig::setBloomWorldBlockHaloEnabled));
         body.addChild(noteRow(context, "分辨率比例越低越省 GPU；切换后自动重建 Bloom 目标"));
@@ -588,6 +588,8 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::starburstEnabled, IrisAddonConfig::setStarburstEnabled));
         body.addChild(toggleRow(context, "世界/Voxy 方块星芒",
                 IrisAddonConfig::starburstWorldBlocksEnabled, IrisAddonConfig::setStarburstWorldBlocksEnabled));
+        body.addChild(toggleRow(context, "烟花星芒",
+                IrisAddonConfig::fireworkStarsEnabled, IrisAddonConfig::setFireworkStarsEnabled));
         body.addChild(starburstBladesRow(context));
         OreBox note = row(context, CONTENT_W, NOTE_H);
         this.starburstNoteLabel = label(context, bladeNote(IrisAddonConfig.starburstApertureBlades()),

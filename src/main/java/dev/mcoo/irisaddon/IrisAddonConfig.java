@@ -60,11 +60,8 @@ public final class IrisAddonConfig {
     private static final String KEY_STARBURST_WORLD_BLOCKS = "starburst.worldBlocksEnabled";
     private static final String KEY_BLOOM_ENABLED = "bloom.enabled";
     private static final String KEY_BLOOM_WORLD_BLOCK_HALO = "bloom.worldBlockHaloEnabled";
-    private static final String KEY_FIREWORKS = "fireworks.enabled";
-    private static volatile boolean fireworksEnabled = true;
-
-    public static boolean fireworksEnabled() { return fireworksEnabled; }
-    public static void setFireworksEnabled(boolean value) { fireworksEnabled = value; }
+    private static final String KEY_FIREWORK_HALO = "fireworks.haloEnabled";
+    private static final String KEY_FIREWORK_STARS = "fireworks.starburstEnabled";
     private static final String KEY_BLOOM_MIN_BRIGHTNESS = "bloom.minBrightness";
     private static final String KEY_BLOOM_STRENGTH = "bloom.strength";
     private static final String KEY_BLOOM_RADIUS = "bloom.radius";
@@ -144,6 +141,8 @@ public final class IrisAddonConfig {
     private static volatile boolean bloomEnabled = true;
     /** 是否为世界发光方块与 Voxy 远景小灯启用独立柔和光学光晕（与星芒开关分离）。 */
     private static volatile boolean bloomWorldBlockHaloEnabled = true;
+    private static volatile boolean fireworkHaloEnabled = true;
+    private static volatile boolean fireworkStarsEnabled = true;
     private static volatile float bloomMinBrightness = 8.0f;
     private static volatile float bloomStrength = 1.0f;
     private static volatile float bloomRadius = 1.0f;
@@ -400,6 +399,12 @@ public final class IrisAddonConfig {
     public static boolean bloomEnabled() {
         return bloomEnabled;
     }
+
+    public static boolean fireworkHaloEnabled() { return fireworkHaloEnabled; }
+    public static boolean fireworkStarsEnabled() { return fireworkStarsEnabled; }
+    public static void setFireworkHaloEnabled(boolean value) { fireworkHaloEnabled = value; }
+    public static void setFireworkStarsEnabled(boolean value) { fireworkStarsEnabled = value; }
+    public static boolean fireworksEnabled() { return fireworkHaloEnabled || fireworkStarsEnabled; }
 
     public static boolean bloomWorldBlockHaloEnabled() {
         return bloomWorldBlockHaloEnabled;
@@ -1063,7 +1068,9 @@ public final class IrisAddonConfig {
 
         bloomEnabled = parseBoolean(values.get(KEY_BLOOM_ENABLED), true);
         bloomWorldBlockHaloEnabled = parseBoolean(values.get(KEY_BLOOM_WORLD_BLOCK_HALO), true);
-        fireworksEnabled = parseBoolean(values.get(KEY_FIREWORKS), true);
+        boolean legacyFireworks = parseBoolean(values.get("fireworks.enabled"), true);
+        fireworkHaloEnabled = parseBoolean(values.get(KEY_FIREWORK_HALO), legacyFireworks);
+        fireworkStarsEnabled = parseBoolean(values.get(KEY_FIREWORK_STARS), legacyFireworks);
         bloomMinBrightness = clamp(parseFloat(values.get(KEY_BLOOM_MIN_BRIGHTNESS), 8.0f), 0.0f, 15.0f, 8.0f);
         bloomStrength = clamp(parseFloat(values.get(KEY_BLOOM_STRENGTH), 1.0f), 0.0f, 8.0f, 1.0f);
         bloomRadius = clamp(parseFloat(values.get(KEY_BLOOM_RADIUS), 1.0f), 0.0f, 8.0f, 1.0f);
@@ -1131,7 +1138,7 @@ public final class IrisAddonConfig {
         starburstWorldBlocksEnabled = true;
         bloomEnabled = true;
         bloomWorldBlockHaloEnabled = true;
-        fireworksEnabled = true;
+        fireworkHaloEnabled = fireworkStarsEnabled = true;
         bloomMinBrightness = 8.0f;
         bloomStrength = 1.0f;
         bloomRadius = 1.0f;
@@ -1219,7 +1226,8 @@ public final class IrisAddonConfig {
         out.append(KEY_STARBURST_WORLD_BLOCKS).append('=').append(starburstWorldBlocksEnabled).append('\n');
         out.append(KEY_BLOOM_ENABLED).append('=').append(bloomEnabled).append('\n');
         out.append(KEY_BLOOM_WORLD_BLOCK_HALO).append('=').append(bloomWorldBlockHaloEnabled).append('\n');
-        out.append(KEY_FIREWORKS).append('=').append(fireworksEnabled).append('\n');
+        out.append(KEY_FIREWORK_HALO).append('=').append(fireworkHaloEnabled).append('\n');
+        out.append(KEY_FIREWORK_STARS).append('=').append(fireworkStarsEnabled).append('\n');
         out.append(KEY_BLOOM_MIN_BRIGHTNESS).append('=').append(bloomMinBrightness).append('\n');
         out.append(KEY_BLOOM_STRENGTH).append('=').append(bloomStrength).append('\n');
         out.append(KEY_BLOOM_RADIUS).append('=').append(bloomRadius).append('\n');

@@ -272,7 +272,9 @@ public final class IrisPointLightRenderer {
                 float outerGlow = exp(-haloR2 * 5.5) * windowH;
 
                 vec3 col;
-                if (vAreaLamp < -0.5) {
+                if (vAreaLamp < -1.5) {
+                    col = vec3(0.0); // Firework diffraction only; no core or halo in SCENE.
+                } else if (vAreaLamp < -0.5) {
                     // Continuous flash and spark profiles, with no square sprite edge.
                     float flash = step(1.0, vWorldHalf);
                     float flare = exp(-haloR2 * mix(9.0, 3.8, flash)) * windowH;
@@ -768,6 +770,7 @@ public final class IrisPointLightRenderer {
             boolean starOnly = light.starburstOnly();
             boolean worldBlock = !starOnly && light.applySizeThreshold();
             boolean allowStar = starburstEnabled && light.starburstWeight() > 0.0F;
+            if (light.firework() && !IrisAddonConfig.fireworkHaloEnabled() && !allowStar && sources == null) continue;
             if (starOnly) {
                 // BlockDisplay starbursts only exist while the starburst feature is on.
                 if (!allowStar) {
@@ -880,7 +883,7 @@ public final class IrisPointLightRenderer {
             index = putQuad(index, ndcX, ndcY, quadRadiusX / halfWidthPx, quadRadiusY / halfHeightPx,
                     light, opticalGain, bulb, viewDepth, centerU, centerV, worldHalf,
                     rawStarWeight, starOnly || (worldBlock && !worldBlockLights) ? 1.0F : 0.0F, haloScale,
-                    light.firework() ? -1f : areaLamp ? 1.0F : 0.0F);
+                    light.firework() ? (IrisAddonConfig.fireworkHaloEnabled() ? -1f : -2f) : areaLamp ? 1.0F : 0.0F);
             drawn++;
         }
         balanceWorldLights(worldCount, width, height);

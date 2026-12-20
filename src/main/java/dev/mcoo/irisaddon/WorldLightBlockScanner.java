@@ -91,6 +91,7 @@ public final class WorldLightBlockScanner {
             if (Math.abs(sc.cx - centerCx) > radius
                     || Math.abs(sc.cz - centerCz) > radius
                     || sc.cy < minSecY - 1 || sc.cy > maxSecY + 1) {
+                if (!sc.lights.isEmpty()) VoxyLights.handoff(sc.cx, sc.cy, sc.cz);
                 evictIt.remove();
             }
         }
@@ -233,7 +234,6 @@ public final class WorldLightBlockScanner {
     public static void clear() {
         CACHE.clear();
         SCRATCH.clear();
-        VoxyLights.clear();
         lastLevel = null;
         sweepCursor = 0;
     }
@@ -243,7 +243,8 @@ public final class WorldLightBlockScanner {
         LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
         LevelChunkSection section = chunk == null ? null : chunk.getSections()[level.getSectionIndexFromSectionY(cy)];
         if (section == null || section.hasOnlyAir()) {
-            CACHE.remove(key);
+            SectionCache previous = CACHE.remove(key);
+            if (chunk == null && previous != null && !previous.lights.isEmpty()) VoxyLights.handoff(cx, cy, cz);
             return false;
         }
         PalettedContainer<BlockState> states = section.getStates();

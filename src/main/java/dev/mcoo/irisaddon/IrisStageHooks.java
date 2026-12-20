@@ -258,6 +258,7 @@ public final class IrisStageHooks {
             PassTimings.mark(6);
             try {
                 WorldLightBlockScanner.collect(Minecraft.getInstance());
+                FireworkLights.submit();
             } catch (Throwable throwable) {
                 logFailure("WorldLightBlockScanner", throwable);
             }
@@ -343,11 +344,13 @@ public final class IrisStageHooks {
 
     public static void onWorldUnload() {
         inWorldRender = false;
+        VoxyLights.shutdown();
         LOGGER.info("世界卸载：释放光束 Pass / Bloom Pass / 探针 GPU 资源并清空候选队列");
         releaseAll();
     }
 
     public static void onClientShutdown() {
+        VoxyLights.shutdown();
         LOGGER.info("客户端退出：释放光束 Pass / Bloom Pass / 探针 GPU 资源并清空候选队列");
         releaseAll();
     }
@@ -375,6 +378,7 @@ public final class IrisStageHooks {
         IrisGroundEffectsCollector.clear();
         VolumetricBeamCollector.forgetSearchlights();
         WorldLightBlockScanner.clear();
+        FireworkLights.clear();
         ConeOcclusion2D.clear();
         resetState();
     }

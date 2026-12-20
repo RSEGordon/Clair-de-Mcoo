@@ -43,7 +43,14 @@ public final class IrisPointLightCollector {
                              float r, float g, float b, float intensity,
                              float starburstWeight, boolean starburstOnly,
                              boolean applySizeThreshold,
-                             boolean areaLamp, long sourceId) {
+                             boolean areaLamp, long sourceId, boolean firework) {
+        public PointLight(float x, float y, float z, float axisX, float axisY, float axisZ,
+                          float halfWidth, float halfHeight, float r, float g, float b, float intensity,
+                          float starburstWeight, boolean starburstOnly, boolean applySizeThreshold,
+                          boolean areaLamp, long sourceId) {
+            this(x,y,z,axisX,axisY,axisZ,halfWidth,halfHeight,r,g,b,intensity,starburstWeight,
+                    starburstOnly,applySizeThreshold,areaLamp,sourceId,false);
+        }
         public PointLight(float x, float y, float z, float axisX, float axisY, float axisZ,
                           float halfWidth, float halfHeight, float r, float g, float b, float intensity,
                           float starburstWeight, boolean starburstOnly, boolean applySizeThreshold, boolean areaLamp) {

@@ -60,6 +60,11 @@ public final class IrisAddonConfig {
     private static final String KEY_STARBURST_WORLD_BLOCKS = "starburst.worldBlocksEnabled";
     private static final String KEY_BLOOM_ENABLED = "bloom.enabled";
     private static final String KEY_BLOOM_WORLD_BLOCK_HALO = "bloom.worldBlockHaloEnabled";
+    private static final String KEY_FIREWORKS = "fireworks.enabled";
+    private static volatile boolean fireworksEnabled = true;
+
+    public static boolean fireworksEnabled() { return fireworksEnabled; }
+    public static void setFireworksEnabled(boolean value) { fireworksEnabled = value; }
     private static final String KEY_BLOOM_MIN_BRIGHTNESS = "bloom.minBrightness";
     private static final String KEY_BLOOM_STRENGTH = "bloom.strength";
     private static final String KEY_BLOOM_RADIUS = "bloom.radius";
@@ -1058,6 +1063,7 @@ public final class IrisAddonConfig {
 
         bloomEnabled = parseBoolean(values.get(KEY_BLOOM_ENABLED), true);
         bloomWorldBlockHaloEnabled = parseBoolean(values.get(KEY_BLOOM_WORLD_BLOCK_HALO), true);
+        fireworksEnabled = parseBoolean(values.get(KEY_FIREWORKS), true);
         bloomMinBrightness = clamp(parseFloat(values.get(KEY_BLOOM_MIN_BRIGHTNESS), 8.0f), 0.0f, 15.0f, 8.0f);
         bloomStrength = clamp(parseFloat(values.get(KEY_BLOOM_STRENGTH), 1.0f), 0.0f, 8.0f, 1.0f);
         bloomRadius = clamp(parseFloat(values.get(KEY_BLOOM_RADIUS), 1.0f), 0.0f, 8.0f, 1.0f);
@@ -1125,6 +1131,7 @@ public final class IrisAddonConfig {
         starburstWorldBlocksEnabled = true;
         bloomEnabled = true;
         bloomWorldBlockHaloEnabled = true;
+        fireworksEnabled = true;
         bloomMinBrightness = 8.0f;
         bloomStrength = 1.0f;
         bloomRadius = 1.0f;
@@ -1212,6 +1219,7 @@ public final class IrisAddonConfig {
         out.append(KEY_STARBURST_WORLD_BLOCKS).append('=').append(starburstWorldBlocksEnabled).append('\n');
         out.append(KEY_BLOOM_ENABLED).append('=').append(bloomEnabled).append('\n');
         out.append(KEY_BLOOM_WORLD_BLOCK_HALO).append('=').append(bloomWorldBlockHaloEnabled).append('\n');
+        out.append(KEY_FIREWORKS).append('=').append(fireworksEnabled).append('\n');
         out.append(KEY_BLOOM_MIN_BRIGHTNESS).append('=').append(bloomMinBrightness).append('\n');
         out.append(KEY_BLOOM_STRENGTH).append('=').append(bloomStrength).append('\n');
         out.append(KEY_BLOOM_RADIUS).append('=').append(bloomRadius).append('\n');

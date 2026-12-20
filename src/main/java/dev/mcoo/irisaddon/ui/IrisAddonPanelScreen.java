@@ -553,6 +553,8 @@ public final class IrisAddonPanelScreen extends Screen {
     private OreBox bloomPage(ComponentContext context) {
         OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
         body.addChild(sectionHeader(context, "Block Display HDR 辉光"));
+        body.addChild(toggleRow(context, "烟花柔光与星芒",
+                IrisAddonConfig::fireworksEnabled, IrisAddonConfig::setFireworksEnabled));
         body.addChild(toggleRow(context, "Block Display 光晕开关",
                 IrisAddonConfig::bloomEnabled, IrisAddonConfig::setBloomEnabled));
         body.addChild(sliderRow(context, "最低触发亮度：", 0f, 15f,

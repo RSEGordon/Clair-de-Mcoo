@@ -12,6 +12,7 @@
     "VoxelChangesMixin",
     "VoxyMeshLightsMixin",
     "VoxyVisibleLightsMixin",
+    "FireworkParticleMixin",
     "DisplayEntityRenderStateMixin",
     "DisplayRendererExtractMixin",
     "BlockDisplaySubmitMixin",

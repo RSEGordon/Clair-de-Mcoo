@@ -10,4 +10,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class VoxyVisibleLightsMixin {
     @Inject(method="renderOpaque", at=@At("RETURN"), require=0)
     private void clair$visible(CallbackInfo ci) { VoxyLights.visible(this); }
+
+    @Inject(method="shutdown", at=@At("HEAD"), require=0)
+    private void clair$shutdown(CallbackInfo ci) { VoxyLights.shutdown(); }
 }

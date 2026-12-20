@@ -272,7 +272,13 @@ public final class IrisPointLightRenderer {
                 float outerGlow = exp(-haloR2 * 5.5) * windowH;
 
                 vec3 col;
-                if (vStarburstOnly > 0.5) {
+                if (vAreaLamp < -0.5) {
+                    // Continuous flash and spark profiles, with no square sprite edge.
+                    float flash = step(1.0, vWorldHalf);
+                    float flare = exp(-haloR2 * mix(9.0, 3.8, flash)) * windowH;
+                    col = vividColor * flare * mix(0.78, 0.36, flash)
+                        + mix(vividColor, vec3(1), 0.48) * core * mix(1.35, 0.75, flash);
+                } else if (vStarburstOnly > 0.5) {
                     // Bloom already draws the lamp's halo. The starburst quad is inflated for
                     // the spike tips, so the tiny point core must use its own fixed falloff
                     // (not the halo radius) or it would fill the whole quad with a soft disc.
@@ -467,7 +473,7 @@ public final class IrisPointLightRenderer {
                 && IrisAddonConfig.flymeFlareIntensity() > 0.0F;
         boolean starburstLights = IrisAddonConfig.starburstEnabled();
         boolean worldBlockLights = IrisAddonConfig.starburstWorldBlocksEnabled() || IrisAddonConfig.bloomWorldBlockHaloEnabled();
-        if (!flymeLights && !starburstLights && !worldBlockLights && !photoPoints) {
+        if (!flymeLights && !starburstLights && !worldBlockLights && !photoPoints && !IrisAddonConfig.fireworksEnabled()) {
             IrisPointLightCollector.clear();
             return;
         }
@@ -771,7 +777,7 @@ public final class IrisPointLightRenderer {
                 if (!worldBlockLights && !allowStar) {
                     continue;
                 }
-            } else if (!flymeLights) {
+            } else if (!flymeLights && !light.firework()) {
                 continue;
             }
             view4.set(light.x(), light.y(), light.z(), 1.0F);
@@ -796,6 +802,16 @@ public final class IrisPointLightRenderer {
             float screenDiameter1080 = 2.0F * worldHalf * pixelsPerUnit * (1080.0F / Math.max(1.0F, height));
             // A verified emitter becomes point-like at distance, even for full cube lamps.
             float pointWeight = worldBlock ? clamp((10f-screenDiameter1080)/5f,0f,1f) : 0f;
+            // A resolved lamp face already has its own texture and shader-pack bloom.
+            // Zoom changes the projection, not the world distance. Fade the artificial
+            // PSF (including its white core) before it becomes a dot on the texture.
+            float opticalGain = 1f;
+            if (worldBlock && sources == null) {
+                float end = worldHalf >= .5f ? 32f : 64f;
+                float fade = clamp((screenDiameter1080 / end - .40f) / .60f, 0f, 1f);
+                opticalGain = 1f - fade * fade * (3f - 2f * fade);
+                if (opticalGain <= 0f) continue;
+            }
             if (sources == null && light.applySizeThreshold() && !(screenDiameter1080 <= IrisAddonConfig.starburstMaxScreenPx()
                     && (pointWeight > 0 || worldHalf <= IrisAddonConfig.starburstMaxWorldRadius()))) {
                 if (!worldBlock || !worldBlockLights) continue;
@@ -811,6 +827,11 @@ public final class IrisPointLightRenderer {
                 float floor = pointWeight * clamp(height / 90f, 8f, 22f);
                 baseRadiusX = Math.max(baseRadiusX,floor);
                 baseRadiusY = Math.max(baseRadiusY,floor);
+            } else if (light.firework()) {
+                float scale = Math.clamp(height / 1080f, .65f, 2f);
+                boolean flash = worldHalf >= 1;
+                baseRadiusX = baseRadiusY = clamp(worldHalf * pixelsPerUnit * 1.6f,
+                        (flash ? 28f : 9f) * scale, (flash ? 180f : 26f) * scale);
             }
             float bulb;
             if (starOnly) {
@@ -840,7 +861,7 @@ public final class IrisPointLightRenderer {
                     quadRadiusY / Math.max(baseRadiusY, 1.0E-4F));
             float rawStarWeight = allowStar ? light.starburstWeight() : 0.0F;
             if (worldBlock && worldHalf > IrisAddonConfig.starburstMaxWorldRadius()) rawStarWeight *= pointWeight;
-            if (allowStar && !starOnly && !worldBlock) {
+            if (allowStar && !starOnly && !worldBlock && !light.firework()) {
                 // Directional flare attenuation can make a perfectly visible nav light very
                 // dim (e.g. intensity 0.045 at a grazing angle). Keep its diffraction star
                 // legible without boosting the physical halo: the star has its own config.
@@ -850,15 +871,16 @@ public final class IrisPointLightRenderer {
             float centerV = ndcY * 0.5F + 0.5F;
             if (sources != null) {
                 if (!(centerU >= 0 && centerU < 1 && centerV >= 0 && centerV < 1)) continue;
-                var kind = starOnly ? ClairHdrApiV2.Kind.DISPLAY : worldBlock ? ClairHdrApiV2.Kind.WORLD : ClairHdrApiV2.Kind.VEHICLE;
+                var kind = light.firework() ? ClairHdrApiV2.Kind.FIREWORK : starOnly ? ClairHdrApiV2.Kind.DISPLAY : worldBlock ? ClairHdrApiV2.Kind.WORLD : ClairHdrApiV2.Kind.VEHICLE;
                 sources.add(new ClairHdrApiV2.Source(kind, light.sourceId(), centerU, centerV, viewDepth,
                         light.r()*light.intensity(), light.g()*light.intensity(), light.b()*light.intensity(), worldHalf*pixelsPerUnit));
             }
             if (worldBlock) worldOffsets[worldCount++] = index;
             // 6 vertices in NDC directly (screen-space quad, no perspective division needed).
             index = putQuad(index, ndcX, ndcY, quadRadiusX / halfWidthPx, quadRadiusY / halfHeightPx,
-                    light, bulb, viewDepth, centerU, centerV, worldHalf,
-                    rawStarWeight, starOnly || (worldBlock && !worldBlockLights) ? 1.0F : 0.0F, haloScale, areaLamp ? 1.0F : 0.0F);
+                    light, opticalGain, bulb, viewDepth, centerU, centerV, worldHalf,
+                    rawStarWeight, starOnly || (worldBlock && !worldBlockLights) ? 1.0F : 0.0F, haloScale,
+                    light.firework() ? -1f : areaLamp ? 1.0F : 0.0F);
             drawn++;
         }
         balanceWorldLights(worldCount, width, height);
@@ -871,7 +893,7 @@ public final class IrisPointLightRenderer {
     };
 
     private int putQuad(int index, float ndcX, float ndcY, float ndcRadiusX, float ndcRadiusY,
-                        IrisPointLightCollector.PointLight light, float bulb, float viewDepth,
+                        IrisPointLightCollector.PointLight light, float opticalGain, float bulb, float viewDepth,
                         float centerU, float centerV, float worldHalf,
                         float starburstWeight, float starburstOnly, float quadScale, float areaLamp) {
         for (float[] corner : CORNERS) {
@@ -883,7 +905,7 @@ public final class IrisPointLightRenderer {
             vertices[i + 4] = light.r();
             vertices[i + 5] = light.g();
             vertices[i + 6] = light.b();
-            vertices[i + 7] = light.intensity();
+            vertices[i + 7] = light.intensity() * opticalGain;
             vertices[i + 8] = bulb;
             vertices[i + 9] = viewDepth;
             vertices[i + 10] = centerU;

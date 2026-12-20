@@ -29,7 +29,7 @@ public final class ClairHdrApiV2 {
         public boolean wants(int flag) { return (layers & flag) != 0; }
     }
 
-    public enum Kind { WORLD, DISPLAY, VEHICLE }
+    public enum Kind { WORLD, DISPLAY, VEHICLE, FIREWORK }
 
     /** ID is stable within a world and kind. UV origin is bottom left. RGB precedes visibility. */
     public record Source(Kind kind, long id, float u, float v, float depthBlocks,

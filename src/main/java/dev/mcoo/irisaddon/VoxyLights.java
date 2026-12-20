@@ -3,6 +3,7 @@ package dev.mcoo.irisaddon;
 import java.lang.reflect.Field;
 import java.util.*;
 import java.util.function.BiConsumer;
+import java.util.concurrent.CompletableFuture;
 import it.unimi.dsi.fastutil.shorts.Short2ObjectOpenHashMap;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -11,7 +12,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
-/** Optional Voxy bridge. Capture lamps and occluders during meshing without loading terrain. */
+/** Optional Voxy bridge. Only the Voxy cache is queried, never vanilla chunk loading. */
 public final class VoxyLights {
     private record Section(int x,int y,int z) {}
     private record Lamp(BlockPos pos,BlockState state) {}
@@ -25,6 +26,30 @@ public final class VoxyLights {
     private static volatile Object engine;
     private static volatile boolean failed;
     private static int frame = -1;
+    private static final LinkedHashSet<Section> pending = new LinkedHashSet<>();
+    private static final Map<Section,Long> checked = new LinkedHashMap<>();
+    private static CompletableFuture<Void> worker;
+    private static volatile boolean refinementFailed;
+    private static volatile Vec3 camera;
+    private static int scheduledFrame = -1;
+    private static final int MAX_PENDING = 2048;
+    private static final int RANGE = 512;
+    private static final int SECTION_RANGE = RANGE + 28;
+
+    // Vanilla sections are 16³, Voxy level zero is 32³. A loaded chunk can leave
+    // the vanilla window without a fresh Voxy mesh ever being requested for it.
+    static synchronized void handoff(int x,int y,int z) {
+        if (engine == null || refinementFailed || pending.size() >= MAX_PENDING) return;
+        pending.addFirst(new Section(x>>1,y>>1,z>>1));
+    }
+
+    // A single bounded batch may be reading Voxy's storage. Drain it before the
+    // renderer releases its world reference, without holding the publication lock.
+    public static void shutdown() {
+        clear();
+        if (worker != null) worker.handle((result, error) -> null).join();
+        worker = null;
+    }
 
     public static synchronized void clear() {
         engine=null;
@@ -32,6 +57,11 @@ public final class VoxyLights {
         cache.clear();
         cachedLamps=0;
         solids.clear();
+        pending.clear();
+        checked.clear();
+        scheduledFrame = -1;
+        camera = null;
+        refinementFailed = false;
     }
 
     public static void visible(Object renderer) {
@@ -39,6 +69,7 @@ public final class VoxyLights {
         try {
             Object current=renderer.getClass().getMethod("getEngine").invoke(renderer);
             if (engine!=current) { clear(); engine=current; }
+            camera = net.minecraft.client.Minecraft.getInstance().gameRenderer.mainCamera().position();
             frame=IrisLampFaceCollector.frame();
         } catch (ReflectiveOperationException | RuntimeException e) { disable(e); }
     }
@@ -48,17 +79,89 @@ public final class VoxyLights {
         if (failed || world==null) return;
         try {
             var cls=section.getClass();
-            // Coarser cells can represent a whole building. Never invent a bulb at their centre.
-            if (cls.getField("lvl").getInt(section)!=0) return;
+            int lod = cls.getField("lvl").getInt(section);
+            if (lod < 0 || lod > 4) return;
             Field field=factory.getClass().getDeclaredField("world");
             field.setAccessible(true);
             if (field.get(factory)!=world) return;
-            int x=cls.getField("x").getInt(section), y=cls.getField("y").getInt(section), z=cls.getField("z").getInt(section);
-            var key=new Section(x,y,z);
-            Object mapper=world.getClass().getMethod("getMapper").invoke(world);
-            var lookup=mapper.getClass().getMethod("getBlockStateFromBlockId",int.class);
+            var key=new Section(cls.getField("x").getInt(section),cls.getField("y").getInt(section),cls.getField("z").getInt(section));
             long[] data=(long[])cls.getMethod("_unsafeGetRawDataArray").invoke(section);
             if (data.length!=32768) return;
+            if (lod == 0) capture(world,key,data,0);
+            else locate(world,key,lod,data);
+        } catch (ReflectiveOperationException | RuntimeException e) { disable(e); }
+    }
+
+    // Coarse meshes select one representative block by opacity, often losing end
+    // rods against masonry. Block light is a search hint only, never an emitter.
+    private static void locate(Object world, Section parent, int lod, long[] data) {
+        Vec3 eye = camera;
+        if (eye == null || refinementFailed) return;
+        int side = 32 << lod;
+        double reach = RANGE + side * .87;
+        if (eye.distanceToSqr((parent.x+.5)*side,(parent.y+.5)*side,(parent.z+.5)*side) > reach*reach) return;
+        int shift = 5-lod;
+        BitSet hints = null;
+        for (int i=0; i<data.length; i++) {
+            // Voxy 0.2.19 stores block light in the high nibble, sky in the low nibble.
+            if ((data[i] >>> 60) < 10-lod*2) continue;
+            if (hints == null) hints = new BitSet();
+            int dx=(i&31)>>shift, dz=((i>>5)&31)>>shift, dy=(i>>10)>>shift;
+            hints.set(dx | (dz<<4) | (dy<<8));
+        }
+        if (hints == null) return;
+        long now = System.nanoTime();
+        synchronized (VoxyLights.class) {
+            if (world != engine) return;
+            for (int i=hints.nextSetBit(0); i>=0; i=hints.nextSetBit(i+1)) {
+                int x = (parent.x<<lod)+(i&15), z=(parent.z<<lod)+((i>>4)&15), y=(parent.y<<lod)+(i>>8);
+                if (eye.distanceToSqr(x*32+16,y*32+16,z*32+16)>SECTION_RANGE*SECTION_RANGE) continue;
+                Section key = new Section(x,y,z);
+                Long time = checked.get(key);
+                if (time!=null && now-time<2_000_000_000L) continue;
+                if (pending.size()<MAX_PENDING) pending.add(key);
+            }
+        }
+    }
+
+    private static void refine(Vec3 eye) {
+        Object world=engine;
+        if (world==null || refinementFailed || scheduledFrame==frame || (worker!=null && !worker.isDone())) return;
+        Section[] batch;
+        synchronized(VoxyLights.class) {
+            if (pending.isEmpty()) return;
+            batch=new Section[Math.min(4,pending.size())];
+            var it=pending.iterator();
+            for(int i=0;i<batch.length;i++) { batch[i]=it.next(); it.remove(); }
+        }
+        scheduledFrame=frame;
+        worker=CompletableFuture.runAsync(() -> {
+            try {
+                var acquire=world.getClass().getMethod("acquireIfExists",int.class,int.class,int.class,int.class);
+                for (Section key: batch) {
+                    if (engine!=world) return;
+                    if (eye.distanceToSqr(key.x*32+16,key.y*32+16,key.z*32+16)>SECTION_RANGE*SECTION_RANGE) continue;
+                    long started = System.nanoTime();
+                    Object section=acquire.invoke(world,0,key.x,key.y,key.z);
+                    if(section==null) continue;
+                    try {
+                        long[] data=(long[])section.getClass().getMethod("_unsafeGetRawDataArray").invoke(section);
+                        if (data.length==32768) capture(world,key,data,started);
+                    } finally { section.getClass().getMethod("release").invoke(section); }
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                if (world==engine) {
+                    refinementFailed=true;
+                    McooLightIrisAddon.LOGGER.warn("Voxy detailed lamp lookup unavailable; retaining mesh lights", e);
+                }
+            }
+        });
+    }
+
+    private static void capture(Object world,Section key,long[] data,long started) throws ReflectiveOperationException {
+            int x=key.x,y=key.y,z=key.z;
+            Object mapper=world.getClass().getMethod("getMapper").invoke(world);
+            var lookup=mapper.getClass().getMethod("getBlockStateFromBlockId",int.class);
             List<Lamp> lights=new ArrayList<>();
             BitSet solid = new BitSet();
             Short2ObjectOpenHashMap<VoxelShape> partial = null;
@@ -86,6 +189,11 @@ public final class VoxyLights {
             }
             synchronized(VoxyLights.class) {
                 if(world!=engine) return;
+                if (started != 0 && checked.getOrDefault(key,Long.MIN_VALUE)>started) return;
+                pending.remove(key);
+                checked.remove(key);
+                checked.put(key,System.nanoTime());
+                if (checked.size()>4096) checked.remove(checked.keySet().iterator().next());
                 solids.remove(key);
                 if(!solid.isEmpty() || partial != null) solids.put(key,new Occluders(solid,partial));
                 if(solids.size()>4096) solids.remove(solids.keySet().iterator().next());
@@ -99,21 +207,21 @@ public final class VoxyLights {
                     cachedLamps -= cache.remove(cache.keySet().iterator().next()).size();
                 }
             }
-        } catch (ReflectiveOperationException | RuntimeException e) { disable(e); }
     }
 
     static void collect(ClientLevel level,Vec3 eye,BiConsumer<BlockPos,BlockState> submit) {
         if(failed || frame!=IrisLampFaceCollector.frame()) return;
+        refine(eye);
         List<List<Lamp>> nearby=new ArrayList<>();
         synchronized(VoxyLights.class) {
             cache.forEach((s,lights)->{
-                if(eye.distanceToSqr(s.x*32+16,s.y*32+16,s.z*32+16)<540*540) nearby.add(lights);
+                if(eye.distanceToSqr(s.x*32+16,s.y*32+16,s.z*32+16)<SECTION_RANGE*SECTION_RANGE) nearby.add(lights);
             });
         }
         for(var list:nearby) for(var lamp:list) {
             if(lamp.state.getLightEmission()<IrisAddonConfig.starburstMinBrightness()) continue;
             double distance=eye.distanceToSqr(lamp.pos.getX()+.5,lamp.pos.getY()+.5,lamp.pos.getZ()+.5);
-            if(distance>512*512) continue;
+            if(distance>RANGE*RANGE) continue;
             BlockState state=lamp.state;
             LevelChunk chunk=level.getChunkSource().getChunkNow(lamp.pos.getX() >> 4,lamp.pos.getZ() >> 4);
             if(chunk!=null) {

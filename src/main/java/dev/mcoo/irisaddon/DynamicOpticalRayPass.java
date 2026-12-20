@@ -176,6 +176,7 @@ public final class DynamicOpticalRayPass {
     private int uSurfTime = -1;
     private int uSurfCamWorld = -1;
     // Composite program uniforms
+    private int uCompHdrCapture;
     private int uCompRadianceTex = -1;
     private int uCompSurfaceLitTex = -1;
     private int uCompSceneColor = -1;
@@ -635,6 +636,7 @@ public final class DynamicOpticalRayPass {
             layout(location = 0) out vec4 fragColor;
 
             uniform sampler2D uRadianceTex;
+            uniform bool uHdrCapture;
             uniform sampler2D uSurfaceLitTex;
             uniform sampler2D uSceneColor;
             uniform sampler2D uSceneDepth;
@@ -719,8 +721,14 @@ public final class DynamicOpticalRayPass {
                             vec3(0.0), vec3(2.2));
                     vec3 litColor = surfaceTint * max(sceneLuma, 0.075) * spotLight * 2.85;
                     litDelta = litColor + spotLight * 0.03;
-                    litDelta = litDelta / (1.0 + 0.55 * litDelta);
-                    litDelta = min(litDelta * 0.85, vec3(0.985));
+                    if (!uHdrCapture) {
+                        litDelta = litDelta / (1.0 + 0.55 * litDelta);
+                        litDelta = min(litDelta * 0.85, vec3(0.985));
+                    }
+                }
+                if (uHdrCapture) {
+                    fragColor = vec4(max(radiance * uMaxOpacity + litDelta * 0.85, vec3(0.0)), 0.0);
+                    return;
                 }
                 vec3 finalOut = 1.0 - (1.0 - beamOut) * (1.0 - litDelta);
                 if (max(max(finalOut.r, finalOut.g), finalOut.b) < 1.0e-4) discard;
@@ -2407,6 +2415,7 @@ public final class DynamicOpticalRayPass {
             uSurfCamWorld = GlStateManager._glGetUniformLocation(programSurface, "uCamWorld");
 
             uCompRadianceTex = GlStateManager._glGetUniformLocation(programComposite, "uRadianceTex");
+            uCompHdrCapture = GlStateManager._glGetUniformLocation(programComposite, "uHdrCapture");
             uCompSurfaceLitTex = GlStateManager._glGetUniformLocation(programComposite, "uSurfaceLitTex");
             uCompSceneColor = GlStateManager._glGetUniformLocation(programComposite, "uSceneColor");
             uCompSceneDepth = GlStateManager._glGetUniformLocation(programComposite, "uSceneDepth");
@@ -2858,7 +2867,9 @@ public final class DynamicOpticalRayPass {
                     IrisAddonConfig.beamSurfaceLightIntensity());
             GlStateManager._glBindVertexArray(vaoEmpty);
             GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
+            HdrLightCapture.replay(uCompHdrCapture, 3);
         } catch (Throwable throwable) {
+            HdrLightCapture.invalidate();
             LOGGER.error("DynamicOpticalRayPass 渲染失败（已捕获，不影响其他光束）", throwable);
         } finally {
             GlStateManager._glBindVertexArray(previousVao > 0 ? previousVao : 0);

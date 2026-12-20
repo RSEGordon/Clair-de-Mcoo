@@ -115,6 +115,7 @@ public final class VolumetricBeamRenderer {
 
             in vec3 vCamRelPos;
             out vec4 fragColor;
+            uniform bool uHdrCapture;
 
             uniform sampler2D uSceneDepth;
             uniform sampler2D uFullDepth;
@@ -808,11 +809,17 @@ public final class VolumetricBeamRenderer {
                             vec3 response = mix(sceneCol, sqrt(max(sceneCol, vec3(0.0))), 0.68 * night);
                             vec3 reflected = spotLight * (response * 2.45 + 0.018);
                             float strongest = max(reflected.r, max(reflected.g, reflected.b));
-                            litDelta = reflected / (1.0 + 0.94 * strongest);
+                            litDelta = uHdrCapture ? reflected : reflected / (1.0 + 0.94 * strongest);
                         }
                     }
                 }
 
+                if (uHdrCapture) {
+                    vec3 light = radiance * beamOpacity + litDelta * 0.85;
+                    if (uMirrorPass != 0) light *= mirror.a;
+                    fragColor = vec4(max(light, vec3(0.0)), 0.0);
+                    return;
+                }
                 // Screen-blend safe composition of the volumetric beam and the spot.
                 litDelta = min(litDelta * 0.85, vec3(0.985));
                 vec3 finalOut = 1.0 - (1.0 - beamOut) * (1.0 - litDelta);
@@ -861,7 +868,7 @@ public final class VolumetricBeamRenderer {
     private int uniformAxisScaled = -1;
     // Fragment shader uniforms
     private int uniformSceneDepth = -1;
-    private int uniformMirrorPass, uniformMirrorData;
+    private int uniformMirrorPass, uniformMirrorData, uniformHdrCapture;
     private int uniformFullDepth = -1;
     private int uniformPromoteFullDepth = -1;
     private int uniformVoxelTex = -1;
@@ -939,6 +946,7 @@ public final class VolumetricBeamRenderer {
 
             uniformSceneDepth = GlStateManager._glGetUniformLocation(program, "uSceneDepth");
             uniformMirrorPass = GlStateManager._glGetUniformLocation(program, "uMirrorPass");
+            uniformHdrCapture = GlStateManager._glGetUniformLocation(program, "uHdrCapture");
             uniformMirrorData = GlStateManager._glGetUniformLocation(program, "uMirrorData");
             uniformFullDepth = GlStateManager._glGetUniformLocation(program, "uFullDepth");
             uniformPromoteFullDepth = GlStateManager._glGetUniformLocation(program, "uPromoteFullDepth");
@@ -1413,6 +1421,7 @@ public final class VolumetricBeamRenderer {
                         GL20.glUniform1i(uniformMirrorPass, 1);
                         try {
                             GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
+                            HdrLightCapture.replay(uniformHdrCapture, 3);
                         } finally {
                             GL20.glUniform1i(uniformMirrorPass, 0);
                         }
@@ -1463,6 +1472,7 @@ public final class VolumetricBeamRenderer {
                         IrisAddonConfig.beamEdgeSharpness(), IrisAddonConfig.beamMaxOpacity());
             }
         } catch (Throwable throwable) {
+            HdrLightCapture.invalidate();
             LOGGER.error("Iris 光束 Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
         } finally {
             voxelGrid.clearTraceSections();
@@ -1605,6 +1615,7 @@ public final class VolumetricBeamRenderer {
         }
 
         GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, CONE_VERTEX_COUNT);
+        HdrLightCapture.replay(uniformHdrCapture, CONE_VERTEX_COUNT);
         return true;
     }
 

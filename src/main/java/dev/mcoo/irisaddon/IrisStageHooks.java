@@ -214,11 +214,19 @@ public final class IrisStageHooks {
                 logFailure("IrisGroundEffectsRenderer(skids)", throwable);
             }
             PassTimings.mark(2);
+            boolean beamsComplete = false;
             try {
+                if (!ClairHdrApi.listeners.isEmpty()) {
+                    var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
+                    HdrLightCapture.begin(target.width, target.height);
+                }
                 BEAM.render(pipeline, RENDER_TARGETS);
+                beamsComplete = true;
             } catch (Throwable throwable) {
                 logFailure("VolumetricBeamRenderer", throwable);
                 VolumetricBeamCollector.clear();
+            } finally {
+                HdrLightCapture.finish(beamsComplete);
             }
             PassTimings.mark(3);
             try {

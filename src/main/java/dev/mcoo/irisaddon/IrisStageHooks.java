@@ -216,8 +216,9 @@ public final class IrisStageHooks {
             PassTimings.mark(2);
             boolean beamsComplete = false;
             try {
-                if (!ClairHdrApi.listeners.isEmpty()) {
+                if (!ClairHdrApi.listeners.isEmpty() || !ClairHdrApiV2.listeners.isEmpty()) {
                     var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
+                    HdrPhotoFrame.begin(target.width, target.height);
                     HdrLightCapture.begin(target.width, target.height);
                 }
                 BEAM.render(pipeline, RENDER_TARGETS);
@@ -269,7 +270,7 @@ public final class IrisStageHooks {
                 IrisJetFlameCollector.clear();
             }
             try {
-                POINT_LIGHT.render(pipeline, RENDER_TARGETS);
+                POINT_LIGHT.render(pipeline, RENDER_TARGETS, BEAM.voxelGrid());
             } catch (Throwable throwable) {
                 logFailure("IrisPointLightRenderer", throwable);
                 IrisPointLightCollector.clear();
@@ -283,8 +284,11 @@ public final class IrisStageHooks {
                 IrisLampFaceCollector.clear();
             }
         } finally {
-            PassTimings.mark(9);
-            IrisPipelineAccess.popClipControl(savedClipDepthMode);
+            try { HdrPhotoFrame.finish(); }
+            finally {
+                PassTimings.mark(9);
+                IrisPipelineAccess.popClipControl(savedClipDepthMode);
+            }
         }
     }
 

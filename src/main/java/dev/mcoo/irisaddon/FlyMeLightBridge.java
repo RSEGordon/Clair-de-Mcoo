@@ -262,13 +262,16 @@ public final class FlyMeLightBridge {
         } else {
             starburstWeight = 1.0F;
         }
+        int lampKey = 31 * java.util.Objects.hashCode(currentObjectName) + localPos.hashCode();
+        lampKey = 31 * lampKey + axisLocal.hashCode();
+        long sourceId = ((long) currentVehicleRootId << 32) | (lampKey & 0xffffffffL);
         IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
                 center.x, center.y, center.z,
                 axisWorld.x, axisWorld.y, axisWorld.z,
                 finalHalfW, halfHeight,
                 clamp(r, 0.0F, 1.0F), clamp(g, 0.0F, 1.0F), clamp(b, 0.0F, 1.0F),
                 finalIntensity,
-                starburstWeight, false, false, areaLamp));
+                starburstWeight, false, false, areaLamp, sourceId));
         if (!loggedFlare) {
             loggedFlare = true;
             LOGGER.info("[clair_de_mcoo] flyme flare 接管首次：pos=({}, {}, {}) half={}x{} "
@@ -843,7 +846,7 @@ public final class FlyMeLightBridge {
                                         n.ry() * (1.25F + 0.55F * boost),
                                         tr, tg, tb,
                                         clamp(glowInt, 0.0F, 0.82F),
-                                        0.0F, false, false, false));
+                                        0.0F, false, false, false, ((long)entityId << 32) | (idx & 0xffffffffL)));
                             }
                         }
                     }

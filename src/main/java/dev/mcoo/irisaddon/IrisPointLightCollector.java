@@ -43,7 +43,13 @@ public final class IrisPointLightCollector {
                              float r, float g, float b, float intensity,
                              float starburstWeight, boolean starburstOnly,
                              boolean applySizeThreshold,
-                             boolean areaLamp) {
+                             boolean areaLamp, long sourceId) {
+        public PointLight(float x, float y, float z, float axisX, float axisY, float axisZ,
+                          float halfWidth, float halfHeight, float r, float g, float b, float intensity,
+                          float starburstWeight, boolean starburstOnly, boolean applySizeThreshold, boolean areaLamp) {
+            this(x,y,z,axisX,axisY,axisZ,halfWidth,halfHeight,r,g,b,intensity,starburstWeight,
+                    starburstOnly,applySizeThreshold,areaLamp,0L);
+        }
         public PointLight(float x, float y, float z,
                           float axisX, float axisY, float axisZ,
                           float halfWidth, float halfHeight,
@@ -66,6 +72,7 @@ public final class IrisPointLightCollector {
 
     private static final List<PointLight> SCATTER = new ArrayList<>();
     private static final List<PointLight> CANDIDATES = new ArrayList<>();
+    private static final List<PointLight> PHOTO_DISPLAYS = new ArrayList<>();
     private static volatile boolean stageReady;
     private static int frame;
 
@@ -81,13 +88,27 @@ public final class IrisPointLightCollector {
     }
 
     public static void beginFrame() {
-        CANDIDATES.clear();
-        SCATTER.clear();
+        clear();
         frame++;
     }
 
+    static final int CAPACITY = 4096;
+    static int remainingCapacity() { return CAPACITY - CANDIDATES.size(); }
+
+    static void addDisplay(PointLight light) {
+        if (IrisAddonConfig.starburstEnabled()) add(light);
+        else if (PHOTO_DISPLAYS.size() < CAPACITY) PHOTO_DISPLAYS.add(light);
+    }
+
+    static List<PointLight> photoLights() {
+        if (PHOTO_DISPLAYS.isEmpty()) return CANDIDATES;
+        List<PointLight> combined = new ArrayList<>(CANDIDATES);
+        combined.addAll(PHOTO_DISPLAYS.subList(0, Math.min(remainingCapacity(), PHOTO_DISPLAYS.size())));
+        return combined;
+    }
+
     public static void add(PointLight light) {
-        if (light != null && CANDIDATES.size() < 4096) {
+        if (light != null && remainingCapacity() > 0) {
             CANDIDATES.add(light);
             if (!light.areaLamp()) addScatter(light);
         }
@@ -115,6 +136,7 @@ public final class IrisPointLightCollector {
 
     public static void clear() {
         CANDIDATES.clear();
+        PHOTO_DISPLAYS.clear();
         SCATTER.clear();
     }
 }

@@ -48,7 +48,7 @@ public final class IrisBloomRenderer {
     }
 
     public void render(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets, GpuVoxelGrid voxelGrid) {
-        if (!IrisAddonConfig.bloomEnabled()) {
+        if (!IrisAddonConfig.bloomEnabled() && HdrPhotoFrame.bloom() == null) {
             // Round 4: BlockDisplays may still be collected for starbursts with bloom off;
             // never run the mask/blur/composite chain in that case.
             IrisBloomCollector.clear();
@@ -155,7 +155,7 @@ public final class IrisBloomRenderer {
 
         int meshFloatCount = IrisBloomCollector.meshFloatCount();
         int vertexCount = IrisBloomCollector.meshVertexCount();
-        if (hasBlockDisplay && voxelGrid != null && voxelGrid.isReady()) {
+        if (IrisAddonConfig.bloomEnabled() && hasBlockDisplay && voxelGrid != null && voxelGrid.isReady()) {
             displayLights.render(renderTargets, mainTarget.width, mainTarget.height, fullDepthId,
                     viewProjection, camera.position(), voxelGrid, reverseZ);
         }

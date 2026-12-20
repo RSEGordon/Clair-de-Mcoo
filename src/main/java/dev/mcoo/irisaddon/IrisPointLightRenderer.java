@@ -91,6 +91,8 @@ public final class IrisPointLightRenderer {
             layout(location = 9) in float aStarburstOnly;
             layout(location = 10) in float aQuadScale;
             layout(location = 11) in float aAreaLamp;
+            uniform int uPhoto;
+            uniform float uSourceCount;
 
             out vec2 vUv;
             out vec3 vColor;
@@ -117,6 +119,11 @@ public final class IrisPointLightRenderer {
                 vQuadScale = aQuadScale;
                 vAreaLamp = aAreaLamp;
                 gl_Position = vec4(aClip, 0.0, 1.0);
+                if (uPhoto == 3) {
+                    // One pixel per projected light, preserving source-list order.
+                    float x = (float(gl_VertexID / 6) + 0.5 + 0.5*aUv.x) / uSourceCount;
+                    gl_Position = vec4(x*2.0-1.0, aUv.y, 0, 1);
+                }
             }
             """;
 
@@ -138,6 +145,12 @@ public final class IrisPointLightRenderer {
             out vec4 fragColor;
 
             uniform sampler2D uSceneDepth;
+            uniform sampler2D uOpaqueDepth;
+            uniform sampler3D uPhotoGrid;
+            uniform bool uGlassCheck;
+            uniform mat4 uInvView;
+            uniform vec3 uGridOrigin;
+            uniform ivec3 uGridBase;
             uniform mat4 uInvProj;
             uniform vec2 uResolution;
             uniform int uReverseZ;
@@ -146,6 +159,7 @@ public final class IrisPointLightRenderer {
             uniform int uSpikeCount;
             uniform float uStarburstIntensity;
             uniform float uStarburstLength;
+            uniform int uPhoto;
 
             const vec2 DISK[9] = vec2[9](
                 vec2(0.0, 0.0),
@@ -166,7 +180,24 @@ public final class IrisPointLightRenderer {
                 if (abs(view.w) < 1.0e-6) {
                     return 1.0e6;
                 }
-                return -(view.z / view.w);
+                vec3 hit = view.xyz / view.w;
+                // A glass pane in depthtex0 is not an opaque wall. Only consult depthtex1
+                // for verified transmissive voxels; never bypass a vehicle hull or player.
+                if (uPhoto != 0 && uGlassCheck && -hit.z < vLightDepth - uBias) {
+                    vec3 p = (uInvView * vec4(hit,1)).xyz;
+                    ivec3 cell = ivec3(floor(uGridOrigin + p + normalize(mat3(uInvView)*hit)*0.04));
+                    if (all(greaterThanEqual(cell,ivec3(0))) && all(lessThan(cell,ivec3(256)))) {
+                        ivec2 code = ivec2(round(texelFetch(uPhotoGrid,(cell+uGridBase)&ivec3(255),0).rg*255.0));
+                        if (code.y == 0 && code.x >= 2 && code.x <= 19) {
+                            float opaque = texture(uOpaqueDepth,uv).r;
+                            if (abs(opaque-farValue) <= 1.0e-7) return 1.0e6;
+                            float z = (uReverseZ != 0 ? 1.0-opaque : opaque)*2.0-1.0;
+                            vec4 surface = uInvProj * vec4(ndcXY,z,1);
+                            if (surface.w > 1.0e-6) return -surface.z / surface.w;
+                        }
+                    }
+                }
+                return -hit.z;
             }
 
             void main() {
@@ -201,6 +232,10 @@ public final class IrisPointLightRenderer {
                 // shines through the occluder's body.
                 float centerClear = smoothstep(vLightDepth - 0.85, vLightDepth - 0.25, centerZ + bias);
                 visible *= centerClear;
+                if (uPhoto == 3) {
+                    fragColor = vec4(visible, 0, 0, 0);
+                    return;
+                }
                 if (visible <= 0.001) {
                     discard;
                 }
@@ -285,6 +320,13 @@ public final class IrisPointLightRenderer {
                 }
 
                 // ---- Round 4: analytic aperture starburst ----
+                if (uPhoto == 1) {
+                    // Display geometry is already in the Iris base. Exclude diffraction cores.
+                    if (vStarburstOnly > 0.5) discard;
+                    fragColor = vec4(max(col * (visible * fgMask * vIntensity), vec3(0)), 0);
+                    return;
+                }
+                if (uPhoto == 2) col = vec3(0);
                 // |cos(spikes/2 * theta)| has exactly `spikes` sharp peaks over 2*PI: 4 -> 4,
                 // 6 -> 6, 10 -> 10 (mathematically exact for the even spike counts we feed in).
                 if (uStarburstEnabled != 0 && vStarburstWeight > 0.0) {
@@ -301,6 +343,10 @@ public final class IrisPointLightRenderer {
                 }
 
                 col *= visible * fgMask * vIntensity;
+                if (uPhoto == 2) {
+                    fragColor = vec4(max(col, vec3(0)), 0);
+                    return;
+                }
 
                 // Soft shoulder then screen blend; no black fringe, no blow-out.
                 col = 1.0 - exp(-col);
@@ -327,6 +373,8 @@ public final class IrisPointLightRenderer {
     private int uniformSpikeCount = -1;
     private int uniformStarburstIntensity = -1;
     private int uniformStarburstLength = -1;
+    private int uniformPhoto, uniformSourceCount;
+    private int uniformGlassCheck, uniformInvView, uniformGridOrigin, uniformGridBase, uniformPhotoGrid, uniformOpaqueDepth;
 
     private float[] vertices = new float[0];
     private FloatBuffer uploadBuffer = BufferUtils.createFloatBuffer(0);
@@ -357,6 +405,14 @@ public final class IrisPointLightRenderer {
             uniformSpikeCount = GlStateManager._glGetUniformLocation(program, "uSpikeCount");
             uniformStarburstIntensity = GlStateManager._glGetUniformLocation(program, "uStarburstIntensity");
             uniformStarburstLength = GlStateManager._glGetUniformLocation(program, "uStarburstLength");
+            uniformPhoto = GL20.glGetUniformLocation(program, "uPhoto");
+            uniformSourceCount = GL20.glGetUniformLocation(program, "uSourceCount");
+            uniformGlassCheck = GL20.glGetUniformLocation(program, "uGlassCheck");
+            uniformInvView = GL20.glGetUniformLocation(program, "uInvView");
+            uniformGridOrigin = GL20.glGetUniformLocation(program, "uGridOrigin");
+            uniformGridBase = GL20.glGetUniformLocation(program, "uGridBase");
+            uniformPhotoGrid = GL20.glGetUniformLocation(program, "uPhotoGrid");
+            uniformOpaqueDepth = GL20.glGetUniformLocation(program, "uOpaqueDepth");
             if (program <= 0 || uniformSceneDepth < 0 || uniformInvProj < 0
                     || uniformResolution < 0 || uniformReverseZ < 0 || uniformBias < 0
                     || uniformStarburstEnabled < 0 || uniformSpikeCount < 0
@@ -402,16 +458,17 @@ public final class IrisPointLightRenderer {
     }
 
     /** 在 final pass 之后绘制本帧全部飞机点光源。无候选时零 GPU 开销。 */
-    public void render(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets) {
+    public void render(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets, GpuVoxelGrid grid) {
         List<IrisPointLightCollector.PointLight> lights = IrisPointLightCollector.candidates();
-        if (lights.isEmpty() || pipeline == null || renderTargets == null) {
+        boolean photoPoints = HdrPhotoFrame.needsPoints();
+        if ((lights.isEmpty() && !photoPoints) || pipeline == null || renderTargets == null) {
             return;
         }
         boolean flymeLights = IrisAddonConfig.flymeEnabled()
                 && IrisAddonConfig.flymeFlareIntensity() > 0.0F;
         boolean starburstLights = IrisAddonConfig.starburstEnabled();
         boolean worldBlockLights = IrisAddonConfig.starburstWorldBlocksEnabled() || IrisAddonConfig.bloomWorldBlockHaloEnabled();
-        if (!flymeLights && !starburstLights && !worldBlockLights) {
+        if (!flymeLights && !starburstLights && !worldBlockLights && !photoPoints) {
             IrisPointLightCollector.clear();
             return;
         }
@@ -470,19 +527,12 @@ public final class IrisPointLightRenderer {
         }
         Matrix4f viewMatrix = IrisPipelineAccess.viewMatrix(camera);
 
-        int drawn = buildVertices(lights, projection, viewMatrix, width, height);
-        if (drawn <= 0) {
+        int drawn = buildVertices(lights, projection, viewMatrix, width, height, null, null);
+        if (drawn <= 0 && !photoPoints) {
             IrisPointLightCollector.clear();
             return;
         }
         int vertexCount = drawn * VERTICES_PER_LIGHT;
-        int floatCount = vertexCount * FLOATS_PER_VERTEX;
-        if (uploadBuffer.capacity() < floatCount) {
-            uploadBuffer = BufferUtils.createFloatBuffer(Math.max(floatCount, 512));
-        }
-        uploadBuffer.clear();
-        uploadBuffer.put(vertices, 0, floatCount);
-        uploadBuffer.flip();
 
         int previousFramebuffer = GlStateManager._getInteger(GL30.GL_FRAMEBUFFER_BINDING);
         GlFramebuffer screenTarget = renderTargets.screenFramebuffer();
@@ -516,12 +566,14 @@ public final class IrisPointLightRenderer {
             GlStateManager._glUseProgram(program);
             GlStateManager._glBindVertexArray(vao);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
-            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, uploadBuffer, GL15.GL_STREAM_DRAW);
+            if (drawn > 0) upload(vertexCount);
 
             matrixBuffer.clear();
             inverseProjection.get(matrixBuffer);
             GL20.glUniformMatrix4fv(uniformInvProj, false, matrixBuffer);
             GL20.glUniform1i(uniformSceneDepth, 0);
+            GL20.glUniform1i(uniformPhotoGrid, 5);
+            GL20.glUniform1i(uniformOpaqueDepth, 1);
             GL20.glUniform2f(uniformResolution, (float) width, (float) height);
             GL20.glUniform1i(uniformReverseZ, reverseZ ? 1 : 0);
             GL20.glUniform1f(uniformBias, DEPTH_BIAS);
@@ -530,7 +582,45 @@ public final class IrisPointLightRenderer {
             GL20.glUniform1f(uniformStarburstIntensity, IrisAddonConfig.starburstIntensity());
             GL20.glUniform1f(uniformStarburstLength, IrisAddonConfig.starburstLength());
 
-            GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, vertexCount);
+            if (drawn > 0) GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, vertexCount);
+            var scene = HdrPhotoFrame.scene();
+            if (scene != null || photoPoints) {
+                int previousGrid = 0, previousDepth = 0;
+                boolean glass = false;
+                try {
+                    var opaque = targets.getDepthTextureNoTranslucents();
+                    if (grid != null && grid.isReady() && opaque instanceof GlTexture tex && !tex.isClosed()
+                            && tex.glId() > 0 && tex.glId() != depthId) {
+                        var eye = camera.position();
+                        matrixBuffer.clear();
+                        new Matrix4f(viewMatrix).invert().get(matrixBuffer);
+                        GL20.glUniformMatrix4fv(uniformInvView, false, matrixBuffer);
+                        GL20.glUniform3f(uniformGridOrigin,(float)(eye.x-grid.minBlockX()),
+                                (float)(eye.y-grid.minBlockY()),(float)(eye.z-grid.minBlockZ()));
+                        GL20.glUniform3i(uniformGridBase,grid.texelBaseX(),grid.texelBaseY(),grid.texelBaseZ());
+                        GL13.glActiveTexture(GL13.GL_TEXTURE1);
+                        previousDepth = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+                        GL11.glBindTexture(GL11.GL_TEXTURE_2D,tex.glId());
+                        GL13.glActiveTexture(GL13.GL_TEXTURE5);
+                        previousGrid = GL11.glGetInteger(GL12.GL_TEXTURE_BINDING_3D);
+                        GL11.glBindTexture(GL12.GL_TEXTURE_3D,grid.textureId());
+                        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+                        glass = true;
+                        GL20.glUniform1i(uniformGlassCheck,1);
+                    }
+                    if (scene != null && drawn > 0) scene.draw(uniformPhoto, 1, vertexCount);
+                    if (photoPoints) exportPoints(projection, viewMatrix, width, height);
+                } finally {
+                    if (glass) {
+                        GL20.glUniform1i(uniformGlassCheck,0);
+                        GL13.glActiveTexture(GL13.GL_TEXTURE5);
+                        GL11.glBindTexture(GL12.GL_TEXTURE_3D,previousGrid);
+                        GL13.glActiveTexture(GL13.GL_TEXTURE1);
+                        GL11.glBindTexture(GL11.GL_TEXTURE_2D,previousDepth);
+                        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+                    }
+                }
+            }
 
             int glError = IrisPipelineAccess.drainGlErrors();
             if (glError != 0 && !loggedGlError) {
@@ -566,6 +656,83 @@ public final class IrisPointLightRenderer {
         }
     }
 
+    private void upload(int vertexCount) {
+        int floats = vertexCount * FLOATS_PER_VERTEX;
+        if (uploadBuffer.capacity() < floats) uploadBuffer = BufferUtils.createFloatBuffer(Math.max(floats, 512));
+        uploadBuffer.clear();
+        uploadBuffer.put(vertices, 0, floats).flip();
+        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, uploadBuffer, GL15.GL_STREAM_DRAW);
+    }
+
+    private void exportPoints(Matrix4fc projection, Matrix4f view, int width, int height) {
+        var frame = HdrPhotoFrame.current();
+        var lights = IrisPointLightCollector.photoLights();
+        if (lights.isEmpty()) return;
+        try {
+            for (var entry : frame.stars.entrySet()) {
+                var lens = entry.getKey();
+                if (lens.intensity() == 0) continue;
+                int count = buildVertices(lights, projection, view, width, height, lens, null);
+                if (count == 0) continue;
+                upload(count * VERTICES_PER_LIGHT);
+                GL20.glUniform1i(uniformStarburstEnabled, 1);
+                GL20.glUniform1i(uniformSpikeCount, lens.spikes());
+                GL20.glUniform1f(uniformStarburstIntensity, lens.intensity());
+                GL20.glUniform1f(uniformStarburstLength, lens.length());
+                entry.getValue().draw(uniformPhoto, 2, count * VERTICES_PER_LIGHT);
+            }
+            if (frame.wantsSources) {
+                int count = buildVertices(lights, projection, view, width, height, null, frame.sources);
+                if (count == 0) return;
+                upload(count * VERTICES_PER_LIGHT);
+                var target = frame.visibilityTarget();
+                GL20.glUniform1f(uniformSourceCount, count);
+                GlStateManager._viewport(0, 0, count, 1);
+                target.draw(uniformPhoto, 3, count * VERTICES_PER_LIGHT);
+            }
+        } finally {
+            GlStateManager._viewport(0, 0, width, height);
+            GL20.glUniform1i(uniformStarburstEnabled, IrisAddonConfig.starburstEnabled() ? 1 : 0);
+            GL20.glUniform1i(uniformSpikeCount, IrisAddonConfig.starburstSpikeCount());
+            GL20.glUniform1f(uniformStarburstIntensity, IrisAddonConfig.starburstIntensity());
+            GL20.glUniform1f(uniformStarburstLength, IrisAddonConfig.starburstLength());
+        }
+    }
+
+    private float[] density = new float[0];
+    private final int[] worldOffsets = new int[IrisPointLightCollector.CAPACITY];
+
+    // Deposit each world lamp into a coarse screen grid. Bilinear weights make
+    // attenuation continuous as the camera pans. Other lamp types are independent.
+    private void balanceWorldLights(int count, int width, int height) {
+        if (count < 2) return;
+        float cell = Math.max(6f, height / 135f);
+        int stride = (int)(width / cell) + 3;
+        int size = stride * ((int)(height / cell) + 3);
+        if (density.length < size) density = new float[size];
+        else java.util.Arrays.fill(density, 0, size, 0f);
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < count; i++) {
+                int offset = worldOffsets[i];
+                float x = vertices[offset + 10] * width / cell + 1;
+                float y = vertices[offset + 11] * height / cell + 1;
+                if (x < 0 || y < 0 || x >= stride - 1 || y >= size / stride - 1) continue;
+                int k = (int)y * stride + (int)x;
+                float u = x - (int)x, v = y - (int)y;
+                float a = (1-u)*(1-v), b = u*(1-v), c = (1-u)*v, d = u*v;
+                if (pass == 0) {
+                    density[k] += a; density[k+1] += b;
+                    density[k+stride] += c; density[k+stride+1] += d;
+                } else {
+                    float total = a*density[k] + b*density[k+1] + c*density[k+stride] + d*density[k+stride+1];
+                    float neighbours = Math.max(0f, total - (a*a + b*b + c*c + d*d));
+                    float gain = 1f / (1f + neighbours);
+                    for (int j = 0; j < VERTICES_PER_LIGHT; j++) vertices[offset + j*FLOATS_PER_VERTEX + 7] *= gain;
+                }
+            }
+        }
+    }
+
     /**
      * 把每颗灯展成 6 个屏幕空间顶点：中心投影到 NDC，半径按该深度的“每单位像素数”换算，
      * 保证近处/远处视觉尺寸自然协调。
@@ -573,7 +740,8 @@ public final class IrisPointLightRenderer {
      * @return 真正写入的灯数
      */
     private int buildVertices(List<IrisPointLightCollector.PointLight> lights, Matrix4fc projection,
-                              Matrix4f viewMatrix, int width, int height) {
+                              Matrix4f viewMatrix, int width, int height, ClairHdrApiV2.Lens lens,
+                              List<ClairHdrApiV2.Source> sources) {
         int floatCount = lights.size() * VERTICES_PER_LIGHT * FLOATS_PER_VERTEX;
         if (vertices.length < floatCount) {
             vertices = new float[floatCount];
@@ -581,13 +749,14 @@ public final class IrisPointLightRenderer {
         float maxRadius = MAX_RADIUS_FRACTION * height;
         float halfWidthPx = width * 0.5F;
         float halfHeightPx = height * 0.5F;
-        boolean starburstEnabled = IrisAddonConfig.starburstEnabled();
+        boolean starburstEnabled = lens != null || sources != null || IrisAddonConfig.starburstEnabled();
         boolean worldBlockLights = IrisAddonConfig.bloomWorldBlockHaloEnabled();
         boolean flymeLights = IrisAddonConfig.flymeEnabled()
                 && IrisAddonConfig.flymeFlareIntensity() > 0.0F;
-        float starLength = IrisAddonConfig.starburstLength();
+        float starLength = lens == null ? IrisAddonConfig.starburstLength() : lens.length();
         int index = 0;
         int drawn = 0;
+        int worldCount = 0;
         Vector4f view4 = new Vector4f();
         Vector4f clip = new Vector4f();
         for (IrisPointLightCollector.PointLight light : lights) {
@@ -628,7 +797,7 @@ public final class IrisPointLightRenderer {
             float screenDiameter1080 = 2.0F * worldHalf * pixelsPerUnit * (1080.0F / Math.max(1.0F, height));
             // A verified emitter becomes point-like at distance, even for full cube lamps.
             float pointWeight = worldBlock ? clamp((10f-screenDiameter1080)/5f,0f,1f) : 0f;
-            if (light.applySizeThreshold() && !(screenDiameter1080 <= IrisAddonConfig.starburstMaxScreenPx()
+            if (sources == null && light.applySizeThreshold() && !(screenDiameter1080 <= IrisAddonConfig.starburstMaxScreenPx()
                     && (pointWeight > 0 || worldHalf <= IrisAddonConfig.starburstMaxWorldRadius()))) {
                 if (!worldBlock || !worldBlockLights) continue;
                 allowStar = false;
@@ -680,24 +849,33 @@ public final class IrisPointLightRenderer {
             }
             float centerU = ndcX * 0.5F + 0.5F;
             float centerV = ndcY * 0.5F + 0.5F;
+            if (sources != null) {
+                if (!(centerU >= 0 && centerU < 1 && centerV >= 0 && centerV < 1)) continue;
+                var kind = starOnly ? ClairHdrApiV2.Kind.DISPLAY : worldBlock ? ClairHdrApiV2.Kind.WORLD : ClairHdrApiV2.Kind.VEHICLE;
+                sources.add(new ClairHdrApiV2.Source(kind, light.sourceId(), centerU, centerV, viewDepth,
+                        light.r()*light.intensity(), light.g()*light.intensity(), light.b()*light.intensity(), worldHalf*pixelsPerUnit));
+            }
+            if (worldBlock) worldOffsets[worldCount++] = index;
             // 6 vertices in NDC directly (screen-space quad, no perspective division needed).
             index = putQuad(index, ndcX, ndcY, quadRadiusX / halfWidthPx, quadRadiusY / halfHeightPx,
                     light, bulb, viewDepth, centerU, centerV, worldHalf,
                     rawStarWeight, starOnly || (worldBlock && !worldBlockLights) ? 1.0F : 0.0F, haloScale, areaLamp ? 1.0F : 0.0F);
             drawn++;
         }
+        balanceWorldLights(worldCount, width, height);
         return drawn;
     }
+
+    private static final float[][] CORNERS = {
+            {-1.0F, -1.0F}, {1.0F, -1.0F}, {1.0F, 1.0F},
+            {-1.0F, -1.0F}, {1.0F, 1.0F}, {-1.0F, 1.0F}
+    };
 
     private int putQuad(int index, float ndcX, float ndcY, float ndcRadiusX, float ndcRadiusY,
                         IrisPointLightCollector.PointLight light, float bulb, float viewDepth,
                         float centerU, float centerV, float worldHalf,
                         float starburstWeight, float starburstOnly, float quadScale, float areaLamp) {
-        float[][] corners = {
-                {-1.0F, -1.0F}, {1.0F, -1.0F}, {1.0F, 1.0F},
-                {-1.0F, -1.0F}, {1.0F, 1.0F}, {-1.0F, 1.0F}
-        };
-        for (float[] corner : corners) {
+        for (float[] corner : CORNERS) {
             int i = index;
             vertices[i] = ndcX + corner[0] * ndcRadiusX;
             vertices[i + 1] = ndcY + corner[1] * ndcRadiusY;

@@ -38,6 +38,7 @@ final class DisplayLightPass {
             uniform vec3 origin;
             uniform ivec3 base;
             uniform int reverseZ;
+            uniform int photo;
             uniform vec2 size;
             out vec4 color;
             bool blocked(vec3 p, vec3 dir, float dist) {
@@ -76,11 +77,12 @@ final class DisplayLightPass {
                 float falloff=(1.0-smoothstep(0.25,1.0,t))/(1.0+7.0*t*t);
                 vec3 albedo=texture(scene,uv).rgb;
                 vec3 lit=power.rgb*power.a*falloff*sqrt(facing)*(0.07+1.4*sqrt(max(albedo,vec3(0))));
+                if (photo != 0) { color=vec4(max(lit,vec3(0)),0); return; }
                 color=vec4(lit/(1.0+max(lit.r,max(lit.g,lit.b))),0);
             }
             """;
     private final float[] data = new float[64*8], lamp = new float[7], matrix = new float[16];
-    private int program, vao, lamps;
+    private int program, vao, lamps, photo;
     private boolean failed;
 
     void render(IrisRenderTargets targets, int w, int h, int depth, Matrix4f vp, Vec3 eye,
@@ -102,6 +104,7 @@ final class DisplayLightPass {
                                 GlShaders.compile(GL20.GL_FRAGMENT_SHADER,"display.fsh",FS));
                         vao=GlStateManager._glGenVertexArrays();
                         lamps=uniform("lamps[0]");
+                        photo=uniform("photo");
                     }
                     IrisPipelineAccess.forceBindFramebuffer(targets.screenFramebuffer());
                     active=true;
@@ -162,6 +165,8 @@ final class DisplayLightPass {
     private void draw(int count) {
         GL20.glUniform4fv(lamps,data);
         GL31.glDrawArraysInstanced(GL11.GL_TRIANGLE_STRIP,0,4,count);
+        var scene = HdrPhotoFrame.scene();
+        if (scene != null) scene.draw(photo, 1, 4, count);
     }
     void destroy() {
         if (program!=0) GL20.glDeleteProgram(program);

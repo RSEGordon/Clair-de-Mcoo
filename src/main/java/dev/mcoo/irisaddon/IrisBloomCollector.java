@@ -107,6 +107,7 @@ public final class IrisBloomCollector {
     private record Geometry(float[] vertices, int quads, boolean frapi) {}
 
     public static final class Lamp {
+        private int entityId;
         private int generation;
         private BlockState block;
         private int color;
@@ -123,7 +124,7 @@ public final class IrisBloomCollector {
         carrier.mcooIris$setBloomIntensity(0);
         if (!(display instanceof Display.BlockDisplay block) || display.renderState() == null
                 || display.renderState().brightnessOverride() < 0
-                || (!IrisAddonConfig.bloomEnabled() && !IrisAddonConfig.starburstEnabled())
+                || (!IrisAddonConfig.bloomEnabled() && !IrisAddonConfig.starburstEnabled() && ClairHdrApiV2.listeners.isEmpty())
                 || !IrisCompat.shadersActive() || IrisCompat.shadowPass()) return;
         float intensity = computeIntensity(display);
         if (!(intensity > 0)) return;
@@ -139,6 +140,7 @@ public final class IrisBloomCollector {
         } else {
             lamp = LAMPS.computeIfAbsent(display, ignored -> new Lamp());
         }
+        lamp.entityId = display.getId();
         long position = display.blockPosition().asLong();
         if (lamp.generation != cacheGeneration || lamp.block != current.blockState() || lamp.position != position) {
             lamp.generation = cacheGeneration;
@@ -474,7 +476,7 @@ public final class IrisBloomCollector {
             }
             return;
         }
-        if ((!IrisAddonConfig.bloomEnabled() && !IrisAddonConfig.starburstEnabled()) || !stageReady()) {
+        if ((!IrisAddonConfig.bloomEnabled() && !IrisAddonConfig.starburstEnabled() && ClairHdrApiV2.listeners.isEmpty()) || !stageReady()) {
             if (!loggedSkipConfig) {
                 loggedSkipConfig = true;
                 LOGGER.info("[clair_de_mcoo] Bloom 候选跳过：bloomEnabled={} starburstEnabled={} stageReady={}",
@@ -645,10 +647,10 @@ public final class IrisBloomCollector {
         float x = tx + light[0], y = ty + light[1], z = tz + light[2];
         CANDIDATES.add(new BloomCandidate(intensity, start, size, start / FLOATS_PER_VERTEX,
                 size / FLOATS_PER_VERTEX, lamp.color, new Light(x,y,z,light[3],light[4],light[5],light[6])));
-        if (IrisAddonConfig.starburstEnabled() && light[3] > 0.01f && light[3] <= 2 && state.renderState != null) {
+        if ((IrisAddonConfig.starburstEnabled() || !ClairHdrApiV2.listeners.isEmpty()) && light[3] > 0.01f && light[3] <= 2 && state.renderState != null) {
             float star = starburstIntensityFor(state.renderState.brightnessOverride());
-            if (star > 0) IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(x,y,z,
-                    0,0,1,light[3],light[3],light[4],light[5],light[6],star,1,true));
+            if (star > 0) IrisPointLightCollector.addDisplay(new IrisPointLightCollector.PointLight(x,y,z,
+                    0,0,1,light[3],light[3],light[4],light[5],light[6],star,1,true,true,false,lamp.entityId));
         }
         return true;
     }
@@ -662,7 +664,7 @@ public final class IrisBloomCollector {
      * {@link IrisPointLightRenderer} 里做（那里才有投影矩阵）。</p>
      */
     private static void registerStarburst(BlockDisplayEntityRenderState state, int firstFloat, int endFloat) {
-        if (!IrisAddonConfig.starburstEnabled() || state == null || endFloat <= firstFloat) {
+        if ((!IrisAddonConfig.starburstEnabled() && ClairHdrApiV2.listeners.isEmpty()) || state == null || endFloat <= firstFloat) {
             return;
         }
         int packed = state.renderState == null ? -1 : state.renderState.brightnessOverride();
@@ -729,12 +731,13 @@ public final class IrisBloomCollector {
             tg /= peak;
             tb /= peak;
         }
-        IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
+        Lamp lamp = state instanceof BloomCarrier carrier ? carrier.mcooIris$lamp() : null;
+        IrisPointLightCollector.addDisplay(new IrisPointLightCollector.PointLight(
                 centerX, centerY, centerZ,
                 0.0F, 0.0F, 1.0F,
                 radius, radius,
                 clamp(tr, 0.0F, 1.0F), clamp(tg, 0.0F, 1.0F), clamp(tb, 0.0F, 1.0F),
-                intensity, 1.0F, true));
+                intensity, 1.0F, true, true, false, lamp == null ? 0 : lamp.entityId));
     }
 
     private static void initMeshReflection() {

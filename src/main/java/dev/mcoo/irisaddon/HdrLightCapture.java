@@ -12,14 +12,14 @@ final class HdrLightCapture {
     private int texture, framebuffer;
     private boolean failed;
 
-    private HdrLightCapture(int width, int height) {
+    HdrLightCapture(int width, int height) {
         this.width = width;
         this.height = height;
     }
 
     static void begin(int width, int height) {
         if (width <= 0 || height <= 0) return;
-        HdrLightCapture frame = null;
+        HdrLightCapture frame = HdrPhotoFrame.scene();
         for (var listener : ClairHdrApi.listeners) {
             try {
                 if (!listener.wantsCapture(width, height)) continue;
@@ -28,6 +28,10 @@ final class HdrLightCapture {
             } catch (Throwable error) { report(error); }
         }
         if (frame == null) return;
+        if (frame.texture != 0) {
+            current = frame;
+            return;
+        }
         try {
             frame.allocate();
             current = frame;
@@ -37,7 +41,9 @@ final class HdrLightCapture {
         }
     }
 
-    private void allocate() {
+    int texture() { return failed ? 0 : texture; }
+
+    void allocate() {
         int draw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
         int bound = glGetInteger(GL_TEXTURE_BINDING_2D);
         int unpack = glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING);
@@ -78,23 +84,34 @@ final class HdrLightCapture {
     static void replay(int hdrUniform, int vertices) {
         HdrLightCapture frame = current;
         if (frame == null || frame.failed) return;
+        frame.draw(hdrUniform, 1, vertices);
+    }
+
+    void draw(int hdrUniform, int mode, int vertices) {
+        draw(hdrUniform, mode, vertices, 0);
+    }
+
+    void draw(int hdrUniform, int mode, int vertices, int instances) {
+        if (failed || vertices == 0) return;
         int draw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
         int equationRgb = glGetInteger(GL_BLEND_EQUATION_RGB);
         int equationAlpha = glGetInteger(GL_BLEND_EQUATION_ALPHA);
         try {
             if (hdrUniform < 0) throw new IllegalStateException("Missing HDR uniform");
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frame.framebuffer);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
             glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
             glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
-            glUniform1i(hdrUniform, 1);
-            glDrawArrays(GL_TRIANGLES, 0, vertices);
+            glUniform1i(hdrUniform, mode);
+            if (instances > 0) glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, vertices, instances);
+            else glDrawArrays(GL_TRIANGLES, 0, vertices);
         } catch (Throwable error) {
-            frame.failed = true;
+            failed = true;
             report(error);
         } finally {
             glUniform1i(hdrUniform, 0);
             glBlendEquationSeparate(equationRgb, equationAlpha);
-            glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_COLOR);
+            if (instances > 0) glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE);
+            else glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_COLOR);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
         }
     }
@@ -108,20 +125,24 @@ final class HdrLightCapture {
         current = null;
         if (frame == null) return;
         try {
-            if (!success || frame.failed) return;
+            if (!success) frame.failed = true;
+            if (frame.failed) return;
             for (var listener : frame.consumers) {
                 try { listener.onLightTexture(frame.texture, frame.width, frame.height); }
                 catch (Throwable error) { report(error); }
             }
-        } finally { frame.release(); }
+        } finally {
+            // v1 borrows the beam-only texture before v2 adds lamp faces and point cores.
+            if (frame != HdrPhotoFrame.scene()) frame.release();
+        }
     }
 
-    private void release() {
+    void release() {
         if (framebuffer != 0) glDeleteFramebuffers(framebuffer);
         if (texture != 0) glDeleteTextures(texture);
     }
 
-    private static void report(Throwable error) {
+    static void report(Throwable error) {
         if (error instanceof VirtualMachineError fatal) throw fatal;
         LoggerFactory.getLogger("Clair de Mcoo").warn("HDR photography callback or pass failed", error);
     }

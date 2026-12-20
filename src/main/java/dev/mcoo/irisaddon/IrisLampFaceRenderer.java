@@ -77,6 +77,7 @@ public final class IrisLampFaceRenderer {
             uniform int uReverseZ;
             uniform float uTolerance;
             uniform float uGain;
+            uniform int uPhoto;
 
             float linearViewZ(vec2 ndcXY, float ndcZ) {
                 vec4 view = uInvProj * vec4(ndcXY, ndcZ, 1.0);
@@ -104,6 +105,10 @@ public final class IrisLampFaceRenderer {
                 }
 
                 vec3 col = vColor * uGain;
+                if (uPhoto != 0) {
+                    fragColor = vec4(max(col * 1.35, vec3(0.0)), 0.0);
+                    return;
+                }
                 col = 1.0 - exp(-col * 1.35);
                 col = min(col, vec3(0.94));
                 if (max(max(col.r, col.g), col.b) < 1.0e-4) {
@@ -126,6 +131,7 @@ public final class IrisLampFaceRenderer {
     private int uniformReverseZ = -1;
     private int uniformTolerance = -1;
     private int uniformGain = -1;
+    private int uniformPhoto;
 
     private FloatBuffer uploadBuffer = BufferUtils.createFloatBuffer(0);
     private final FloatBuffer matrixBuffer = BufferUtils.createFloatBuffer(16);
@@ -152,6 +158,7 @@ public final class IrisLampFaceRenderer {
             uniformReverseZ = GlStateManager._glGetUniformLocation(program, "uReverseZ");
             uniformTolerance = GlStateManager._glGetUniformLocation(program, "uTolerance");
             uniformGain = GlStateManager._glGetUniformLocation(program, "uGain");
+            uniformPhoto = GlStateManager._glGetUniformLocation(program, "uPhoto");
             if (program <= 0 || uniformViewProj < 0 || uniformSceneDepth < 0 || uniformInvProj < 0
                     || uniformResolution < 0 || uniformReverseZ < 0 || uniformTolerance < 0
                     || uniformGain < 0) {
@@ -297,6 +304,8 @@ public final class IrisLampFaceRenderer {
             GL20.glUniform1f(uniformGain, SCREEN_GAIN);
 
             GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, vertexCount);
+            var scene = HdrPhotoFrame.scene();
+            if (scene != null) scene.draw(uniformPhoto, 1, vertexCount);
 
             int glError = IrisPipelineAccess.drainGlErrors();
             if (glError != 0 && !loggedGlError) {

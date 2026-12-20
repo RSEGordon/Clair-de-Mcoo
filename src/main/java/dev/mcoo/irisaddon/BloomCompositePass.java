@@ -55,11 +55,16 @@ public final class BloomCompositePass {
             uniform sampler2D uBloom0;
             uniform sampler2D uBloom1;
             uniform sampler2D uBloom2;
+            uniform int uPhoto;
 
             void main() {
                 vec3 bloom = texture(uBloom0, vUV).rgb * 0.32
                         + texture(uBloom1, vUV).rgb * 0.40
                         + texture(uBloom2, vUV).rgb * 0.28;
+                if (uPhoto != 0) {
+                    fragColor = vec4(max(bloom * 0.74, vec3(0.0)), 0.0);
+                    return;
+                }
                 // 柔和 HDR 软肩：再亮也不会超过 0.74，保留原材质细节并避免死白与色带。
                 vec3 outColor = (1.0 - exp(-bloom)) * 0.74;
                 if (max(max(outColor.r, outColor.g), outColor.b) < 1.0e-4) {
@@ -74,6 +79,7 @@ public final class BloomCompositePass {
     private int uniformBloom0 = -1;
     private int uniformBloom1 = -1;
     private int uniformBloom2 = -1;
+    private int uniformPhoto;
     private boolean initialized;
     private boolean failed;
     private boolean loggedFirstDraw;
@@ -92,6 +98,7 @@ public final class BloomCompositePass {
             uniformBloom0 = GlStateManager._glGetUniformLocation(program, "uBloom0");
             uniformBloom1 = GlStateManager._glGetUniformLocation(program, "uBloom1");
             uniformBloom2 = GlStateManager._glGetUniformLocation(program, "uBloom2");
+            uniformPhoto = GlStateManager._glGetUniformLocation(program, "uPhoto");
             if (program <= 0 || uniformBloom0 < 0 || uniformBloom1 < 0 || uniformBloom2 < 0) {
                 throw new IllegalStateException("BloomCompositePass uniform/program 缺失");
             }
@@ -147,7 +154,9 @@ public final class BloomCompositePass {
             GlStateManager._glUniform1i(uniformBloom1, 1);
             GlStateManager._glUniform1i(uniformBloom2, 2);
             GlStateManager._glBindVertexArray(vao);
-            GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
+            if (IrisAddonConfig.bloomEnabled()) GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
+            var bloom = HdrPhotoFrame.bloom();
+            if (bloom != null) bloom.draw(uniformPhoto, 1, 3);
 
             if (!loggedFirstDraw) {
                 loggedFirstDraw = true;

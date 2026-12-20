@@ -16,6 +16,10 @@ public final class VoxyLights {
     private record Section(int x,int y,int z) {}
     private record Lamp(BlockPos pos,BlockState state) {}
     private static final Map<Section,List<Lamp>> cache = new LinkedHashMap<>();
+    // Share the old 1024 * 128 lamp budget across sections. A single facade may
+    // occupy all 32 rows; truncating in Y-major mesh order erased its upper floors.
+    private static final int MAX_LAMPS = 131072;
+    private static int cachedLamps;
     private record Occluders(BitSet full, Short2ObjectOpenHashMap<VoxelShape> partial) {}
     private static final Map<Section,Occluders> solids = new LinkedHashMap<>();
     private static volatile Object engine;
@@ -26,6 +30,7 @@ public final class VoxyLights {
         engine=null;
         frame=-1;
         cache.clear();
+        cachedLamps=0;
         solids.clear();
     }
 
@@ -77,16 +82,22 @@ public final class VoxyLights {
                     if (partial == null) partial = new Short2ObjectOpenHashMap<>();
                     partial.put((short)i, shape);
                 }
-                if(state!=null && lights.size()<128) lights.add(new Lamp(new BlockPos(x*32+(i&31),y*32+(i>>10),z*32+((i>>5)&31)),state));
+                if(state!=null) lights.add(new Lamp(new BlockPos(x*32+(i&31),y*32+(i>>10),z*32+((i>>5)&31)),state));
             }
             synchronized(VoxyLights.class) {
                 if(world!=engine) return;
                 solids.remove(key);
                 if(!solid.isEmpty() || partial != null) solids.put(key,new Occluders(solid,partial));
                 if(solids.size()>4096) solids.remove(solids.keySet().iterator().next());
-                if(lights.isEmpty()) cache.remove(key);
-                else cache.put(key,List.copyOf(lights));
-                if(cache.size()>1024) cache.remove(cache.keySet().iterator().next());
+                List<Lamp> previous = cache.remove(key);
+                if (previous != null) cachedLamps -= previous.size();
+                if (!lights.isEmpty()) {
+                    cache.put(key,List.copyOf(lights));
+                    cachedLamps += lights.size();
+                }
+                while (cache.size()>1024 || cachedLamps>MAX_LAMPS) {
+                    cachedLamps -= cache.remove(cache.keySet().iterator().next()).size();
+                }
             }
         } catch (ReflectiveOperationException | RuntimeException e) { disable(e); }
     }
@@ -101,12 +112,13 @@ public final class VoxyLights {
         }
         for(var list:nearby) for(var lamp:list) {
             if(lamp.state.getLightEmission()<IrisAddonConfig.starburstMinBrightness()) continue;
-            double distance=eye.distanceToSqr(Vec3.atCenterOf(lamp.pos));
+            double distance=eye.distanceToSqr(lamp.pos.getX()+.5,lamp.pos.getY()+.5,lamp.pos.getZ()+.5);
             if(distance>512*512) continue;
             BlockState state=lamp.state;
-            if(level.getChunkSource().getChunkNow(lamp.pos.getX() >> 4,lamp.pos.getZ() >> 4)!=null) {
-                if(distance<=84*84) continue;
-                state=level.getBlockState(lamp.pos);
+            LevelChunk chunk=level.getChunkSource().getChunkNow(lamp.pos.getX() >> 4,lamp.pos.getZ() >> 4);
+            if(chunk!=null) {
+                if (WorldLightBlockScanner.hasSection(lamp.pos)) continue;
+                state=chunk.getBlockState(lamp.pos);
                 if(!WorldLightBlockScanner.isEmissiveCandidate(state)) continue;
             }
             submit.accept(lamp.pos,state);

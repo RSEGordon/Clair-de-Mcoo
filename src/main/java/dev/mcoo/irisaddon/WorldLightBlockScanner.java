@@ -2,10 +2,12 @@ package dev.mcoo.irisaddon;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
 
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -39,20 +41,14 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  * </ul>
  */
 public final class WorldLightBlockScanner {
-    /** 水平扫描半径（区块）：5 区块 = ±80 格（11×11 区块）。 */
-    private static final int CHUNK_RADIUS = 5;
-    /** 垂直扫描半径（区块段）：4 段 = ±64 格。 */
-    private static final int SECTION_Y_RADIUS = 4;
-    /** 最大水平/3D 投影距离（格）。 */
-    private static final double MAX_RANGE = 84.0D;
-    private static final double MAX_RANGE_SQ = MAX_RANGE * MAX_RANGE;
-    /** 单帧最多向点光源渲染器提交的世界方块光源上限（按近到远截取）。 */
-    private static final int MAX_SUBMITTED_PER_FRAME = 160;
+    private static final int MAX_SUBMITTED_PER_FRAME = 1536;
+    private static final int[] TILE_COUNTS = new int[32 * 18 * 2];
+    private static final Vector4f CLIP = new Vector4f();
     /** 每帧最多扫描/复查的区块段数与软时间预算（0.4 ms）。 */
     private static final int MAX_SCANS_PER_FRAME = 14;
     private static final long SCAN_BUDGET_NANOS = 400_000L;
 
-    private static final Map<Long, SectionCache> CACHE = new HashMap<>();
+    private static final Long2ObjectOpenHashMap<SectionCache> CACHE = new Long2ObjectOpenHashMap<>();
     private static final List<Candidate> SCRATCH = new ArrayList<>(256);
     private static final BlockPos.MutableBlockPos MUTABLE_POS = new BlockPos.MutableBlockPos();
 
@@ -64,7 +60,8 @@ public final class WorldLightBlockScanner {
 
     /** 每帧在 {@code IrisPointLightRenderer#render} 之前调用，增量更新缓存并提交可见方块光源。 */
     public static void collect(Minecraft minecraft) {
-        boolean stars = IrisAddonConfig.starburstEnabled() && IrisAddonConfig.starburstWorldBlocksEnabled();
+        boolean stars = (IrisAddonConfig.starburstEnabled() || HdrPhotoFrame.needsPoints())
+                && IrisAddonConfig.starburstWorldBlocksEnabled();
         boolean halo = IrisAddonConfig.bloomWorldBlockHaloEnabled();
         if (!stars && !halo) {
             return;
@@ -82,31 +79,31 @@ public final class WorldLightBlockScanner {
         Camera camera = minecraft.gameRenderer.mainCamera();
         Vec3 eye = camera.position();
         int centerCx = floorToInt(eye.x) >> 4;
-        int centerCy = floorToInt(eye.y) >> 4;
         int centerCz = floorToInt(eye.z) >> 4;
-        int minSecY = Math.max(level.getMinSectionY(), centerCy - SECTION_Y_RADIUS);
-        int maxSecY = Math.min(level.getMaxSectionY(), centerCy + SECTION_Y_RADIUS);
+        int radius = Math.clamp(minecraft.options.getEffectiveRenderDistance(), 5, 16);
+        int minSecY = level.getMinSectionY();
+        int maxSecY = level.getMaxSectionY();
 
         // 清理离开滑窗的旧区块段
         Iterator<SectionCache> evictIt = CACHE.values().iterator();
         while (evictIt.hasNext()) {
             SectionCache sc = evictIt.next();
-            if (Math.abs(sc.cx - centerCx) > CHUNK_RADIUS + 1
-                    || Math.abs(sc.cz - centerCz) > CHUNK_RADIUS + 1
+            if (Math.abs(sc.cx - centerCx) > radius
+                    || Math.abs(sc.cz - centerCz) > radius
                     || sc.cy < minSecY - 1 || sc.cy > maxSecY + 1) {
                 evictIt.remove();
             }
         }
 
         // 增量扫描：优先填补未缓存的新段，随后轮询复查方块变动（拆/放灯立即同步）
-        int spanXZ = CHUNK_RADIUS * 2 + 1;
+        int spanXZ = radius * 2 + 1;
         int spanY = Math.max(1, maxSecY - minSecY + 1);
         int totalSlots = spanXZ * spanXZ * spanY;
         long started = System.nanoTime();
         int scanned = 0;
         int step = 0;
-        for (; step < totalSlots && scanned < MAX_SCANS_PER_FRAME; step++) {
-            if (scanned > 0 && System.nanoTime() - started > SCAN_BUDGET_NANOS) {
+        for (; step < Math.min(totalSlots, 1024) && scanned < MAX_SCANS_PER_FRAME; step++) {
+            if (step > 0 && System.nanoTime() - started > SCAN_BUDGET_NANOS) {
                 break;
             }
             int idx = (sweepCursor + step) % totalSlots;
@@ -114,26 +111,22 @@ public final class WorldLightBlockScanner {
             int rem = idx / spanY;
             int dz = rem % spanXZ;
             int dx = rem / spanXZ;
-            int cx = centerCx - CHUNK_RADIUS + dx;
+            int cx = centerCx - radius + dx;
             int cy = minSecY + dy;
-            int cz = centerCz - CHUNK_RADIUS + dz;
-            long key = sectionKey(cx, cy, cz);
-            SectionCache entry = CACHE.get(key);
-            if (entry == null) {
-                entry = new SectionCache(cx, cy, cz);
-                CACHE.put(key, entry);
-            }
-            if (refreshSection(level, entry)) {
+            int cz = centerCz - radius + dz;
+            if (refreshSection(level, cx, cy, cz)) {
                 scanned++;
             }
         }
         sweepCursor = (sweepCursor + Math.max(1, step)) % totalSlots;
 
-        // 汇总当前窗口内满足最低亮度阈值的世界发光方块，按近到远截取前 MAX_SUBMITTED_PER_FRAME 颗
+        // Use only screen X/Y: Voxy geometry can lie beyond the vanilla far plane.
+        var projection = IrisPipelineAccess.projection();
+        Matrix4f vp = projection == null ? null : new Matrix4f(projection).mul(IrisPipelineAccess.viewMatrix(camera));
         float minB = IrisAddonConfig.starburstMinBrightness();
         SCRATCH.clear();
         for (SectionCache sc : CACHE.values()) {
-            if (sc.lights.isEmpty()) {
+            if (sc.lights.isEmpty() || level.getChunkSource().getChunkNow(sc.cx, sc.cz) == null) {
                 continue;
             }
             for (BlockLight bl : sc.lights) {
@@ -144,10 +137,8 @@ public final class WorldLightBlockScanner {
                 double ry = bl.y - eye.y;
                 double rz = bl.z - eye.z;
                 double distSq = rx * rx + ry * ry + rz * rz;
-                if (distSq < 0.09D || distSq > MAX_RANGE_SQ) {
-                    continue;
-                }
-                SCRATCH.add(new Candidate(bl, rx, ry, rz, distSq,false));
+                int tile = screenTile(vp, rx, ry, rz);
+                if (distSq >= .09 && tile >= 0) SCRATCH.add(new Candidate(bl, rx, ry, rz, distSq, false, tile));
             }
         }
         // Voxy has no reliable local skylight for unloaded terrain. Skip its entire
@@ -156,24 +147,33 @@ public final class WorldLightBlockScanner {
         if (night > 0) {
             VoxyLights.collect(level, eye, (pos,state) -> {
                 if (state.getLightEmission() < minB) return;
+                int tile = screenTile(vp, pos.getX()+.5-eye.x, pos.getY()+.5-eye.y, pos.getZ()+.5-eye.z);
+                if (tile < 0) return;
                 BlockLight bl = extractBlockLight(level,state,pos);
                 double x=bl.x-eye.x, y=bl.y-eye.y, z=bl.z-eye.z;
-                SCRATCH.add(new Candidate(bl,x,y,z,x*x+y*y+z*z,true));
+                SCRATCH.add(new Candidate(bl,x,y,z,x*x+y*y+z*z,true,tile + 32*18));
             });
         }
         if (SCRATCH.isEmpty()) {
             return;
         }
-        if (SCRATCH.size() > MAX_SUBMITTED_PER_FRAME) {
-            SCRATCH.sort(Comparator.comparingDouble(c -> c.distSq));
+        int limit = Math.min(MAX_SUBMITTED_PER_FRAME, IrisPointLightCollector.remainingCapacity());
+        if (limit <= 0) return;
+        if (SCRATCH.size() > limit) {
+            // Round-robin by screen tile, with separate near and distant buckets.
+            // Stable sort keeps the closest lamps first within each round.
+            SCRATCH.sort(Comparator.comparingDouble(Candidate::distSq));
+            Arrays.fill(TILE_COUNTS, 0);
+            for (Candidate c : SCRATCH) c.round = TILE_COUNTS[c.tile]++;
+            SCRATCH.sort(Comparator.comparingInt(c -> c.round));
         }
-        int limit = Math.min(SCRATCH.size(), MAX_SUBMITTED_PER_FRAME);
         float denom = Math.max(1.0F, 15.0F - minB + 1.0F);
         // 夜间环境更暗时适度增强光晕，白昼自然克制
         int skyDarken = level.getSkyDarken();
         float nightBoost = 0.72F + 0.38F * Math.max(0.0F, Math.min(1.0F, skyDarken / 11.0F));
 
-        for (int i = 0; i < limit; i++) {
+        int submitted = 0;
+        for (int i = 0; i < SCRATCH.size() && submitted < limit && i < limit * 3; i++) {
             Candidate c = SCRATCH.get(i);
             BlockLight bl = c.light;
             if (!c.distant && (!level.hasChunkAt(bl.pos) || level.getBlockState(bl.pos)!=bl.state)) continue;
@@ -205,8 +205,22 @@ public final class WorldLightBlockScanner {
                     0.0F, 1.0F, 0.0F,
                     bl.worldRadius, bl.worldRadius,
                     bl.r, bl.g, bl.b,
-                    haloIntensity, stars ? starWeight : 0, false, true));
+                    haloIntensity, stars ? starWeight : 0, false, true, false, bl.pos.asLong()));
+            submitted++;
         }
+    }
+
+    private static int screenTile(Matrix4f vp, double x, double y, double z) {
+        if (vp == null) return 0;
+        vp.transform(CLIP.set((float)x, (float)y, (float)z, 1f));
+        if (!(CLIP.w > .05f)) return -1;
+        float u = CLIP.x / CLIP.w, v = CLIP.y / CLIP.w;
+        if (Math.abs(u) > 1.08f || Math.abs(v) > 1.12f) return -1;
+        return Math.clamp((int)((u+1)*16),0,31) + 32*Math.clamp((int)((v+1)*9),0,17);
+    }
+
+    static boolean hasSection(BlockPos pos) {
+        return CACHE.containsKey(sectionKey(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4));
     }
 
     private static float nightVisibility(long ticks) {
@@ -224,31 +238,24 @@ public final class WorldLightBlockScanner {
         sweepCursor = 0;
     }
 
-    private static boolean refreshSection(ClientLevel level, SectionCache entry) {
-        LevelChunk chunk = level.getChunkSource().getChunkNow(entry.cx, entry.cz);
-        if (chunk == null) {
-            entry.lights.clear();
-            entry.scanned=false;
-            return false;
-        }
-        int sectionIndex = level.getSectionIndexFromSectionY(entry.cy);
-        LevelChunkSection[] sections = chunk.getSections();
-        if (sectionIndex < 0 || sectionIndex >= sections.length) {
-            entry.lights.clear();
-            return false;
-        }
-        LevelChunkSection section = sections[sectionIndex];
+    private static boolean refreshSection(ClientLevel level, int cx, int cy, int cz) {
+        long key = sectionKey(cx, cy, cz);
+        LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
+        LevelChunkSection section = chunk == null ? null : chunk.getSections()[level.getSectionIndexFromSectionY(cy)];
         if (section == null || section.hasOnlyAir()) {
-            entry.lights.clear();
-            entry.hash = 0L;
+            CACHE.remove(key);
             return false;
         }
         PalettedContainer<BlockState> states = section.getStates();
         // O(1) 调色板快筛：90%+ 不含发光方块的区块段直接跳过！
         if (!states.maybeHas(WorldLightBlockScanner::isEmissiveCandidate)) {
-            entry.lights.clear();
-            entry.hash = 0L;
+            CACHE.remove(key);
             return false;
+        }
+        SectionCache entry = CACHE.get(key);
+        if (entry == null) {
+            entry = new SectionCache(cx, cy, cz);
+            CACHE.put(key, entry);
         }
 
         // 计算轻量指纹，未变则不重新提取形状
@@ -433,7 +440,21 @@ public final class WorldLightBlockScanner {
                               int emission, float r, float g, float b, BlockPos pos, BlockState state) {
     }
 
-    private record Candidate(BlockLight light, double rx, double ry, double rz, double distSq, boolean distant) {
+    private static final class Candidate {
+        final BlockLight light;
+        final double rx, ry, rz, distSq;
+        final boolean distant;
+        final int tile;
+        int round;
+
+        Candidate(BlockLight light, double rx, double ry, double rz, double distSq, boolean distant, int tile) {
+            this.light = light;
+            this.rx = rx; this.ry = ry; this.rz = rz; this.distSq = distSq;
+            this.distant = distant;
+            this.tile = tile;
+        }
+
+        double distSq() { return distSq; }
     }
 
     private static final class SectionCache {

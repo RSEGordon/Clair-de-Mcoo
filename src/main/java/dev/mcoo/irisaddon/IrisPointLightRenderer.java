@@ -239,15 +239,14 @@ public final class IrisPointLightRenderer {
                 if (visible <= 0.001) {
                     discard;
                 }
-                // Per-pixel foreground occlusion: keeps aircraft wingtips/pods right beside the
-                // bulb un-clipped (within 0.32 blocks -> fgMask = 1.0), while cleanly hiding the
-                // halo & spikes behind foreground players/entities/walls standing in front.
+                // The source centre is still depth-tested above. The optical PSF itself is a
+                // camera effect: once the emitter is visible, its halo and diffraction rays may
+                // spill across a foreground silhouette instead of forming a hard half-star.
                 float pixelZ = sceneViewDepth(gl_FragCoord.xy / uResolution);
-                // Ground vehicle lamps use tight foreground clipping (0.06..0.28 blocks) so the
-                // car's own side fender / bumper cleanly occludes taillight glow when viewed obliquely.
+                // Ground vehicle lamp housings retain tight clipping so their own fenders remain solid.
                 float fgMask = (vAreaLamp > 0.5)
                         ? smoothstep(vLightDepth - 0.28, vLightDepth - 0.06, pixelZ)
-                        : smoothstep(vLightDepth - 1.05, vLightDepth - 0.32, pixelZ);
+                        : 1.0;
                 if (fgMask <= 0.001) {
                     discard;
                 }

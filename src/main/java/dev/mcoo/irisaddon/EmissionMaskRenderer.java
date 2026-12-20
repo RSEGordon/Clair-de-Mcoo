@@ -30,10 +30,9 @@ import org.slf4j.LoggerFactory;
  * {@code depthtex1}（不透明深度，兜底 {@code depthtex0}），把场景深度与当前片元
  * 都反投影成视图空间线性距离：</p>
  * <pre>
- *   if (fragLinearZ &gt; sceneLinearZ + 0.10) discard;
+ *   if (fragLinearZ &gt; sceneLinearZ + bias) discard;
  * </pre>
- * <p>被不透明墙完全挡住的像素 100% 丢弃；发光体自身表面因为 0.10 格容差不会
- * 半分辨率 Z-fighting；玻璃后的发光体因为只采样不透明深度而自然透出。</p>
+ * <p>展示实体按深度纹素中心对齐发光面，避免固定大容差使薄灯壳背面的光源穿透。</p>
  */
 public final class EmissionMaskRenderer {
     private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo");
@@ -134,7 +133,7 @@ public final class EmissionMaskRenderer {
                 vec3 fullPos = viewPosFromDepth(ndcXY, texture(uFullDepth, screenUv).r, fullOk);
                 if (fullOk) {
                     float fullZ = -fullPos.z;
-                    if (fullZ > 0.0 && fullZ + 0.04 < opZ) {
+                    if (fullZ > 0.0 && fullZ + 0.002 < opZ) {
                         // depthtex0 is closer than depthtex1: either transmissive glass/water
                         // (clear glass 2, stained glass 3..18, water 19) or a translucent
                         // player/entity in air / sub-block solid (code < 2 || >= 20).
@@ -151,16 +150,40 @@ public final class EmissionMaskRenderer {
 
             void main() {
                 vec4 tex = texture(uBlockAtlas, vUV);
+                // The mask is downsampled, but depth is full resolution. Inverse view Z is
+                // affine over a triangle: evaluate it at the exact sampled depth pixel centre.
+                vec2 depthSize = vec2(textureSize(uSceneDepth, 0));
+                vec2 pixel = gl_FragCoord.xy * depthSize / uMaskResolution;
+                vec2 center = floor(pixel) + 0.5;
+                float invZ = 1.0 / vLinearZ;
+                vec2 slope = vec2(dFdx(invZ), dFdy(invZ));
+                float alignedInvZ = invZ + dot(slope, (center - pixel) * uMaskResolution / depthSize);
+                float lampZ = 1.0 / max(alignedInvZ, 1.0e-7);
                 // 保留栅栏/灯笼/火把/自定义模型等镂空轮廓；彻底透明的像素不产生任何光。
                 if (tex.a < 0.1) {
                     discard;
                 }
 
-                vec2 screenUv = gl_FragCoord.xy / uMaskResolution;
+                vec2 screenUv = center / depthSize;
                 vec2 ndcXY = screenUv * 2.0 - 1.0;
                 float sceneLinearZ = effectiveSceneLinearZ(screenUv, ndcXY);
-                if (sceneLinearZ > 0.0 && vLinearZ > sceneLinearZ + uDepthTolerance) {
+                float bias = min(uDepthTolerance, 0.003 + 0.000002 * lampZ * lampZ);
+                if (sceneLinearZ > 0.0 && lampZ > sceneLinearZ + bias) {
                     discard;
+                }
+                // A subpixel rear lens can land on the background texel just past a housing
+                // silhouette. Only resolve neighbouring opaque depths when the centre missed
+                // the emitting surface; a matched visible face keeps its full coverage.
+                if (sceneLinearZ < 0.0 || sceneLinearZ > lampZ + bias) {
+                    ivec2 hi = textureSize(uSceneDepth, 0) - 1;
+                    ivec2 start = ivec2(floor(pixel - 0.5));
+                    for (int i = 0; i < 4; ++i) {
+                        ivec2 q = clamp(start + ivec2(i & 1, i >> 1), ivec2(0), hi);
+                        bool valid;
+                        vec3 neighbour = viewPosFromDepth((vec2(q)+0.5)/depthSize*2.0-1.0,
+                                texelFetch(uSceneDepth, q, 0).r, valid);
+                        if (valid && -neighbour.z + bias < vLinearZ) discard;
+                    }
                 }
 
                 // 继承方块图集真实颜色 × tint × 连续亮度响应 × 适度 HDR 增益。

@@ -687,7 +687,7 @@ public final class IrisGroundEffectsRenderer {
                 float lx = bloomSampleTmp[0];
                 float ly = bloomSampleTmp[1];
                 float lz = bloomSampleTmp[2];
-                float rad = bloomSampleTmp[3];
+                float rad = Math.max(.25f, bloomSampleTmp[3]);
                 float dx = lx - smokeCX;
                 float dy = ly - smokeCY;
                 float dz = lz - smokeCZ;

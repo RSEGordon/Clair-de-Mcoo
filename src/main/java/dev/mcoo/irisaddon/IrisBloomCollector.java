@@ -330,7 +330,7 @@ public final class IrisBloomCollector {
         return strength * (float) Math.pow(norm, gamma);
     }
 
-    /** 由 extract 阶段调用：只读 {@code Display.RenderState.brightnessOverride()}。 */
+    /** 在提取阶段根据展示实体所在位置的实际天空光降低白昼辉光。 */
     public static float computeIntensity(Display display) {
         if (display == null) {
             return 0.0F;
@@ -352,7 +352,12 @@ public final class IrisBloomCollector {
                     display.getType(), block, packed, IrisCompat.shadersActive(), IrisCompat.shadowPass(),
                     IrisAddonConfig.bloomEnabled(), stageReady());
         }
-        return intensityFor(packed);
+        float intensity = intensityFor(packed);
+        var level = display.level();
+        if (intensity <= 0 || level.dimension() != net.minecraft.world.level.Level.OVERWORLD) return intensity;
+        int daylight = level.getBrightness(net.minecraft.world.level.LightLayer.SKY, display.blockPosition())
+                - level.getSkyDarken();
+        return intensity * (1f - .45f * Math.clamp((daylight - 5f) / 10f, 0f, 1f));
     }
 
     /**
@@ -956,15 +961,13 @@ private MeshConsumer(Matrix4f pose, int[] tints, float intensity) {
         }
         Light cached = candidate.light();
         if (cached != null) {
-            out7[0]=cached.x; out7[1]=cached.y; out7[2]=cached.z; out7[3]=Math.max(.25f,cached.radius);
+            out7[0]=cached.x; out7[1]=cached.y; out7[2]=cached.z; out7[3]=cached.radius;
             out7[4]=cached.r; out7[5]=cached.g; out7[6]=cached.b;
             return true;
         }
         int start = candidate.firstFloat();
         int end = Math.min(meshFloatCount, start + candidate.floatCount());
-        if (!measureLight(mesh, start, end, candidate.emissiveColor(), out7)) return false;
-        out7[3] = Math.max(.25f, out7[3]);
-        return true;
+        return measureLight(mesh, start, end, candidate.emissiveColor(), out7);
     }
 
     private static boolean measureLight(float[] mesh, int start, int end, int base, float[] out7) {

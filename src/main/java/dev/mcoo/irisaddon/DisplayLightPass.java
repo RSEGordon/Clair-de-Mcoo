@@ -94,7 +94,8 @@ final class DisplayLightPass {
                 if (!(candidate.intensity()>0) || !IrisBloomCollector.sampleCandidateLight(candidate,lamp)) continue;
                 float x=lamp[0], y=lamp[1], z=lamp[2];
                 float fade=Math.clamp((48f-(float)Math.sqrt(x*x+y*y+z*z))/12f,0f,1f);
-                if (!(fade>0) || !grid.coversForBake(eye.x+x,eye.y+y,eye.z+z)) continue;
+                float radius=lamp[3];
+                if (!(radius>0) || !(fade>0) || !grid.coversForBake(eye.x+x,eye.y+y,eye.z+z)) continue;
                 if (!active) {
                     if (program==0) {
                         program=GlShaders.link("display_light",GlShaders.compile(GL20.GL_VERTEX_SHADER,"display.vsh",VS),
@@ -129,8 +130,10 @@ final class DisplayLightPass {
                 }
                 int offset=count*8;
                 System.arraycopy(lamp,0,data,offset,7);
-                data[offset+3]=Math.min(5f,1.25f+lamp[3]*4f);
-                data[offset+7]=fade*Math.min(1.5f,candidate.intensity())*Math.min(1f,0.32f+lamp[3]);
+                // A small lens should light its immediate surround, not the whole lamp row.
+                // Match the original range and output for a full-size cube (radius sqrt(3)/2).
+                data[offset+3]=Math.min(5f,Math.min(5.45f*radius,1.25f+4f*radius));
+                data[offset+7]=fade*Math.min(1.5f,candidate.intensity())*Math.min(1f,1.16f*radius);
                 if (++count==64) { draw(count); count=0; }
             }
             if (count>0) draw(count);

@@ -1,5 +1,7 @@
 package dev.mcoo.irisaddon;
 
+import dev.mcoo.irisaddon.graphics.ShaderSource;
+
 import java.nio.FloatBuffer;
 
 import com.mojang.blaze3d.opengl.GlStateManager;
@@ -40,156 +42,9 @@ public final class EmissionMaskRenderer {
     /** 防自遮挡线性容差（格）。 */
     private static final float DEPTH_TOLERANCE = 0.10F;
 
-    private static final String VERTEX_SHADER = """
-            #version 330 core
-            layout(location = 0) in vec3 aPos;
-            layout(location = 1) in vec2 aUV;
-            layout(location = 2) in vec3 aTint;
-            layout(location = 3) in float aIntensity;
+    private static final String VERTEX_SHADER = ShaderSource.load("bloom/mask.vsh");
 
-            uniform mat4 uViewProj;
-
-            out vec2 vUV;
-            out vec3 vTint;
-            out float vIntensity;
-            out float vLinearZ;
-
-            void main() {
-                vUV = aUV;
-                vTint = aTint;
-                vIntensity = aIntensity;
-                vec4 clip = uViewProj * vec4(aPos, 1.0);
-                // 对任何透视投影矩阵，clip.w 恒等于精确线性视图深度 (-viewPos.z)，不受 Reverse-Z/ClipControl 影响。
-                vLinearZ = clip.w;
-                gl_Position = clip;
-            }
-            """;
-
-    private static final String FRAGMENT_SHADER = """
-            #version 330 core
-
-            in vec2 vUV;
-            in vec3 vTint;
-            in float vIntensity;
-            in float vLinearZ;
-            out vec4 fragColor;
-
-            uniform sampler2D uBlockAtlas;
-            uniform sampler2D uSceneDepth;
-            uniform sampler2D uFullDepth;
-            uniform sampler3D uVoxelTex;
-            uniform mat4 uInvProj;
-            uniform mat4 uInvView;
-            uniform int uHasVoxelGrid;
-            uniform vec3 uCamMinusVoxelMin;
-            uniform ivec3 uVoxelSize;
-            uniform ivec3 uTexelBase;
-            uniform vec2 uMaskResolution;
-            uniform int uReverseZ;
-            uniform float uDepthTolerance;
-            uniform float uHdrGain;
-
-            const ivec3 VOXEL_MASK = ivec3(255, 255, 255);
-
-            int sampleWorldVoxel(vec3 camRelPos) {
-                if (uHasVoxelGrid == 0) {
-                    return 0;
-                }
-                ivec3 local = ivec3(floor(uCamMinusVoxelMin + camRelPos));
-                if (any(lessThan(local, ivec3(0))) || any(greaterThanEqual(local, uVoxelSize))) {
-                    return 0;
-                }
-                ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
-                vec2 rg = texelFetch(uVoxelTex, texel, 0).rg;
-                return int(floor(rg.r * 255.0 + 0.5)) + (int(floor(rg.g * 255.0 + 0.5)) << 8);
-            }
-
-            /**
-             * 把 depth 纹理的 [0,1] 值按 Z 约定转成 NDC z，再用逆投影反推视图空间
-             * 位置与线性距离。
-             */
-            vec3 viewPosFromDepth(vec2 ndcXY, float depth, out bool valid) {
-                float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
-                if (abs(depth - farValue) < 1.0e-7) {
-                    valid = false;
-                    return vec3(0.0);
-                }
-                float ndcZ = (uReverseZ != 0) ? (1.0 - depth) * 2.0 - 1.0 : depth * 2.0 - 1.0;
-                vec4 view = uInvProj * vec4(ndcXY, ndcZ, 1.0);
-                if (abs(view.w) < 1.0e-6) {
-                    valid = false;
-                    return vec3(0.0);
-                }
-                valid = true;
-                return view.xyz / view.w;
-            }
-
-            float effectiveSceneLinearZ(vec2 screenUv, vec2 ndcXY) {
-                bool opOk;
-                vec3 opPos = viewPosFromDepth(ndcXY, texture(uSceneDepth, screenUv).r, opOk);
-                float opZ = opOk ? -opPos.z : 1.0e9;
-
-                bool fullOk;
-                vec3 fullPos = viewPosFromDepth(ndcXY, texture(uFullDepth, screenUv).r, fullOk);
-                if (fullOk) {
-                    float fullZ = -fullPos.z;
-                    if (fullZ > 0.0 && fullZ + 0.002 < opZ) {
-                        // depthtex0 is closer than depthtex1: either transmissive glass/water
-                        // (clear glass 2, stained glass 3..18, water 19) or a translucent
-                        // player/entity in air / sub-block solid (code < 2 || >= 20).
-                        vec3 camOrigin = (uInvView * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-                        vec3 pFull = (uInvView * vec4(fullPos, 1.0)).xyz;
-                        int vCode = sampleWorldVoxel(pFull + normalize(pFull - camOrigin) * 0.04);
-                        if (vCode < 2 || vCode >= 20) {
-                            return fullZ;
-                        }
-                    }
-                }
-                return opOk ? opZ : -1.0;
-            }
-
-            void main() {
-                vec4 tex = texture(uBlockAtlas, vUV);
-                // The mask is downsampled, but depth is full resolution. Inverse view Z is
-                // affine over a triangle: evaluate it at the exact sampled depth pixel centre.
-                vec2 depthSize = vec2(textureSize(uSceneDepth, 0));
-                vec2 pixel = gl_FragCoord.xy * depthSize / uMaskResolution;
-                vec2 center = floor(pixel) + 0.5;
-                float invZ = 1.0 / vLinearZ;
-                vec2 slope = vec2(dFdx(invZ), dFdy(invZ));
-                float alignedInvZ = invZ + dot(slope, (center - pixel) * uMaskResolution / depthSize);
-                float lampZ = 1.0 / max(alignedInvZ, 1.0e-7);
-                // 保留栅栏/灯笼/火把/自定义模型等镂空轮廓；彻底透明的像素不产生任何光。
-                if (tex.a < 0.1) {
-                    discard;
-                }
-
-                vec2 screenUv = center / depthSize;
-                vec2 ndcXY = screenUv * 2.0 - 1.0;
-                float sceneLinearZ = effectiveSceneLinearZ(screenUv, ndcXY);
-                float bias = min(uDepthTolerance, 0.003 + 0.000002 * lampZ * lampZ);
-                if (sceneLinearZ > 0.0 && lampZ > sceneLinearZ + bias) {
-                    discard;
-                }
-                // A subpixel rear lens can land on the background texel just past a housing
-                // silhouette. Only resolve neighbouring opaque depths when the centre missed
-                // the emitting surface; a matched visible face keeps its full coverage.
-                if (sceneLinearZ < 0.0 || sceneLinearZ > lampZ + bias) {
-                    ivec2 hi = textureSize(uSceneDepth, 0) - 1;
-                    ivec2 start = ivec2(floor(pixel - 0.5));
-                    for (int i = 0; i < 4; ++i) {
-                        ivec2 q = clamp(start + ivec2(i & 1, i >> 1), ivec2(0), hi);
-                        bool valid;
-                        vec3 neighbour = viewPosFromDepth((vec2(q)+0.5)/depthSize*2.0-1.0,
-                                texelFetch(uSceneDepth, q, 0).r, valid);
-                        if (valid && -neighbour.z + bias < vLinearZ) discard;
-                    }
-                }
-
-                // 继承方块图集真实颜色 × tint × 连续亮度响应 × 适度 HDR 增益。
-                fragColor = vec4(tex.rgb * vTint * vIntensity * uHdrGain, 1.0);
-            }
-            """;
+    private static final String FRAGMENT_SHADER = ShaderSource.load("bloom/mask.fsh");
 
     // ---------------------------------------------------------------------
     // Round 2B: untextured (solid colour) emissive faces — aircraft lamp lenses.
@@ -199,65 +54,9 @@ public final class EmissionMaskRenderer {
     /** pos(3) + rgb(3). */
     public static final int SOLID_FLOATS_PER_VERTEX = 6;
 
-    private static final String SOLID_VERTEX_SHADER = """
-            #version 330 core
-            layout(location = 0) in vec3 aPos;
-            layout(location = 1) in vec3 aColor;
+    private static final String SOLID_VERTEX_SHADER = ShaderSource.load("bloom/mask_solid.vsh");
 
-            uniform mat4 uViewProj;
-
-            out vec3 vColor;
-            out float vLinearZ;
-
-            void main() {
-                vColor = aColor;
-                vec4 clip = uViewProj * vec4(aPos, 1.0);
-                vLinearZ = clip.w;
-                gl_Position = clip;
-            }
-            """;
-
-    private static final String SOLID_FRAGMENT_SHADER = """
-            #version 330 core
-
-            in vec3 vColor;
-            in float vLinearZ;
-            out vec4 fragColor;
-
-            uniform sampler2D uSceneDepth;
-            uniform mat4 uInvProj;
-            uniform vec2 uMaskResolution;
-            uniform int uReverseZ;
-            uniform float uDepthTolerance;
-            uniform float uHdrGain;
-
-            float linearViewZ(vec2 ndcXY, float ndcZ) {
-                vec4 view = uInvProj * vec4(ndcXY, ndcZ, 1.0);
-                if (abs(view.w) < 1.0e-6) {
-                    return -1.0;
-                }
-                return -view.z / view.w;
-            }
-
-            void main() {
-                vec2 screenUv = gl_FragCoord.xy / uMaskResolution;
-                float sceneDepth = texture(uSceneDepth, screenUv).r;
-                float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
-                bool skyOrFar = abs(sceneDepth - farValue) < 1.0e-7;
-                if (!skyOrFar) {
-                    vec2 ndcXY = screenUv * 2.0 - 1.0;
-                    float sceneNdcZ = (uReverseZ != 0)
-                            ? (1.0 - sceneDepth) * 2.0 - 1.0
-                            : sceneDepth * 2.0 - 1.0;
-                    float sceneLinearZ = linearViewZ(ndcXY, sceneNdcZ);
-                    float tol = min(uDepthTolerance, clamp(vLinearZ * 0.004, 0.012, 0.06));
-                    if (sceneLinearZ > 0.0 && vLinearZ > sceneLinearZ + tol) {
-                        discard;
-                    }
-                }
-                fragColor = vec4(vColor * uHdrGain, 1.0);
-            }
-            """;
+    private static final String SOLID_FRAGMENT_SHADER = ShaderSource.load("bloom/mask_solid.fsh");
 
     private int program = -1;
     private int vao = -1;

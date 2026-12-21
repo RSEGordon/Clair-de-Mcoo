@@ -48,11 +48,18 @@ public final class IrisBloomRenderer {
     }
 
     public void render(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets, GpuVoxelGrid voxelGrid) {
+        try {
+            renderCandidates(pipeline, renderTargets, voxelGrid);
+        } finally {
+            IrisBloomCollector.clear();
+            IrisLampFaceCollector.clear();
+        }
+    }
+
+    void renderCandidates(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets, GpuVoxelGrid voxelGrid) {
         if (!IrisAddonConfig.bloomEnabled() && HdrPhotoFrame.bloom() == null) {
             // Round 4: BlockDisplays may still be collected for starbursts with bloom off;
             // never run the mask/blur/composite chain in that case.
-            IrisBloomCollector.clear();
-            IrisLampFaceCollector.clear();
             return;
         }
         boolean hasBlockDisplay = !IrisBloomCollector.candidates().isEmpty()
@@ -64,37 +71,29 @@ public final class IrisBloomRenderer {
                 LOGGER.info("[clair_de_mcoo] Bloom Pass 已跳过：本帧无 Block Display / 飞机灯罩候选"
                         + "（Mask/Blur/Composite 全部零 GPU 调用）");
             }
-            IrisBloomCollector.clear();
-            IrisLampFaceCollector.clear();
             return;
         }
         if (pipeline == null || renderTargets == null) {
-            IrisBloomCollector.clear();
-            IrisLampFaceCollector.clear();
             return;
         }
         lastHadCandidates = true;
 
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || minecraft.gameRenderer == null) {
-            IrisBloomCollector.clear();
             return;
         }
         RenderTarget mainTarget = minecraft.gameRenderer.mainRenderTarget();
         Camera camera = minecraft.gameRenderer.mainCamera();
         if (mainTarget == null || camera == null || mainTarget.width <= 0 || mainTarget.height <= 0) {
-            IrisBloomCollector.clear();
             return;
         }
         RenderTargets irisTargets = IrisPipelineAccess.renderTargets(pipeline);
         if (irisTargets == null) {
-            IrisBloomCollector.clear();
             return;
         }
         GpuTexture depthTexture = selectDepthTexture(irisTargets);
         if (!(depthTexture instanceof GlTexture glDepth) || glDepth.glId() <= 0) {
             logDepthUnavailable("深度纹理不可用: " + IrisPipelineAccess.describeTexture(depthTexture));
-            IrisBloomCollector.clear();
             return;
         }
         int depthId = glDepth.glId();
@@ -114,14 +113,11 @@ public final class IrisBloomRenderer {
                 loggedAtlasUnavailable = true;
                 LOGGER.warn("[clair_de_mcoo] IrisBloomRenderer: 方块图集 GL 纹理不可用，跳过 Bloom");
             }
-            IrisBloomCollector.clear();
-            IrisLampFaceCollector.clear();
             return;
         }
 
         float resolutionScale = IrisAddonConfig.bloomResolutionScale();
         if (!renderTargets.ensureBloomTargets(mainTarget.width, mainTarget.height, resolutionScale)) {
-            IrisBloomCollector.clear();
             return;
         }
 
@@ -140,7 +136,6 @@ public final class IrisBloomRenderer {
             inverseProjection = new Matrix4f(projection).invert();
         } catch (Throwable throwable) {
             LOGGER.warn("[clair_de_mcoo] IrisBloomRenderer: 投影矩阵不可逆", throwable);
-            IrisBloomCollector.clear();
             return;
         }
         Matrix4f viewMatrix = IrisPipelineAccess.viewMatrix(camera);
@@ -194,9 +189,6 @@ public final class IrisBloomRenderer {
             }
         } catch (Throwable throwable) {
             LOGGER.error("[clair_de_mcoo] Iris Bloom Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
-        } finally {
-            IrisBloomCollector.clear();
-            IrisLampFaceCollector.clear();
         }
     }
 

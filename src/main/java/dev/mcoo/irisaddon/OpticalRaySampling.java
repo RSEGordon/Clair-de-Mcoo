@@ -6,6 +6,18 @@ final class OpticalRaySampling {
 
     private OpticalRaySampling() {}
 
+    // Count only lamps producing secondary geometry. Hysteresis avoids switching
+    // the sampling grid whenever a single ray or lamp crosses the threshold.
+    static boolean dense(boolean previous, int lights, int segments) {
+        return previous ? lights >= 4 && segments >= 3072 : lights >= 6 && segments >= 4096;
+    }
+
+    // Beam positions are quantized to milliblocks. The low bits of the FNV key
+    // repeat across a whole row of block-aligned lamps, synchronizing cache expiry.
+    static int refreshPhase(long key) {
+        return (int) ((key * 0x9E3779B97F4A7C15L) >>> 60);
+    }
+
     static int extraBudget(int base, int lights) {
         return Math.clamp(2048 - base * lights, 0, 768);
     }

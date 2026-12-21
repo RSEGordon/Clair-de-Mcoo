@@ -390,6 +390,16 @@ public final class GpuVoxelGrid {
         }
     }
 
+    void sync(Minecraft minecraft) {
+        if (minecraft == null || minecraft.level == null || minecraft.player == null) {
+            return;
+        }
+        if (ensureInitialized()) {
+            update(minecraft.level, minecraft.player.getX(),
+                    minecraft.player.getY(), minecraft.player.getZ());
+        }
+    }
+
     /**
      * 每帧调用（渲染线程）：更新滑窗中心、按预算增量上传 / 复查区块段。
      *

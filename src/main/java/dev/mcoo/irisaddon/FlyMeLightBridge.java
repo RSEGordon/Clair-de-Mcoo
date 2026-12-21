@@ -213,10 +213,10 @@ public final class FlyMeLightBridge {
                 && !isCockpitIndicator(currentObjectName, rawMaxFlare, center.length(), true)) {
             float size = FLARE_SIZE_SCALE * uniformScale(linear);
             if (IrisAddonConfig.flymeGroundEffectsEnabled()) {
-                IrisPointLightCollector.addScatter(new IrisPointLightCollector.PointLight(
+                IrisPointLightCollector.addScatter(IrisPointLightCollector.PointLight.vehicle(0L,
                         center.x, center.y, center.z, axisWorld.x, axisWorld.y, axisWorld.z,
                         flareWidth * size, flareHeight * size, clamp(r, 0, 1), clamp(g, 0, 1), clamp(b, 0, 1),
-                        clamp(brightness, 0, 1), 0, false, false, true));
+                        clamp(brightness, 0, 1), 0, true));
             }
             // 仅记录纯红色尾灯 / 刹车灯（严格排除琥珀色转向灯：g 必须极低且对象名非转向灯！）
             if (invChassisValid && brightness > 0.05F && IrisAddonConfig.flymeTaillightTrailEnabled()
@@ -265,13 +265,13 @@ public final class FlyMeLightBridge {
         int lampKey = 31 * java.util.Objects.hashCode(currentObjectName) + localPos.hashCode();
         lampKey = 31 * lampKey + axisLocal.hashCode();
         long sourceId = ((long) currentVehicleRootId << 32) | (lampKey & 0xffffffffL);
-        IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
+        IrisPointLightCollector.add(IrisPointLightCollector.PointLight.vehicle(sourceId,
                 center.x, center.y, center.z,
                 axisWorld.x, axisWorld.y, axisWorld.z,
                 finalHalfW, halfHeight,
                 clamp(r, 0.0F, 1.0F), clamp(g, 0.0F, 1.0F), clamp(b, 0.0F, 1.0F),
                 finalIntensity,
-                starburstWeight, false, false, areaLamp, sourceId));
+                starburstWeight, areaLamp));
         if (!loggedFlare) {
             loggedFlare = true;
             LOGGER.info("[clair_de_mcoo] flyme flare 接管首次：pos=({}, {}, {}) half={}x{} "
@@ -837,7 +837,8 @@ public final class FlyMeLightBridge {
                                     * Math.min(userIntensity, 1.6F)
                                     * (0.65F + 0.35F * drive);
                             if (glowInt > 0.02F) {
-                                IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
+                                IrisPointLightCollector.add(IrisPointLightCollector.PointLight.vehicle(
+                                        ((long) entityId << 32) | (idx & 0xffffffffL),
                                         camX + axisWorld.x * (avgR * 0.20F),
                                         camY + axisWorld.y * (avgR * 0.20F),
                                         camZ + axisWorld.z * (avgR * 0.20F),
@@ -846,7 +847,7 @@ public final class FlyMeLightBridge {
                                         n.ry() * (1.25F + 0.55F * boost),
                                         tr, tg, tb,
                                         clamp(glowInt, 0.0F, 0.82F),
-                                        0.0F, false, false, false, ((long)entityId << 32) | (idx & 0xffffffffL)));
+                                        0.0F, false));
                             }
                         }
                     }

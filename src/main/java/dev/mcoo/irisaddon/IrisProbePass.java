@@ -1,5 +1,7 @@
 package dev.mcoo.irisaddon;
 
+import dev.mcoo.irisaddon.graphics.ShaderSource;
+
 import java.nio.FloatBuffer;
 
 import com.mojang.blaze3d.opengl.GlStateManager;
@@ -46,86 +48,13 @@ import org.slf4j.LoggerFactory;
 public final class IrisProbePass {
     private static final Logger LOGGER = LoggerFactory.getLogger("Clair de Mcoo/probe");
 
-    private static final String VERTEX_3D = """
-            #version 330 core
-            layout(location = 0) in vec3 aPos;
-            layout(location = 1) in vec2 aUV;
-            uniform mat4 uMVP;
-            out vec2 vUV;
-            void main() {
-                vUV = aUV;
-                gl_Position = uMVP * vec4(aPos, 1.0);
-            }
-            """;
+    private static final String VERTEX_3D = ShaderSource.load("probe/3d.vsh");
 
-    private static final String FRAGMENT_3D = """
-            #version 330 core
-            in vec2 vUV;
-            out vec4 fragColor;
-            uniform sampler2D uSceneDepth;
-            uniform vec2 uResolution;
-            uniform int uReverseZ;
-            void main() {
-                // 用 Iris 的不透明场景深度做遮挡（替代 FBO 挂载硬件深度）。
-                vec2 screenUv = gl_FragCoord.xy / uResolution;
-                float sceneDepth = texture(uSceneDepth, screenUv).r;
-                float fragDepth = gl_FragCoord.z;
-                if (uReverseZ != 0) {
-                    // Reverse-Z: 近=1, 远=0；fragment 比场景更远时 discard。
-                    if (fragDepth < sceneDepth) discard;
-                } else {
-                    // Standard-Z: 近=0, 远=1；fragment 比场景更远时 discard。
-                    if (fragDepth > sceneDepth) discard;
-                }
+    private static final String FRAGMENT_3D = ShaderSource.load("probe/3d.fsh");
 
-                float stripe = step(0.5, fract(vUV.x * 6.0));
-                vec3 magenta = vec3(1.0, 0.05, 0.85);
-                vec3 cyan    = vec3(0.0, 1.0, 1.0);
-                vec3 color   = mix(magenta, cyan, stripe);
+    private static final String VERTEX_SCREEN = ShaderSource.load("probe/screen.vsh");
 
-                float edge = max(abs(vUV.x - 0.5), abs(vUV.y - 0.5)) * 2.0;
-                float border = step(0.96, edge);
-                color = mix(color, vec3(1.0), border * 0.9);
-
-                float alpha = mix(0.82, 0.95, border);
-                fragColor = vec4(color, alpha);
-            }
-            """;
-
-    private static final String VERTEX_SCREEN = """
-            #version 330 core
-            uniform vec2 uResolution;
-            out vec2 vScreen;
-            void main() {
-                vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0,
-                              gl_VertexID == 2 ? 3.0 : -1.0);
-                vScreen = (p * 0.5 + 0.5) * uResolution;
-                gl_Position = vec4(p, 0.0, 1.0);
-            }
-            """;
-
-    private static final String FRAGMENT_SCREEN = """
-            #version 330 core
-            in vec2 vScreen;
-            out vec4 fragColor;
-            uniform vec4 uRect;    // x, y, width, height (pixels, bottom-left origin)
-            uniform vec4 uColorA;  // bright cyan
-            uniform vec4 uColorB;  // dark cyan
-            void main() {
-                vec2 rel = (vScreen - uRect.xy) / uRect.zw;
-                if (rel.x < 0.0 || rel.y < 0.0 || rel.x > 1.0 || rel.y > 1.0) {
-                    discard;
-                }
-                float border = 0.0;
-                if (rel.x < 0.08 || rel.x > 0.92 || rel.y < 0.08 || rel.y > 0.92) {
-                    border = 1.0;
-                }
-                vec3 color = mix(uColorB.rgb, uColorA.rgb, rel.y);
-                color = mix(color, vec3(1.0), border * 0.85);
-                float alpha = mix(uColorA.a, 0.92, border);
-                fragColor = vec4(color, alpha);
-            }
-            """;
+    private static final String FRAGMENT_SCREEN = ShaderSource.load("probe/screen.fsh");
 
     private int program3d = -1;
     private int programScreen = -1;

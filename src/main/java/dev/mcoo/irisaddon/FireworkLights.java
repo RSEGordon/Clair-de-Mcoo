@@ -39,8 +39,8 @@ public final class FireworkLights {
         // avoid generating a second full star on every trailing particle.
         int id = System.identityHashCode(particle);
         float star = !IrisAddonConfig.fireworkStarsEnabled() ? 0 : flash ? .85f : t >= .5f ? 0 : (id & 3) == 0 ? 1f : .26f;
-        lights.add(new IrisPointLightCollector.PointLight(dx,dy,dz,0,0,1,radius,radius,
-                red,green,blue,intensity,star,false,false,false,id,true));
+        lights.add(IrisPointLightCollector.PointLight.firework(id, dx, dy, dz, radius,
+                red, green, blue, intensity, star));
         return !flash || IrisAddonConfig.fireworkHaloEnabled() || IrisAddonConfig.starburstEnabled();
     }
 

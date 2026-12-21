@@ -1,5 +1,7 @@
 package dev.mcoo.irisaddon;
 
+import dev.mcoo.irisaddon.graphics.ShaderSource;
+
 import com.mojang.blaze3d.opengl.GlStateManager;
 import com.mojang.blaze3d.opengl.GlTexture;
 import com.mojang.blaze3d.pipeline.RenderTarget;
@@ -46,77 +48,9 @@ public final class IrisLampFaceRenderer {
     /** 灯罩自发光在最终画面上的增益（另有一套 HDR Bloom 增益，避免双重过曝）。 */
     private static final float SCREEN_GAIN = 1.35F;
 
-    private static final String VERTEX_SHADER = """
-            #version 330 core
-            layout(location = 0) in vec3 aPos;
-            layout(location = 1) in vec3 aColor;
+    private static final String VERTEX_SHADER = ShaderSource.load("lighting/lamp_face.vsh");
 
-            uniform mat4 uViewProj;
-
-            out vec3 vColor;
-            out float vLinearZ;
-
-            void main() {
-                vColor = aColor;
-                vec4 clip = uViewProj * vec4(aPos, 1.0);
-                vLinearZ = clip.w;
-                gl_Position = clip;
-            }
-            """;
-
-    private static final String FRAGMENT_SHADER = """
-            #version 330 core
-
-            in vec3 vColor;
-            in float vLinearZ;
-            out vec4 fragColor;
-
-            uniform sampler2D uSceneDepth;
-            uniform mat4 uInvProj;
-            uniform vec2 uResolution;
-            uniform int uReverseZ;
-            uniform float uTolerance;
-            uniform float uGain;
-            uniform int uPhoto;
-
-            float linearViewZ(vec2 ndcXY, float ndcZ) {
-                vec4 view = uInvProj * vec4(ndcXY, ndcZ, 1.0);
-                if (abs(view.w) < 1.0e-6) {
-                    return -1.0;
-                }
-                return -(view.z / view.w);
-            }
-
-            void main() {
-                vec2 screenUv = gl_FragCoord.xy / uResolution;
-                float sceneDepth = texture(uSceneDepth, screenUv).r;
-                float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
-                if (abs(sceneDepth - farValue) > 1.0e-7) {
-                    vec2 ndcXY = screenUv * 2.0 - 1.0;
-                    float sceneNdcZ = (uReverseZ != 0)
-                            ? (1.0 - sceneDepth) * 2.0 - 1.0
-                            : sceneDepth * 2.0 - 1.0;
-                    float sceneLinearZ = linearViewZ(ndcXY, sceneNdcZ);
-                    // 按距离自适应收紧贴合容差（近距 0.006~0.012 格），既防露面 Z-fighting 又杜绝薄翼子板透出内部尾灯
-                    float tol = clamp(vLinearZ * 0.0025, 0.006, uTolerance);
-                    if (sceneLinearZ > 0.0 && vLinearZ > sceneLinearZ + tol) {
-                        discard;
-                    }
-                }
-
-                vec3 col = vColor * uGain;
-                if (uPhoto != 0) {
-                    fragColor = vec4(max(col * 1.35, vec3(0.0)), 0.0);
-                    return;
-                }
-                col = 1.0 - exp(-col * 1.35);
-                col = min(col, vec3(0.94));
-                if (max(max(col.r, col.g), col.b) < 1.0e-4) {
-                    discard;
-                }
-                fragColor = vec4(col, 0.0);
-            }
-            """;
+    private static final String FRAGMENT_SHADER = ShaderSource.load("lighting/lamp_face.fsh");
 
     private int program = -1;
     private int vao = -1;

@@ -1,8 +1,12 @@
 # Clair de Mcoo
 
+开发：[渲染入口、帧数据生命周期与回归检查](docs/render-pipeline.md) · [4.0.0 实机回归记录与截图](docs/verification-4.0.0.md)
+
 摄影模组接入：[HDR API v2（3.3.0 起）](docs/hdr-photography-v2.md) · [Java 调用示例](docs/examples/ClairPhotoBridgeV2.java) · [v1 光束接口](docs/hdr-photography-v1.md)。v2 可按帧订阅场景光、Bloom、星芒和光源可见度，场景层已包含 v1 光束。
 
-2.0.0 沿用原有模组 ID 和配置文件，升级时请移除旧版 JAR。在高级选项中开启 PBR 和「PBR 光束倒影」（`optics.beamMirror`）后，兼容的 Complementary / Euphoria 光影会使用 colortex4 的世界法线和反射强度显示主光束倒影。每盏灯增加一次全屏绘制，反射视线遮挡采用有限步体素采样，多灯场景可单独关闭倒影。
+**4.0.0** 沿用 3.x 的模组 ID、配置文件和 HDR 摄影接口。升级时移除旧版 JAR，保留 `config/clair_de_mcoo.properties`。密集反射和折射场景会自动降低二次光路的绘制分辨率，主光束和遮挡采样不变。需要固定原有二次光路精度时可选 256 射线；HDR 场景拍摄时自动恢复原精度。
+
+在高级选项中开启 PBR 和「PBR 光束倒影」（`optics.beamMirror`）后，兼容的 Complementary / Euphoria 光影会使用 colortex4 的世界法线和反射强度显示主光束倒影。倒影可单独关闭。
 
 面向 **Minecraft 26.2 / Fabric 0.19.3 / Iris 1.11.2 / Sodium 0.9.1** 的**纯客户端** Iris 光影增强模组。
 
@@ -78,7 +82,7 @@
 
 1. 保留官方原版 `mcoo-lights-client`（可选）与 `Iris 1.11.2+mc26.2` + `Sodium 0.9.1+mc26.2`；
 2. **可选**安装 HiOre `>= 26.52.57` 以启用实时配置面板与跨模组切换；不装 HiOre 时所有渲染功能照常工作；
-3. 将构建产物 `build/libs/mcoo-radiance-<version>+mc26.2.jar` 放入客户端 `mods/` 目录；
+3. 将 `clair-de-mcoo-4.0.0+mc26.2.jar` 放入客户端 `mods/` 目录；`-sources.jar` 仅供开发使用；
 4. 无需服务端安装，不修改数据包与网络协议。
 
 ---
@@ -133,7 +137,7 @@ $env:JAVA_HOME = "C:\Users\RSEGordon\AppData\Roaming\.minecraft\runtime\java-run
 .\gradlew.bat clean build --no-daemon --console=plain
 ```
 
-构建产物位于：`build/libs/mcoo-radiance-<VERSION>+mc26.2.jar`
+构建产物位于：`build/libs/clair-de-mcoo-<VERSION>+mc26.2.jar`
 
 ---
 

@@ -68,7 +68,8 @@ public final class MicroVoxelRayChecks {
         System.out.println("Four-wheel slip checks passed");
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws java.io.IOException {
+        CompatibilityChecks.run();
         checkWheelSlip();
         checkReheat();
         checkOpticalSampling();
@@ -126,6 +127,17 @@ public final class MicroVoxelRayChecks {
     }
 
     private static void checkOpticalSampling() {
+        boolean dense = OpticalRaySampling.dense(false, 16, 7180);
+        if (!dense || !OpticalRaySampling.dense(dense, 5, 3800)
+                || OpticalRaySampling.dense(false, 5, 3800) || OpticalRaySampling.dense(dense, 1, 7900)
+                || OpticalRaySampling.dense(dense, 16, 200))
+            throw new AssertionError("Dense optics tier flaps or affects sparse scenes");
+        int phases = 0;
+        for (int i = 0; i < 16; i++) {
+            long key = (0xCBF29CE484222325L ^ (i * 3000L)) * 0x100000001B3L;
+            phases |= 1 << (OpticalRaySampling.refreshPhase(key) & 7);
+        }
+        if (Integer.bitCount(phases) < 4) throw new AssertionError("Aligned light refresh burst");
         for (float slope : new float[]{.05f, .1f, .12f, .25f, .65f}) {
             int previous = 0;
             for (int base : new int[]{64, 144, 256}) {

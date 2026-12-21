@@ -1,0 +1,64 @@
+package dev.mcoo.irisaddon;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import dev.mcoo.irisaddon.ClairHdrApiV2.Kind;
+import dev.mcoo.irisaddon.IrisPointLightCollector.PointLight;
+
+final class CompatibilityChecks {
+    static void run() throws IOException {
+        var rounds = new LightRounds(1152);
+        var random = new java.util.Random(400);
+        for (int count : new int[]{2048, 7000, 1537, 2400, 1600}) {
+            int[] counts = new int[1152], rank = new int[count];
+            Integer[] expected = new Integer[count];
+            rounds.begin(count);
+            for (int i = 0; i < count; i++) {
+                int tile = count == 2400 ? 0 : random.nextInt(1152);
+                rank[i] = counts[tile]++;
+                expected[i] = i;
+                rounds.add(tile);
+            }
+            rounds.finish();
+            java.util.Arrays.sort(expected, java.util.Comparator.comparingInt(i -> rank[i]));
+            for (int i = 0; i < count; i++) if (rounds.index(i) != expected[i])
+                throw new AssertionError("World/Voxy light priority changed at " + i);
+        }
+        var file = Files.createTempFile("clair-legacy", ".properties");
+        try {
+            Files.writeString(file, """
+                    FIREWORKS.enabled = no
+                    fireworks.starburstEnabled = 1
+                    flyme.skidMarksEnabled = false
+                    beam.occlusionMode = CPU
+                    beam.intensity = NaN
+                    bloom.radius = 100
+                    """);
+            IrisAddonConfig.read(file);
+            if (IrisAddonConfig.fireworkHaloEnabled() || !IrisAddonConfig.fireworkStarsEnabled()
+                    || IrisAddonConfig.flymeTireTracksEnabled() || IrisAddonConfig.beamOcclusionGpu()
+                    || IrisAddonConfig.beamIntensity() != 1 || IrisAddonConfig.bloomRadius() != 8) {
+                throw new AssertionError("legacy migration or numeric fallback changed");
+            }
+            Files.writeString(file, "");
+            IrisAddonConfig.read(file);
+            if (!IrisAddonConfig.fireworkHaloEnabled() || !IrisAddonConfig.flymeTireTracksEnabled()
+                    || !IrisAddonConfig.beamOcclusionGpu()) throw new AssertionError("stale config after reload");
+        } finally {
+            Files.deleteIfExists(file);
+        }
+
+        long id = 0x1234567887654321L;
+        var display = PointLight.display(id, 1, 2, 3, 4, 1, 0, 0, .7f);
+        var world = PointLight.world(id, 1, 2, 3, 4, 1, 0, 0, .7f, 0);
+        var spark = PointLight.firework(id, 1, 2, 3, 4, 1, 0, 0, .7f, .25f);
+        var lamp = PointLight.vehicle(id, 1, 2, 3, 0, 0, 1, 4, 5, 1, 0, 0, .7f, 0, true);
+        if (display.kind() != Kind.DISPLAY || !display.starburstOnly() || display.starburstWeight() != 1
+                || world.kind() != Kind.WORLD || !world.applySizeThreshold() || world.starburstOnly()
+                || spark.kind() != Kind.FIREWORK || spark.applySizeThreshold() || spark.starburstWeight() != .25f
+                || lamp.kind() != Kind.VEHICLE || !lamp.areaLamp() || lamp.sourceId() != id) {
+            throw new AssertionError("HDR source classification or light policy changed");
+        }
+        System.out.println("Legacy config and HDR source checks passed");
+    }
+}

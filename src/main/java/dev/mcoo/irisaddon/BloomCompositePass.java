@@ -1,5 +1,7 @@
 package dev.mcoo.irisaddon;
 
+import dev.mcoo.irisaddon.graphics.ShaderSource;
+
 import com.mojang.blaze3d.opengl.GlStateManager;
 import net.irisshaders.iris.gl.framebuffer.GlFramebuffer;
 import org.lwjgl.opengl.GL11;
@@ -35,44 +37,9 @@ public final class BloomCompositePass {
     private static final float WEIGHT_L2 = 0.28F;
     private static final float SOFT_SHOULDER = 0.74F;
 
-    private static final String VERTEX_SHADER = """
-            #version 330 core
-            out vec2 vUV;
+    private static final String VERTEX_SHADER = ShaderSource.load("bloom/composite.vsh");
 
-            void main() {
-                vec2 pos = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-                vUV = pos;
-                gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
-            }
-            """;
-
-    private static final String FRAGMENT_SHADER = """
-            #version 330 core
-
-            in vec2 vUV;
-            out vec4 fragColor;
-
-            uniform sampler2D uBloom0;
-            uniform sampler2D uBloom1;
-            uniform sampler2D uBloom2;
-            uniform int uPhoto;
-
-            void main() {
-                vec3 bloom = texture(uBloom0, vUV).rgb * 0.32
-                        + texture(uBloom1, vUV).rgb * 0.40
-                        + texture(uBloom2, vUV).rgb * 0.28;
-                if (uPhoto != 0) {
-                    fragColor = vec4(max(bloom * 0.74, vec3(0.0)), 0.0);
-                    return;
-                }
-                // 柔和 HDR 软肩：再亮也不会超过 0.74，保留原材质细节并避免死白与色带。
-                vec3 outColor = (1.0 - exp(-bloom)) * 0.74;
-                if (max(max(outColor.r, outColor.g), outColor.b) < 1.0e-4) {
-                    discard;
-                }
-                fragColor = vec4(outColor, 0.0);
-            }
-            """;
+    private static final String FRAGMENT_SHADER = ShaderSource.load("bloom/composite.fsh");
 
     private int program = -1;
     private int vao = -1;

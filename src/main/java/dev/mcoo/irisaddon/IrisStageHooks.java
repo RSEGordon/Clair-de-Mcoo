@@ -32,26 +32,13 @@ public final class IrisStageHooks {
 
     private static final IrisRenderTargets RENDER_TARGETS = new IrisRenderTargets();
     private static final IrisProbePass PROBE = new IrisProbePass();
-    private static final VolumetricBeamRenderer BEAM = new VolumetricBeamRenderer();
-    /** Round 2B：飞机灯罩自发光面 + 屏幕空间点光源光晕 + v1.6.0 翼尖涡流丝带 + v1.9.1 Voxy/世界孤立亮点星芒。 */
-    private static final IrisWingtipTrailRenderer WINGTIP_TRAIL = new IrisWingtipTrailRenderer();
-    private static final IrisJetFlameRenderer JET_FLAME = new IrisJetFlameRenderer();
-    private static final IrisGroundEffectsRenderer GROUND_EFFECTS = new IrisGroundEffectsRenderer();
-    private static final IrisLampFaceRenderer LAMP = new IrisLampFaceRenderer();
-    private static final IrisPointLightRenderer POINT_LIGHT = new IrisPointLightRenderer();
-    private static final IrisBloomRenderer BLOOM = new IrisBloomRenderer();
+    private static final FinalPassPipeline PASSES = new FinalPassPipeline();
     private static final Set<String> LOGGED_STAGES = new HashSet<>();
 
     static {
         // This class is only loaded after the Iris mixin config has actually been applied,
         // so this is the authoritative "stage hooks are live" signal.
-        VolumetricBeamCollector.setStageReady(true);
-        IrisBloomCollector.setStageReady(true);
-        IrisLampFaceCollector.setStageReady(true);
-        IrisPointLightCollector.setStageReady(true);
-        IrisWingtipTrailCollector.setStageReady(true);
-        IrisJetFlameCollector.setStageReady(true);
-        IrisGroundEffectsCollector.setStageReady(true);
+        FrameContext.markReady();
     }
 
     private static int lastVersion = Integer.MIN_VALUE;
@@ -77,27 +64,14 @@ public final class IrisStageHooks {
 
     public static void onBeginLevelRendering(IrisRenderingPipeline pipeline) {
         inWorldRender = true;
-        // Clear last frame's candidates (no ghost beams / ghost bloom) and hot-reload config.
-        VolumetricBeamCollector.beginFrame();
-        IrisBloomCollector.beginFrame();
-        BlockDisplayPerfCache.beginFrame();
-        IrisLampFaceCollector.beginFrame();
-        IrisPointLightCollector.beginFrame();
-        IrisJetFlameCollector.beginFrame();
-        IrisAddonConfig.reloadIfChanged();
+        FrameContext.begin();
         if (pipeline == null) {
             return;
         }
         if (skipShadowPass()) {
             return;
         }
-        VolumetricBeamCollector.setStageReady(true);
-        IrisBloomCollector.setStageReady(true);
-        IrisLampFaceCollector.setStageReady(true);
-        IrisPointLightCollector.setStageReady(true);
-        IrisWingtipTrailCollector.setStageReady(true);
-        IrisJetFlameCollector.setStageReady(true);
-        IrisGroundEffectsCollector.setStageReady(true);
+        FrameContext.markReady();
         if (!ENABLED) {
             return;
         }
@@ -159,11 +133,7 @@ public final class IrisStageHooks {
             return;
         }
         if (skipShadowPass()) {
-            VolumetricBeamCollector.clear();
-            IrisBloomCollector.clear();
-            IrisLampFaceCollector.clear();
-            IrisPointLightCollector.clear();
-            IrisJetFlameCollector.clear();
+            FrameContext.clearTransient();
             return;
         }
         if (ENABLED) {
@@ -177,120 +147,7 @@ public final class IrisStageHooks {
                 logFailure("probe render3d+renderScreenOverlay", throwable);
             }
         }
-        try {
-            VolumetricBeamCollector.recoverSearchlights();
-        } catch (RuntimeException failure) {
-            logFailure("searchlight recovery", failure);
-        }
-        PassTimings.startFrame();
-        // Keep the shared 3D voxel grid updated once per frame whenever beams, trails, OR bloom need
-        // glass-vs-player depth disambiguation (players render in depthtex0 only).
-        if (!VolumetricBeamCollector.candidates().isEmpty()
-                || !IrisWingtipTrailCollector.isEmpty()
-                || !IrisJetFlameCollector.isEmpty()
-                || IrisBloomCollector.hasGeometry()
-                || IrisLampFaceCollector.hasGeometry()) {
-            BEAM.syncVoxelGrid(Minecraft.getInstance());
-        }
-        PassTimings.mark(1);
-        // Iris 1.11.4+ 保留 MC 26.2 原生 GL_ZERO_TO_ONE 裁剪空间；临时切回标准 [-1, 1]
-        // 供本模组全部 OpenGL 3.3 Pass 使用，finally 里无条件恢复，绝不影响后续 HUD。
-        int savedClipDepthMode = IrisPipelineAccess.pushStandardClipControl();
-        try {
-            try {
-                // v2.1.0: 在 BEAM.render() 清空光束候选之前快照本帧全部光束与点光源（尾灯/刹车灯/转向灯/探照灯），
-                // 供后续 3D 体积烧胎烟与路面扬尘做实时内部散射照亮！
-                Minecraft mc = Minecraft.getInstance();
-                net.minecraft.world.phys.Vec3 eye = (mc != null && mc.gameRenderer != null
-                        && mc.gameRenderer.mainCamera() != null)
-                        ? mc.gameRenderer.mainCamera().position() : null;
-                GROUND_EFFECTS.captureLights(VolumetricBeamCollector.candidates(),
-                        IrisPointLightCollector.scatterLights(),
-                        IrisBloomCollector.candidates(), eye);
-                // v2.1.0 Pass A: 地面刹车印/车辙印必须在 BEAM 之前画在路面上，
-                // 这样大灯体积光束和地面光斑会自然照在刹车印上方，绝不穿到光束前面！
-                GROUND_EFFECTS.renderSkids(pipeline, RENDER_TARGETS);
-            } catch (Throwable throwable) {
-                logFailure("IrisGroundEffectsRenderer(skids)", throwable);
-            }
-            PassTimings.mark(2);
-            boolean beamsComplete = false;
-            try {
-                if (!ClairHdrApi.listeners.isEmpty() || !ClairHdrApiV2.listeners.isEmpty()) {
-                    var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
-                    HdrPhotoFrame.begin(target.width, target.height);
-                    HdrLightCapture.begin(target.width, target.height);
-                }
-                BEAM.render(pipeline, RENDER_TARGETS);
-                beamsComplete = true;
-            } catch (Throwable throwable) {
-                logFailure("VolumetricBeamRenderer", throwable);
-                VolumetricBeamCollector.clear();
-            } finally {
-                HdrLightCapture.finish(beamsComplete);
-            }
-            PassTimings.mark(3);
-            try {
-                // v1.6.0 / v1.8.1: cinematic GPU wingtip vortex + true 3D volumetric contrail clouds
-                // with full depthtex0/depthtex1 + 3D voxel grid player-occlusion disambiguation.
-                WINGTIP_TRAIL.render(pipeline, RENDER_TARGETS, BEAM.voxelGrid());
-            } catch (Throwable throwable) {
-                logFailure("IrisWingtipTrailRenderer", throwable);
-                IrisWingtipTrailCollector.clear();
-            }
-            PassTimings.mark(4);
-            try {
-                // v2.1.0 Pass B: 3D 体积烧胎浓烟与路面彩色扬尘（在 BEAM/TRAIL 之后、LAMP/POINT_LIGHT 之前）
-                GROUND_EFFECTS.renderPuffs(pipeline, RENDER_TARGETS);
-            } catch (Throwable throwable) {
-                logFailure("IrisGroundEffectsRenderer(puffs)", throwable);
-                IrisGroundEffectsCollector.clear();
-            }
-            PassTimings.mark(5);
-            try {
-                // Round 2B: luminous lamp lenses first (they are the actual emissive surfaces),
-                // then the screen-space point-light halos, then HDR bloom (which also eats the lenses).
-                LAMP.render(pipeline, RENDER_TARGETS);
-            } catch (Throwable throwable) {
-                logFailure("IrisLampFaceRenderer", throwable);
-                IrisLampFaceCollector.clear();
-            }
-            PassTimings.mark(6);
-            try {
-                WorldLightBlockScanner.collect(Minecraft.getInstance());
-                FireworkLights.submit();
-            } catch (Throwable throwable) {
-                logFailure("WorldLightBlockScanner", throwable);
-            }
-            PassTimings.mark(7);
-            // Keep the compact Mach cells out of the isolated point-source starburst detector.
-            try {
-                JET_FLAME.render(pipeline, RENDER_TARGETS, BEAM.voxelGrid());
-            } catch (Throwable throwable) {
-                logFailure("IrisJetFlameRenderer", throwable);
-                IrisJetFlameCollector.clear();
-            }
-            try {
-                POINT_LIGHT.render(pipeline, RENDER_TARGETS, BEAM.voxelGrid());
-            } catch (Throwable throwable) {
-                logFailure("IrisPointLightRenderer", throwable);
-                IrisPointLightCollector.clear();
-            }
-            PassTimings.mark(8);
-            try {
-                BLOOM.render(pipeline, RENDER_TARGETS, BEAM.voxelGrid());
-            } catch (Throwable throwable) {
-                logFailure("IrisBloomRenderer", throwable);
-                IrisBloomCollector.clear();
-                IrisLampFaceCollector.clear();
-            }
-        } finally {
-            try { HdrPhotoFrame.finish(); }
-            finally {
-                PassTimings.mark(9);
-                IrisPipelineAccess.popClipControl(savedClipDepthMode);
-            }
-        }
+        PASSES.render(pipeline, RENDER_TARGETS);
     }
 
     private static void logAfterFinalPassDepth(IrisRenderingPipeline pipeline) {
@@ -359,27 +216,10 @@ public final class IrisStageHooks {
         LabMaterials.reset();
         IrisBloomCollector.resetCache();
         BlockDisplayPerfCache.reset();
-        PassTimings.destroy();
-        GpuVoxelGrid.invalidateAll();
-        BEAM.destroy();
-        WINGTIP_TRAIL.destroy();
-        JET_FLAME.destroy();
-        GROUND_EFFECTS.destroy();
-        LAMP.destroy();
-        POINT_LIGHT.destroy();
-        BLOOM.destroy();
+        PASSES.destroy();
         PROBE.destroy();
         RENDER_TARGETS.destroy();
-        VolumetricBeamCollector.clear();
-        IrisBloomCollector.clear();
-        IrisLampFaceCollector.clear();
-        IrisPointLightCollector.clear();
-        IrisJetFlameCollector.clear();
-        IrisGroundEffectsCollector.clear();
-        VolumetricBeamCollector.forgetSearchlights();
-        WorldLightBlockScanner.clear();
-        FireworkLights.clear();
-        ConeOcclusion2D.clear();
+        FrameContext.reset();
         resetState();
     }
 
@@ -405,7 +245,7 @@ public final class IrisStageHooks {
                 IrisBloomCollector.resetCache();
                 BlockDisplayPerfCache.reset();
                 PROBE.destroy();
-                BLOOM.destroy();
+                PASSES.resetBloom();
                 RENDER_TARGETS.destroy();
             }
             lastVersion = version;
@@ -452,7 +292,7 @@ public final class IrisStageHooks {
         }
     }
 
-    private static void logFailure(String where, Throwable throwable) {
+    static void logFailure(String where, Throwable throwable) {
         LOGGER.error("Iris 阶段 {} 失败（已捕获，不影响正常渲染）", where, throwable);
     }
 

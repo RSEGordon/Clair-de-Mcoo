@@ -1,5 +1,7 @@
 package dev.mcoo.irisaddon;
 
+import dev.mcoo.irisaddon.graphics.ShaderSource;
+
 import com.mojang.blaze3d.opengl.GlStateManager;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
@@ -40,45 +42,9 @@ public final class BloomBlurPass {
     /** 每级额外的半径倍率；低分辨率本身已经放大屏幕空间半径。 */
     private static final float[] LEVEL_RADIUS = {1.0F, 1.35F, 1.75F};
 
-    private static final String VERTEX_SHADER = """
-            #version 330 core
-            out vec2 vUV;
+    private static final String VERTEX_SHADER = ShaderSource.load("bloom/blur.vsh");
 
-            void main() {
-                // 无 VBO 全屏三角形：顶点 0/1/2 -> (-1,-1) / (3,-1) / (-1,3)
-                vec2 pos = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-                vUV = pos;
-                gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
-            }
-            """;
-
-    private static final String FRAGMENT_SHADER = """
-            #version 330 core
-
-            in vec2 vUV;
-            out vec4 fragColor;
-
-            uniform sampler2D uSource;
-            uniform vec2 uTexelSize;
-            uniform vec2 uDirection;
-            uniform float uRadius;
-
-            const float W0 = 0.204164;
-            const float W1 = 0.180174;
-            const float W2 = 0.123832;
-            const float W3 = 0.066282;
-            const float W4 = 0.027630;
-
-            void main() {
-                vec2 stepUv = uTexelSize * uDirection * uRadius;
-                vec4 sum = texture(uSource, vUV) * W0;
-                sum += (texture(uSource, vUV + stepUv) + texture(uSource, vUV - stepUv)) * W1;
-                sum += (texture(uSource, vUV + stepUv * 2.0) + texture(uSource, vUV - stepUv * 2.0)) * W2;
-                sum += (texture(uSource, vUV + stepUv * 3.0) + texture(uSource, vUV - stepUv * 3.0)) * W3;
-                sum += (texture(uSource, vUV + stepUv * 4.0) + texture(uSource, vUV - stepUv * 4.0)) * W4;
-                fragColor = sum;
-            }
-            """;
+    private static final String FRAGMENT_SHADER = ShaderSource.load("bloom/blur.fsh");
 
     private int program = -1;
     private int vao = -1;

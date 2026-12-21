@@ -649,8 +649,8 @@ public final class IrisBloomCollector {
                 size / FLOATS_PER_VERTEX, lamp.color, new Light(x,y,z,light[3],light[4],light[5],light[6])));
         if ((IrisAddonConfig.starburstEnabled() || !ClairHdrApiV2.listeners.isEmpty()) && light[3] > 0.01f && light[3] <= 2 && state.renderState != null) {
             float star = starburstIntensityFor(state.renderState.brightnessOverride());
-            if (star > 0) IrisPointLightCollector.addDisplay(new IrisPointLightCollector.PointLight(x,y,z,
-                    0,0,1,light[3],light[3],light[4],light[5],light[6],star,1,true,true,false,lamp.entityId));
+            if (star > 0) IrisPointLightCollector.addDisplay(IrisPointLightCollector.PointLight.display(
+                    lamp.entityId, x, y, z, light[3], light[4], light[5], light[6], star));
         }
         return true;
     }
@@ -732,12 +732,10 @@ public final class IrisBloomCollector {
             tb /= peak;
         }
         Lamp lamp = state instanceof BloomCarrier carrier ? carrier.mcooIris$lamp() : null;
-        IrisPointLightCollector.addDisplay(new IrisPointLightCollector.PointLight(
-                centerX, centerY, centerZ,
-                0.0F, 0.0F, 1.0F,
-                radius, radius,
+        IrisPointLightCollector.addDisplay(IrisPointLightCollector.PointLight.display(
+                lamp == null ? 0 : lamp.entityId, centerX, centerY, centerZ, radius,
                 clamp(tr, 0.0F, 1.0F), clamp(tg, 0.0F, 1.0F), clamp(tb, 0.0F, 1.0F),
-                intensity, 1.0F, true, true, false, lamp == null ? 0 : lamp.entityId));
+                intensity));
     }
 
     private static void initMeshReflection() {

@@ -4,9 +4,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Locale;
 import java.util.Map;
-import java.util.TreeMap;
+
+import dev.mcoo.irisaddon.config.ConfigValues;
+import static dev.mcoo.irisaddon.config.ConfigValues.*;
 
 import net.fabricmc.loader.api.FabricLoader;
 
@@ -1013,22 +1014,23 @@ public final class IrisAddonConfig {
     // Persistence
     // ------------------------------------------------------------------
 
-    private static void read(Path path) throws IOException {
-        // Case-insensitive keys: the *.properties writer uses camelCase (beam.occlusionMode,
-        // starburst.apertureBlades, ...), while hand-edited files may use any case.
-        Map<String, String> values = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        for (String line : Files.readAllLines(path, StandardCharsets.UTF_8)) {
-            String trimmed = line.trim();
-            if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")) {
-                continue;
-            }
-            int split = trimmed.indexOf('=');
-            if (split <= 0) {
-                continue;
-            }
-            values.put(trimmed.substring(0, split).trim(),
-                    trimmed.substring(split + 1).trim());
-        }
+    static void read(Path path) throws IOException {
+        applyValues(ConfigValues.read(path));
+    }
+
+    private static void writeDefaults() {
+        applyValues(Map.of());
+    }
+
+    private static void applyValues(Map<String, String> values) {
+        readBeams(values);
+        readOptics(values);
+        readStarburst(values);
+        readBloomAndFireworks(values);
+        readVehicles(values);
+    }
+
+    private static void readBeams(Map<String, String> values) {
         beamEnabled = parseBoolean(values.get(KEY_BEAM_ENABLED), true);
         beamOcclusionGpu = parseOcclusionMode(values.get(KEY_BEAM_OCCLUSION_MODE), true);
         beamGridSize = sanitizeGridSize((int) parseFloat(values.get(KEY_BEAM_GRID_SIZE), DEFAULT_GRID_SIZE));
@@ -1039,6 +1041,9 @@ public final class IrisAddonConfig {
         beamSurfaceLightIntensity = clamp(
                 parseFloat(values.get(KEY_BEAM_SURFACE_LIGHT_INTENSITY), 1.0f), 0.0f, 3.0f, 1.0f);
         beamEntityOcclusionEnabled = parseBoolean(values.get(KEY_BEAM_ENTITY_OCCLUSION), true);
+    }
+
+    private static void readOptics(Map<String, String> values) {
         setReflection(parseBoolean(values.get("optics.reflection"), true));
         setPbr(parseBoolean(values.get("optics.pbr"), true));
         setForceLab(parseBoolean(values.get("optics.forceLab"), false));
@@ -1055,7 +1060,9 @@ public final class IrisAddonConfig {
                 parseFloat(values.get(KEY_BEAM_WATER_SCATTER_BOOST), 1.65f), 1.0f, 3.5f, 1.65f);
         beamOpticalRays = sanitizeOpticalRays(
                 (int) parseFloat(values.get(KEY_BEAM_OPTICAL_RAYS), DEFAULT_OPTICAL_RAYS));
+    }
 
+    private static void readStarburst(Map<String, String> values) {
         starburstEnabled = parseBoolean(values.get(KEY_STARBURST_ENABLED), true);
         starburstApertureBlades = sanitizeBlades(
                 (int) parseFloat(values.get(KEY_STARBURST_APERTURE_BLADES), DEFAULT_APERTURE_BLADES));
@@ -1065,7 +1072,9 @@ public final class IrisAddonConfig {
         starburstMaxWorldRadius = clamp(parseFloat(values.get(KEY_STARBURST_MAX_WORLD_RADIUS), 0.48f), 0.15f, 1.20f, 0.48f);
         starburstMaxScreenPx = clamp(parseFloat(values.get(KEY_STARBURST_MAX_SCREEN_PX), 26.0f), 8.0f, 80.0f, 26.0f);
         starburstWorldBlocksEnabled = parseBoolean(values.get(KEY_STARBURST_WORLD_BLOCKS), true);
+    }
 
+    private static void readBloomAndFireworks(Map<String, String> values) {
         bloomEnabled = parseBoolean(values.get(KEY_BLOOM_ENABLED), true);
         bloomWorldBlockHaloEnabled = parseBoolean(values.get(KEY_BLOOM_WORLD_BLOCK_HALO), true);
         boolean legacyFireworks = parseBoolean(values.get("fireworks.enabled"), true);
@@ -1076,7 +1085,9 @@ public final class IrisAddonConfig {
         bloomRadius = clamp(parseFloat(values.get(KEY_BLOOM_RADIUS), 1.0f), 0.0f, 8.0f, 1.0f);
         bloomGamma = clamp(parseFloat(values.get(KEY_BLOOM_GAMMA), 1.5f), 0.1f, 8.0f, 1.5f);
         bloomResolutionScale = clamp(parseFloat(values.get(KEY_BLOOM_RESOLUTION_SCALE), 0.5f), 0.125f, 1.0f, 0.5f);
+    }
 
+    private static void readVehicles(Map<String, String> values) {
         flymeEnabled = parseBoolean(values.get(KEY_FLYME_ENABLED), true);
         flymeBeamIntensity = clamp(parseFloat(values.get(KEY_FLYME_BEAM_INTENSITY), 1.0f), 0.0f, 8.0f, 1.0f);
         flymeFlareIntensity = clamp(parseFloat(values.get(KEY_FLYME_FLARE_INTENSITY), 1.0f), 0.0f, 8.0f, 1.0f);
@@ -1102,72 +1113,6 @@ public final class IrisAddonConfig {
         flymeJetFlameEnabled = parseBoolean(values.get(KEY_FLYME_JET_FLAME_ENABLED), true);
         flymeJetFlameIntensity = clamp(parseFloat(values.get(KEY_FLYME_JET_FLAME_INTENSITY), 1.0f), 0.20f, 2.50f, 1.0f);
         flymeJetFlameLength = clamp(parseFloat(values.get(KEY_FLYME_JET_FLAME_LENGTH), 1.0f), 0.50f, 2.00f, 1.0f);
-    }
-
-    private static void writeDefaults() {
-        beamEnabled = true;
-        beamOcclusionGpu = true;
-        beamGridSize = DEFAULT_GRID_SIZE;
-        beamIntensity = 1.0f;
-        beamEdgeSharpness = 0.72f;
-        beamMaxOpacity = 0.68f;
-        beamSurfaceLightEnabled = true;
-        beamSurfaceLightIntensity = 1.0f;
-        beamEntityOcclusionEnabled = true;
-        reflection = true;
-        pbr = true;
-        forceLab = false;
-        normals = true;
-        normalStrength = 1.0f;
-        roughness = true;
-        beamMirror = true;
-        metalTint = true;
-        fresnel = true;
-        height = false;
-        fallback = true;
-        beamRefractionEnabled = true;
-        beamWaterScatterBoost = 1.65f;
-        beamOpticalRays = DEFAULT_OPTICAL_RAYS;
-        starburstEnabled = true;
-        starburstApertureBlades = DEFAULT_APERTURE_BLADES;
-        starburstIntensity = 0.85f;
-        starburstLength = 1.00f;
-        starburstMinBrightness = 12.0f;
-        starburstMaxWorldRadius = 0.48f;
-        starburstMaxScreenPx = 26.0f;
-        starburstWorldBlocksEnabled = true;
-        bloomEnabled = true;
-        bloomWorldBlockHaloEnabled = true;
-        fireworkHaloEnabled = fireworkStarsEnabled = true;
-        bloomMinBrightness = 8.0f;
-        bloomStrength = 1.0f;
-        bloomRadius = 1.0f;
-        bloomGamma = 1.5f;
-        bloomResolutionScale = 0.5f;
-        flymeEnabled = true;
-        flymeBeamIntensity = 1.0f;
-        flymeFlareIntensity = 1.0f;
-        flymeFlareScale = 1.0f;
-        wingVapor = true;
-        activePreset = Preset.HIGH;
-        flymeTrailEnabled = true;
-        flymeGroundEffectsEnabled = true;
-        flymeSkidMarksEnabled = flymeTireTracksEnabled = true;
-        flymeSkidIntensity = 1.0f;
-        flymeSkidLifetimeSec = 34.0f;
-        flymeTireSmokeIntensity = 1.0f;
-        flymeTireSmokeSpread = 1.0f;
-        flymeRoadDustIntensity = 1.0f;
-        flymeTaillightTrailEnabled = true;
-        flymeTaillightTrailIntensity = 1.0f;
-        flymeTaillightTrailLength = 1.0f;
-        flymeTrailIntensity = 1.0f;
-        flymeTrailWidth = 1.0f;
-        flymeTrailLength = 1.25f;
-        flymeContrailAmount = 1.0f;
-        flymeJetFlameEnabled = true;
-        flymeJetFlameIntensity = 1.0f;
-        flymeJetFlameLength = 1.0f;
     }
 
     private static void writeFile(Path path) throws IOException {
@@ -1286,51 +1231,6 @@ public final class IrisAddonConfig {
             }
         }
         return DEFAULT_APERTURE_BLADES;
-    }
-
-    private static boolean parseOcclusionMode(String raw, boolean fallback) {
-        if (raw == null || raw.isBlank()) {
-            return fallback;
-        }
-        String value = raw.trim().toLowerCase(Locale.ROOT);
-        if ("gpu".equals(value)) {
-            return true;
-        }
-        if ("cpu".equals(value)) {
-            return false;
-        }
-        return fallback;
-    }
-
-    private static boolean parseBoolean(String raw, boolean fallback) {
-        if (raw == null || raw.isBlank()) {
-            return fallback;
-        }
-        if ("true".equalsIgnoreCase(raw) || "1".equals(raw) || "yes".equalsIgnoreCase(raw)) {
-            return true;
-        }
-        if ("false".equalsIgnoreCase(raw) || "0".equals(raw) || "no".equalsIgnoreCase(raw)) {
-            return false;
-        }
-        return fallback;
-    }
-
-    private static float parseFloat(String raw, float fallback) {
-        if (raw == null || raw.isBlank()) {
-            return fallback;
-        }
-        try {
-            return Float.parseFloat(raw);
-        } catch (NumberFormatException exception) {
-            return fallback;
-        }
-    }
-
-    private static float clamp(float value, float min, float max, float fallback) {
-        if (!Float.isFinite(value)) {
-            return fallback;
-        }
-        return Math.max(min, Math.min(max, value));
     }
 
     private static Path configFile() {

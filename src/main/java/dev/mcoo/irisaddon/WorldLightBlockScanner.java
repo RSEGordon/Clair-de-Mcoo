@@ -42,7 +42,7 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  */
 public final class WorldLightBlockScanner {
     private static final int MAX_SUBMITTED_PER_FRAME = 1536;
-    private static final int[] TILE_COUNTS = new int[32 * 18 * 2];
+    private static final LightRounds ROUNDS = new LightRounds(32 * 18 * 2);
     private static final Vector4f CLIP = new Vector4f();
     /** 每帧最多扫描/复查的区块段数与软时间预算（0.4 ms）。 */
     private static final int MAX_SCANS_PER_FRAME = 14;
@@ -54,6 +54,7 @@ public final class WorldLightBlockScanner {
 
     private static ClientLevel lastLevel;
     private static int sweepCursor;
+    private static int windowX, windowZ, windowRadius = -1;
 
     private WorldLightBlockScanner() {
     }
@@ -85,15 +86,18 @@ public final class WorldLightBlockScanner {
         int maxSecY = level.getMaxSectionY();
 
         // 清理离开滑窗的旧区块段
-        Iterator<SectionCache> evictIt = CACHE.values().iterator();
-        while (evictIt.hasNext()) {
-            SectionCache sc = evictIt.next();
-            if (Math.abs(sc.cx - centerCx) > radius
-                    || Math.abs(sc.cz - centerCz) > radius
-                    || sc.cy < minSecY - 1 || sc.cy > maxSecY + 1) {
-                if (!sc.lights.isEmpty()) VoxyLights.handoff(sc.cx, sc.cy, sc.cz);
-                evictIt.remove();
+        if (centerCx != windowX || centerCz != windowZ || radius != windowRadius) {
+            Iterator<SectionCache> evictIt = CACHE.values().iterator();
+            while (evictIt.hasNext()) {
+                SectionCache sc = evictIt.next();
+                if (Math.abs(sc.cx - centerCx) > radius || Math.abs(sc.cz - centerCz) > radius) {
+                    if (!sc.lights.isEmpty()) VoxyLights.handoff(sc.cx, sc.cy, sc.cz);
+                    evictIt.remove();
+                }
             }
+            windowX = centerCx;
+            windowZ = centerCz;
+            windowRadius = radius;
         }
 
         // 增量扫描：优先填补未缓存的新段，随后轮询复查方块变动（拆/放灯立即同步）
@@ -160,13 +164,14 @@ public final class WorldLightBlockScanner {
         }
         int limit = Math.min(MAX_SUBMITTED_PER_FRAME, IrisPointLightCollector.remainingCapacity());
         if (limit <= 0) return;
-        if (SCRATCH.size() > limit) {
+        boolean crowded = SCRATCH.size() > limit;
+        if (crowded) {
             // Round-robin by screen tile, with separate near and distant buckets.
             // Stable sort keeps the closest lamps first within each round.
             SCRATCH.sort(Comparator.comparingDouble(Candidate::distSq));
-            Arrays.fill(TILE_COUNTS, 0);
-            for (Candidate c : SCRATCH) c.round = TILE_COUNTS[c.tile]++;
-            SCRATCH.sort(Comparator.comparingInt(c -> c.round));
+            ROUNDS.begin(SCRATCH.size());
+            for (Candidate c : SCRATCH) ROUNDS.add(c.tile);
+            ROUNDS.finish();
         }
         float denom = Math.max(1.0F, 15.0F - minB + 1.0F);
         // 夜间环境更暗时适度增强光晕，白昼自然克制
@@ -175,7 +180,7 @@ public final class WorldLightBlockScanner {
 
         int submitted = 0;
         for (int i = 0; i < SCRATCH.size() && submitted < limit && i < limit * 3; i++) {
-            Candidate c = SCRATCH.get(i);
+            Candidate c = SCRATCH.get(crowded ? ROUNDS.index(i) : i);
             BlockLight bl = c.light;
             if (!c.distant && (!level.hasChunkAt(bl.pos) || level.getBlockState(bl.pos)!=bl.state)) continue;
             float visibility = night;
@@ -201,12 +206,8 @@ public final class WorldLightBlockScanner {
             float haloIntensity = (0.36F + 0.42F * norm) * nightBoost * visibility;
             float starWeight = 0.75F + 0.25F * norm;
             // halfWidth/halfHeight 沿用与 BlockDisplay 一致的真实包围半径，直接进入共享阈值过滤！
-            IrisPointLightCollector.add(new IrisPointLightCollector.PointLight(
-                    cx, cy, cz,
-                    0.0F, 1.0F, 0.0F,
-                    bl.worldRadius, bl.worldRadius,
-                    bl.r, bl.g, bl.b,
-                    haloIntensity, stars ? starWeight : 0, false, true, false, bl.pos.asLong()));
+            IrisPointLightCollector.add(IrisPointLightCollector.PointLight.world(bl.pos.asLong(),
+                    cx, cy, cz, bl.worldRadius, bl.r, bl.g, bl.b, haloIntensity, stars ? starWeight : 0));
             submitted++;
         }
     }
@@ -446,7 +447,6 @@ public final class WorldLightBlockScanner {
         final double rx, ry, rz, distSq;
         final boolean distant;
         final int tile;
-        int round;
 
         Candidate(BlockLight light, double rx, double ry, double rz, double distSq, boolean distant, int tile) {
             this.light = light;

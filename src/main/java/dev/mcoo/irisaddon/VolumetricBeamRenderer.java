@@ -1,5 +1,7 @@
 package dev.mcoo.irisaddon;
 
+import dev.mcoo.irisaddon.graphics.ShaderSource;
+
 import com.mojang.blaze3d.opengl.GlStateManager;
 import com.mojang.blaze3d.opengl.GlTexture;
 import com.mojang.blaze3d.pipeline.RenderTarget;
@@ -25,6 +27,7 @@ import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL31;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -81,755 +84,9 @@ public final class VolumetricBeamRenderer {
     /** Monotonic animation clock origin for underwater caustics / light curtains. */
     private static final long TIME_ORIGIN_NANOS = System.nanoTime();
 
-    private static final String VERTEX_SHADER = """
-            #version 330 core
-            layout(location = 0) in vec3 aPos;
+    private static final String VERTEX_SHADER = ShaderSource.load("beam/volume.vsh");
 
-            uniform mat4 uViewProj;
-            uniform vec3 uApex;
-            uniform vec3 uSideScaled;
-            uniform vec3 uSide2Scaled;
-            uniform vec3 uAxisScaled;
-
-            uniform int uMirrorPass;
-            out vec3 vCamRelPos;
-
-            void main() {
-                if (uMirrorPass != 0) {
-                    // Clockwise fullscreen triangle, front faces are culled.
-                    vec2 uv = vec2(gl_VertexID & 2, (gl_VertexID << 1) & 2);
-                    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
-                    vCamRelPos = vec3(0.0);
-                    return;
-                }
-                // Unit cone (apex at origin, base z=1 radius 1) transformed into
-                // camera-relative world space, once per beam.
-                vec3 p = uApex + uSideScaled * aPos.x + uSide2Scaled * aPos.y + uAxisScaled * aPos.z;
-                vCamRelPos = p;
-                gl_Position = uViewProj * vec4(p, 1.0);
-            }
-            """;
-
-    private static final String FRAGMENT_SHADER = """
-            #version 330 core
-
-            in vec3 vCamRelPos;
-            out vec4 fragColor;
-            uniform bool uHdrCapture;
-
-            uniform sampler2D uSceneDepth;
-            uniform sampler2D uFullDepth;
-            uniform int uPromoteFullDepth;
-            uniform int uMirrorPass;
-            uniform sampler2D uMirrorData;
-            uniform sampler3D uVoxelTex;
-            uniform sampler2D uOccCutTex;
-            uniform sampler2D uOccCol1Tex;
-            uniform sampler2D uOccCol2Tex;
-            uniform sampler2D uSceneColor;
-            uniform mat4 uInvView;
-            uniform int uHasVoxelGrid;
-            uniform vec3 uCamMinusVoxelMin;
-            uniform ivec3 uVoxelSize;
-            uniform ivec3 uTexelBase;
-            uniform vec2 uResolution;
-            uniform int uReverseZ;
-            uniform mat4 uInvProj;
-            uniform vec3 uFogColor;
-            uniform float uSoftDepth;
-            uniform float uIntensity;
-            uniform float uMaxOpacity;
-            uniform float uEdgeSharpness;
-            uniform int uHasOcclusion;
-            uniform int uSurfaceLightEnabled;
-            uniform float uSurfaceLightIntensity;
-            uniform float uTime;
-            uniform float uWaterScatterBoost;
-            uniform int uBeamUnderwater;
-            uniform int uHasClipPlane;
-            uniform vec4 uClipPlane;
-            uniform int uHasClipPlane2;
-            uniform vec4 uClipPlane2;
-            uniform int uGlassInterior;
-            uniform vec3 uCamWorld;
-
-            uniform vec3 uApex;
-            uniform vec3 uAxis;
-            uniform vec3 uSide;
-            uniform vec3 uSide2;
-            uniform float uCosHalf;
-            uniform float uTanHalf;
-            uniform float uConeLen;
-            uniform float uAxialStart;
-            uniform float uAxialOrigin;
-            uniform float uBrightness;
-            uniform vec3 uBaseColor;
-            uniform vec3 uWorldOriginCamRel;
-            uniform float uAxialPathOffset;
-            uniform float uTotalRange;
-            uniform float uNormOverride;
-            uniform float uAspectY;
-
-            const float INF = 1.0e6;
-            const ivec3 VOXEL_MASK = ivec3(255, 255, 255);
-
-            int sampleWorldVoxel(vec3 camRelPos) {
-                if (uHasVoxelGrid == 0) {
-                    return 0;
-                }
-                ivec3 local = ivec3(floor(uCamMinusVoxelMin + camRelPos));
-                if (any(lessThan(local, ivec3(0))) || any(greaterThanEqual(local, uVoxelSize))) {
-                    return 0;
-                }
-                ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
-                vec2 rg = texelFetch(uVoxelTex, texel, 0).rg;
-                return int(floor(rg.r * 255.0 + 0.5)) + (int(floor(rg.g * 255.0 + 0.5)) << 8);
-            }
-
-            /**
-             * 2-octave animated underwater light-curtain / Tyndall-wave modulation.
-             * Returns 0.78 .. 1.35, world-anchored in XZ so it flows through the beam.
-             */
-            float waterCausticCurtain(vec3 worldPos) {
-                vec2 p = worldPos.xz * 0.55;
-                float t = uTime * 0.85;
-                float a = sin(p.x * 1.7 + sin(p.y * 1.3 + t) * 1.4 + t * 0.9);
-                float b = sin(p.y * 1.9 - sin(p.x * 1.1 - t * 0.7) * 1.2 - t * 1.1);
-                float c = sin((p.x + p.y) * 1.35 + t * 0.6
-                        + sin(p.x * 0.8 - p.y * 0.9 + t) * 1.1);
-                float curtain = 0.5 + 0.5 * (0.48 * a + 0.32 * b + 0.20 * c);
-                return clamp(0.78 + 0.57 * smoothstep(0.15, 0.95, curtain), 0.78, 1.35);
-            }
-
-            /**
-             * Animated underwater caustic web on riverbeds / sea floors (0..1).
-             * Summed sine interference warped in world XZ and time.
-             */
-            float waterCaustics(vec3 worldPos) {
-                vec2 q = worldPos.xz * 0.75;
-                float t = uTime * 0.9;
-                q += 0.45 * vec2(
-                        sin(q.y * 1.6 + t * 0.85 + q.x * 0.3),
-                        sin(q.x * 1.4 - t * 0.7));
-                float a = sin(q.x * 2.6 + sin(q.y * 2.2 + t * 1.1));
-                float b = sin(q.y * 2.9 + sin(q.x * 2.4 - t * 0.9));
-                float c = sin((q.x + q.y) * 2.2 + t * 0.6);
-                float sum = a + b * 0.85 + c * 0.45;
-                // Sharp bright interference ridges (cellular caustic net lines).
-                float ridge = 1.0 - clamp(abs(sum) * 0.55, 0.0, 1.0);
-                return clamp(pow(clamp(ridge, 0.0, 1.0), 3.0), 0.0, 1.0);
-            }
-
-            /**
-             * Evaluate a single occlusion-map texel with texelFetch BEFORE any spatial
-             * filtering. Hardware GL_LINEAR on uOccCutTex would linearly mix real glass
-             * distances (~4 blocks) with NO_CROSSING (1e6), snapping smoothstep to 0 and
-             * causing blocky staircases and seam glitches on stained-glass edges.
-             */
-            void evalOccTexel(ivec2 tc, ivec2 maxTc, float axial, float shadowLow, float shadowHigh,
-                              out float vis, out vec3 tint) {
-                ivec2 c = clamp(tc, ivec2(0), maxTc);
-                vec4 occ = texelFetch(uOccCutTex, c, 0);
-                vis = 1.0 - smoothstep(occ.r + shadowLow, occ.r + shadowHigh, axial);
-                // Crossing distances are ordered. Only fetch a layer when it contributes.
-                tint = vec3(1.0);
-                if (axial <= occ.g - 0.18) return;
-                float k0 = smoothstep(occ.g - 0.18, occ.g + 0.18, axial);
-                tint = mix(tint, texelFetch(uOccCol1Tex, c, 0).rgb, k0);
-                if (axial <= occ.b - 0.18) return;
-                float k1 = smoothstep(occ.b - 0.18, occ.b + 0.18, axial);
-                tint = mix(tint, texelFetch(uOccCol2Tex, c, 0).rgb, k1);
-            }
-
-            /** Post-evaluation 2x2 bilinear filter for volumetric ray-marching samples. */
-            void sampleOccBilinear(vec2 occUv, float axial, float penumbra,
-                                   out float vis, out vec3 tint) {
-                ivec2 texSz = textureSize(uOccCutTex, 0);
-                ivec2 maxTc = texSz - ivec2(1);
-                vec2 fCoord = occUv * vec2(texSz) - vec2(0.5);
-                ivec2 base = ivec2(floor(fCoord));
-                vec2 f = clamp(fCoord - vec2(base), vec2(0.0), vec2(1.0));
-                float v00, v10, v01, v11;
-                vec3 c00, c10, c01, c11;
-                evalOccTexel(base + ivec2(0, 0), maxTc, axial, -penumbra, penumbra, v00, c00);
-                evalOccTexel(base + ivec2(1, 0), maxTc, axial, -penumbra, penumbra, v10, c10);
-                evalOccTexel(base + ivec2(0, 1), maxTc, axial, -penumbra, penumbra, v01, c01);
-                evalOccTexel(base + ivec2(1, 1), maxTc, axial, -penumbra, penumbra, v11, c11);
-                float w00 = (1.0 - f.x) * (1.0 - f.y);
-                float w10 = f.x * (1.0 - f.y);
-                float w01 = (1.0 - f.x) * f.y;
-                float w11 = f.x * f.y;
-                vis = v00 * w00 + v10 * w10 + v01 * w01 + v11 * w11;
-                tint = c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11;
-            }
-
-            // Premultiply tint by visibility before integrating a shadow or glass edge.
-            vec4 beamVisibility(vec3 rel, float remaining, bool refine) {
-                float a = max(dot(rel, uAxis), 1.0e-4);
-                vec2 disk = vec2(dot(rel, uSide), dot(rel, uSide2) / max(uAspectY, 0.25));
-                vec2 uv = 0.5 + 0.5 * disk / max(uTanHalf * a, 1.0e-4);
-                float penumbra = 0.30 + 0.035 * a;
-                float vis;
-                vec3 tint;
-                if (refine) {
-                    // The filtered endpoints already locate the transition. Only probe
-                    // one texel per bisection, without repeating the full scattering math.
-                    ivec2 size = textureSize(uOccCutTex, 0);
-                    evalOccTexel(ivec2(uv * vec2(size)), size - 1, a, -penumbra, penumbra, vis, tint);
-                } else {
-                    sampleOccBilinear(uv, a, penumbra, vis, tint);
-                }
-                vis *= smoothstep(0.0, uSoftDepth, remaining);
-                return vec4(tint * vis, vis);
-            }
-
-            float contrast(vec4 a, vec4 b) {
-                vec4 d = abs(b - a);
-                return max(max(d.x, d.y), max(d.z, d.w));
-            }
-
-            // Bisect the higher-contrast half and integrate the other half immediately.
-            // The two endpoints are shared with neighbouring intervals.
-            vec4 intervalVisibility(vec3 origin, vec3 dir, float sceneDist, float lo, float hi,
-                                    vec4 left, vec4 right) {
-                vec4 sum = vec4(0.0);
-                float weight = 0.5;
-                for (int j = 0; j < 3; ++j) {
-                    // At the scene surface both endpoints can be dark even though
-                    // the penumbra and the contact fade overlap inside the interval.
-                    if (contrast(left, right) < 0.06 && (j > 0 || sceneDist - hi > uSoftDepth)) break;
-                    float mid = 0.5 * (lo + hi);
-                    vec4 center = beamVisibility(origin + mid * dir, sceneDist - mid, true);
-                    weight *= 0.5;
-                    if (contrast(left, center) > contrast(center, right)) {
-                        sum += (center + right) * weight;
-                        hi = mid;
-                        right = center;
-                    } else {
-                        sum += (left + center) * weight;
-                        lo = mid;
-                        left = center;
-                    }
-                }
-                return sum + (left + right) * weight;
-            }
-
-            /** C2-continuous non-negative Cubic B-Spline weights on offsets {-1, 0, +1, +2}. */
-            vec4 bsplineWeights(float t) {
-                float t2 = t * t;
-                float t3 = t2 * t;
-                float omt = 1.0 - t;
-                return vec4(
-                    (omt * omt * omt) / 6.0,
-                    (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
-                    (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0,
-                    t3 / 6.0
-                );
-            }
-
-            /**
-             * Post-evaluation 4x4 Cubic B-Spline filter for deferred surface projection:
-             * completely eliminates grid staircases, jagged corners, and NO_CROSSING snaps
-             * on both stained-glass colors and cast shadows on walls/floors.
-             */
-            void sampleOccSmoothSurface(vec2 occUv, float axial, float shadowBias,
-                                        out float vis, out vec3 tint) {
-                ivec2 texSz = textureSize(uOccCutTex, 0);
-                ivec2 maxTc = texSz - ivec2(1);
-                vec2 fCoord = occUv * vec2(texSz) - vec2(0.5);
-                ivec2 base = ivec2(floor(fCoord));
-                vec2 f = clamp(fCoord - vec2(base), vec2(0.0), vec2(1.0));
-                vec4 wx = bsplineWeights(f.x);
-                vec4 wy = bsplineWeights(f.y);
-                float sumVis = 0.0;
-                vec3 sumTint = vec3(0.0);
-                for (int dy = -1; dy <= 2; dy++) {
-                    float wRow = wy[dy + 1];
-                    for (int dx = -1; dx <= 2; dx++) {
-                        float w = wRow * wx[dx + 1];
-                        float v;
-                        vec3 c;
-                        evalOccTexel(base + ivec2(dx, dy), maxTc, axial,
-                                shadowBias, shadowBias + 1.0, v, c);
-                        sumVis += v * w;
-                        sumTint += c * w;
-                    }
-                }
-                vis = sumVis;
-                tint = sumTint;
-            }
-
-            /**
-             * Closed-form ray / single-nappe cone intersection.
-             * Cone: apex + axis*a for a in [axialMin, uConeLen], radius = tanHalf * a.
-             * Starting at axialMin = max(0, uAxialStart) clips off the virtual cone tail
-             * behind finite-radius lamp mouths (e.g. aircraft nose lights) so light never
-             * leaks backward into the cockpit.
-             */
-            bool intersectCone(vec3 ro, vec3 rd, float axialMin, out float tEnter, out float tExit) {
-                float coneLen = max(uConeLen, axialMin + 0.001);
-                // Compress only the incidence-plane component into a canonical circular cone,
-                // then recover exact world ray distances by dividing by dScale.
-                float invAY = 1.0 / max(uAspectY, 0.25);
-                vec3 relO = ro - uApex;
-                vec3 oScaled = relO + uSide2 * (dot(relO, uSide2) * (invAY - 1.0));
-                vec3 dRaw = rd + uSide2 * (dot(rd, uSide2) * (invAY - 1.0));
-                float dScale = length(dRaw);
-                float invDScale = 1.0 / max(dScale, 1.0e-6);
-                vec3 dScaled = dRaw * invDScale;
-                vec3 co = oScaled;
-                float dv = dot(dScaled, uAxis);
-                float cov = dot(co, uAxis);
-                float dco = dot(dScaled, co);
-                float coco = dot(co, co);
-                float cos2 = uCosHalf * uCosHalf;
-
-                // Axial slab a in [axialMin, coneLen]. The camera can be anywhere, so the
-                // far bound starts at +INF (not coneLen).
-                float s0 = 0.0;
-                float s1 = INF;
-                if (abs(dv) < 1.0e-6) {
-                    if (cov < axialMin || cov > coneLen) {
-                        return false;
-                    }
-                } else {
-                    float ta = (axialMin - cov) / dv;
-                    float tb = (coneLen - cov) / dv;
-                    s0 = max(s0, min(ta, tb));
-                    s1 = min(s1, max(ta, tb));
-                    if (s1 <= s0) {
-                        return false;
-                    }
-                }
-
-                // Lateral quadric: q(t) = a t^2 + 2 b t + c, inside when q >= 0.
-                float a = dv * dv - cos2;
-                float b = dv * cov - dco * cos2;
-                float c = cov * cov - coco * cos2;
-                float disc = b * b - a * c;
-
-                if (a > 1.0e-7) {
-                    if (disc > 0.0) {
-                        float sq = sqrt(disc);
-                        float r0 = (-b - sq) / a;
-                        float r1 = (-b + sq) / a;
-                        float lo = min(r0, r1);
-                        float hi = max(r0, r1);
-                        float lenA = min(s1, lo) - s0;
-                        float lenB = s1 - max(s0, hi);
-                        if (lenA >= lenB) {
-                            s1 = min(s1, lo);
-                        } else {
-                            s0 = max(s0, hi);
-                        }
-                    }
-                } else if (a < -1.0e-7) {
-                    if (disc <= 0.0) {
-                        return false;
-                    }
-                    float sq = sqrt(disc);
-                    float r0 = (-b - sq) / a;
-                    float r1 = (-b + sq) / a;
-                    s0 = max(s0, min(r0, r1));
-                    s1 = min(s1, max(r0, r1));
-                } else {
-                    if (abs(b) < 1.0e-9) {
-                        if (c < 0.0) {
-                            return false;
-                        }
-                    } else if (b > 0.0) {
-                        s0 = max(s0, -c / (2.0 * b));
-                    } else {
-                        s1 = min(s1, -c / (2.0 * b));
-                    }
-                }
-
-                tEnter = s0 * invDScale;
-                tExit = s1 * invDScale;
-                return tExit > tEnter + 1.0e-4;
-            }
-
-            bool isTransmissiveCode(int c) {
-                return c >= 2 && c <= 19;
-            }
-
-            bool nearTransmissiveBlock(vec3 p, vec3 rd) {
-                if (isTransmissiveCode(sampleWorldVoxel(p + rd * 0.04))
-                        || isTransmissiveCode(sampleWorldVoxel(p - rd * 0.04))) {
-                    return true;
-                }
-                const float eps = 0.06;
-                return isTransmissiveCode(sampleWorldVoxel(p + vec3(eps, 0.0, 0.0)))
-                        || isTransmissiveCode(sampleWorldVoxel(p - vec3(eps, 0.0, 0.0)))
-                        || isTransmissiveCode(sampleWorldVoxel(p + vec3(0.0, 0.0, eps)))
-                        || isTransmissiveCode(sampleWorldVoxel(p - vec3(0.0, 0.0, eps)))
-                        || isTransmissiveCode(sampleWorldVoxel(p + vec3(0.0, eps, 0.0)))
-                        || isTransmissiveCode(sampleWorldVoxel(p - vec3(0.0, eps, 0.0)));
-            }
-
-            void main() {
-                vec2 screenUv = gl_FragCoord.xy / uResolution;
-
-                // Real Euclidean scene distance (exact under wide FOV, no z-delta hack).
-                // Players (and 3D Skin Layers) render in entityTranslucent so they exist ONLY in
-                // depthtex0 (uFullDepth), NOT depthtex1 (uSceneDepth). Compare both depths and
-                // consult the 3D voxel grid: transmissive glass/water (clear glass 2, stained glass
-                // 3..18, water 19 -> all in 2..19) keeps depthtex1, while translucent entities/
-                // players in air (code < 2) promote to depthtex0!
-                vec4 mirror = vec4(0.0);
-                if (uMirrorPass != 0) {
-                    mirror = texelFetch(uMirrorData, ivec2(gl_FragCoord.xy), 0);
-                    if (mirror.a < 0.025 || mirror.a >= 1.0 || dot(mirror.rgb,mirror.rgb) < 0.8) discard;
-                }
-                float dFull = texture(uFullDepth, screenUv).r;
-                float dOpaque = uMirrorPass != 0 ? dFull : texture(uSceneDepth, screenUv).r;
-                vec2 ndcXY = screenUv * 2.0 - 1.0;
-                float farValue = (uReverseZ != 0) ? 0.0 : 1.0;
-
-                float opNdcZ = (uReverseZ != 0) ? (1.0 - dOpaque) * 2.0 - 1.0 : dOpaque * 2.0 - 1.0;
-                vec4 opView = uInvProj * vec4(ndcXY, opNdcZ, 1.0);
-                bool opSky = !(opView.w > 1.0e-6 && abs(dOpaque - farValue) > 1.0e-7);
-                vec3 sceneViewPos = opSky ? vec3(0.0) : (opView.xyz / opView.w);
-                float tScene = opSky ? 1.0e9 : length(sceneViewPos);
-                bool isSky = opSky;
-
-                vec3 camOrigin = (uInvView * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-                float fullNdcZ = (uReverseZ != 0) ? (1.0 - dFull) * 2.0 - 1.0 : dFull * 2.0 - 1.0;
-                vec4 fullView = uInvProj * vec4(ndcXY, fullNdcZ, 1.0);
-                bool fullSky = !(fullView.w > 1.0e-6 && abs(dFull - farValue) > 1.0e-7);
-                if (uMirrorPass == 0 && uPromoteFullDepth != 0 && !fullSky) {
-                    vec3 fullViewPos = fullView.xyz / fullView.w;
-                    float tFull = length(fullViewPos);
-                    if (tFull + 0.04 < tScene) {
-                        vec3 pFull = (uInvView * vec4(fullViewPos, 1.0)).xyz;
-                        vec3 dirToFull = normalize(pFull - camOrigin);
-                        // code in [2..19] means clear glass (2), stained glass (3..18), or water (19)
-                        // -> keep depthtex1. Probe a tiny 0.06-block cross around pFull so grazing
-                        // glass block corners/silhouettes never misclassify as translucent players!
-                        if (!nearTransmissiveBlock(pFull, dirToFull)) {
-                            sceneViewPos = fullViewPos;
-                            tScene = tFull;
-                            isSky = false;
-                        }
-                    }
-                }
-
-                // ---- deferred surface reconstruction (camera-relative world) ----
-                // Evaluated before any discard so the 2x2 quad derivatives stay well
-                // defined for every fragment of the tile. Uses full inverse gbufferModelView
-                // so 3-axis roll/pitch and cockpit head offsets stay pixel-locked.
-                vec3 pSurf = (uInvView * vec4(sceneViewPos, 1.0)).xyz;
-                vec3 nRaw = cross(dFdx(pSurf), dFdy(pSurf));
-                float nLen = length(nRaw);
-                vec3 nSurf = nLen > 1.0e-8 ? nRaw / nLen : vec3(0.0, 1.0, 0.0);
-                if (dot(nSurf, camOrigin - pSurf) < 0.0) {
-                    nSurf = -nSurf;
-                }
-                // Reject silhouettes and depth cliffs: derivatives across two surfaces
-                // would give a nonsense normal.
-                float depthJump = max(abs(dFdx(tScene)), abs(dFdy(tScene)));
-                bool surfaceOk = !isSky && nLen > 1.0e-8
-                        && depthJump < 1.0 + tScene * 0.03
-                        && !any(isnan(nSurf));
-
-                float axialMin = max(0.0, uAxialStart);
-                float axialOrigin = max(0.0, uAxialOrigin);
-                vec3 rayDir;
-                if (uMirrorPass != 0) {
-                    if (isSky || tScene < 0.35) discard;
-                    vec3 n = normalize(mirror.rgb);
-                    vec3 incident = normalize(pSurf - camOrigin);
-                    if (dot(incident, n) >= 0.0) discard;
-                    rayDir = reflect(incident, n);
-                    camOrigin = pSurf + n * 0.025;
-                    tScene = 1.0e9;
-                } else {
-                    rayDir = normalize(vCamRelPos - camOrigin);
-                }
-                float tEnter;
-                float tExit;
-                if (!intersectCone(camOrigin, rayDir, axialMin, tEnter, tExit)) {
-                    discard;
-                }
-                tEnter = max(tEnter, 0.0);
-                if (uMirrorPass != 0 && uHasVoxelGrid != 0) {
-                    // Bound the cost of checking the return path, even at long range.
-                    float stride = max(0.45, tExit / 32.0);
-                    for (int i = 0; i < 32; ++i) {
-                        float d = (float(i) + 0.5) * stride;
-                        if (d >= tExit) break;
-                        if (sampleWorldVoxel(camOrigin + rayDir * d) == 1) {
-                            tScene = d;
-                            break;
-                        }
-                    }
-                }
-                tExit = min(tExit, tScene);
-                if (tExit <= tEnter) {
-                    discard;
-                }
-
-                // ---- analytic clip planes: dot(p, n) + w >= 0 (camera-relative) ----
-                // Primary and refracted/reflected cones join exactly at the water or glass
-                // interface with zero double-bright seam. The optional second plane bounds
-                // a glass-interior segment between its entry and exit faces.
-                if (uHasClipPlane != 0) {
-                    float clipF0 = dot(camOrigin, uClipPlane.xyz) + uClipPlane.w;
-                    float clipFd = dot(rayDir, uClipPlane.xyz);
-                    if (abs(clipFd) < 1.0e-6) {
-                        if (clipF0 < 0.0) {
-                            discard;
-                        }
-                    } else {
-                        float clipT = -clipF0 / clipFd;
-                        if (clipFd > 0.0) {
-                            tEnter = max(tEnter, clipT);
-                        } else {
-                            tExit = min(tExit, clipT);
-                        }
-                        if (tExit <= tEnter) {
-                            discard;
-                        }
-                    }
-                }
-                if (uHasClipPlane2 != 0) {
-                    float clipF0b = dot(camOrigin, uClipPlane2.xyz) + uClipPlane2.w;
-                    float clipFdb = dot(rayDir, uClipPlane2.xyz);
-                    if (abs(clipFdb) < 1.0e-6) {
-                        if (clipF0b < 0.0) {
-                            discard;
-                        }
-                    } else {
-                        float clipTb = -clipF0b / clipFdb;
-                        if (clipFdb > 0.0) {
-                            tEnter = max(tEnter, clipTb);
-                        } else {
-                            tExit = min(tExit, clipTb);
-                        }
-                        if (tExit <= tEnter) {
-                            discard;
-                        }
-                    }
-                }
-
-                // Distribute the same integration budget along the visible chord. More
-                // samples near the lamp resolve the rapid change of shadow UV (1/axial).
-                float span = tExit - tEnter;
-                float slope = dot(rayDir, uAxis);
-                float start = dot(camOrigin - uApex, uAxis) + slope * tEnter;
-                float end = start + slope * span;
-                float ratio = sqrt((max(start, 0.0) + 1.0) / (max(end, 0.0) + 1.0));
-                float prev = tEnter;
-                vec3 origin = camOrigin - uApex;
-                vec4 left = vec4(1.0);
-                if (uHasOcclusion != 0) left = beamVisibility(origin + tEnter * rayDir, tScene - tEnter, false);
-                vec3 accum = vec3(0.0);
-
-                // Cluster near both ends when looking along the axis. A continuous
-                // warp avoids a visible ring where a discrete sample mode would switch.
-                float cluster = smoothstep(0.15, 0.85, abs(slope));
-                const int intervals = 10;
-                for (int k = 0; k < intervals; k++) {
-                    float s = float(k + 1) / float(intervals);
-                    s = mix(s, smoothstep(0.0, 1.0, s), cluster);
-                    float next = k == intervals - 1 ? tExit : tEnter + span * (s * ratio / mix(1.0, ratio, s));
-                    float dt = next - prev;
-                    float t = prev + 0.5 * dt;
-                    vec3 tint = vec3(1.0);
-                    float occMask = smoothstep(0.0, uSoftDepth, tScene - t);
-                    if (uHasOcclusion != 0) {
-                        vec4 right = beamVisibility(origin + next * rayDir, tScene - next, false);
-                        vec4 integrated = intervalVisibility(origin, rayDir, tScene, prev, next, left, right);
-                        left = right;
-                        occMask = integrated.a;
-                        tint = integrated.rgb / max(occMask, 1.0e-6);
-                    }
-                    prev = next;
-                    if (occMask <= 0.0) continue;
-                    vec3 p = camOrigin + t * rayDir;
-                    vec3 rel = p - uApex;
-                    float axial = dot(rel, uAxis);
-                    if (axial < axialMin + 1.0e-4) {
-                        continue;
-                    }
-                    vec3 perp = rel - uAxis * axial;
-                    float maxR = max(uTanHalf * axial, 1.0e-4);
-                    float ux = dot(perp, uSide) / maxR;
-                    float uy = dot(perp, uSide2) / (maxR * max(uAspectY, 0.25));
-                    float rNorm = length(vec2(ux, uy));
-                    if (rNorm >= 1.0) {
-                        continue;
-                    }
-
-                    // ---- natural white -> cool rim, vivid stained-glass hues ----
-                    float tintPeak = max(max(tint.r, tint.g), tint.b);
-                    float tintMin = min(min(tint.r, tint.g), tint.b);
-                    float tintSat = (tintPeak - tintMin) / max(tintPeak, 1.0e-4);
-                    vec3 warmWhite = vec3(1.0, 0.96, 0.87);
-                    vec3 rimWhite = vec3(0.88, 0.93, 1.0);
-                    vec3 naturalWhite = mix(warmWhite, rimWhite, smoothstep(0.0, 1.0, rNorm));
-                    float isTinted = max(smoothstep(0.08, 0.40, tintSat), 1.0 - smoothstep(0.65, 0.92, tintPeak));
-                    tint = mix(naturalWhite, tint, isTinted);
-                    tint *= uBaseColor;
-
-                    // ---- underwater volumetric scattering + animated caustic curtain ----
-                    bool inWater = (uHasVoxelGrid != 0)
-                            ? (sampleWorldVoxel(p) == 19)
-                            : (uBeamUnderwater != 0);
-                    float waterBoost = 1.0;
-                    // Distance budget is anchored at the lamp mouth plane (uAxialOrigin), NOT
-                    // at the extended cone-tail bound uAxialStart: otherwise the virtual tail
-                    // behind a tilted water/glass mouth would restart the axial falloff.
-                    float distFromStart = max(axial - axialOrigin, 0.0);
-                    if (inWater) {
-                        float waterDepth = distFromStart;
-                        float waterExtinction = exp(-0.032 * waterDepth);
-                        tint = mix(tint, tint * vec3(0.62, 0.94, 1.00), 0.45);
-                        waterBoost = uWaterScatterBoost * waterExtinction
-                                * waterCausticCurtain(p + uCamWorld);
-                    }
-
-                    // ---- crisp spotlight rim: full core, clean feathered edge ----
-                    float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
-                    if (uGlassInterior != 0) {
-                        // Optical glass interior: slightly tighter, cool-crystal clarity.
-                        tint = mix(tint, tint * vec3(0.88, 0.97, 1.05), 0.35);
-                        edgeStart = clamp(edgeStart + 0.08, 0.30, 0.94);
-                    }
-                    float rim = 1.0 - smoothstep(edgeStart, 1.0, rNorm);
-                    float core = 0.76 + 0.24 * (1.0 - rNorm * rNorm);
-                    float radial = rim * core;
-
-                    // Seamless axial attenuation across refracted/reflected interfaces:
-                    // continue the ORIGINAL lamp's distance budget with zero brightness jump.
-                    float trueDist = uAxialPathOffset + distFromStart;
-                    float u = clamp(trueDist / max(uTotalRange, 1.0), 0.0, 1.0);
-                    float muzzleFade = (uAxialPathOffset > 0.01) ? 1.0 : smoothstep(0.0, 0.025, u);
-                    float axialFalloff = muzzleFade * pow(1.0 - u, 1.55);
-
-                    // Sectional flux normalisation using the effective elliptical radius:
-                    // a grazing stretched cone must not boost its own brightness.
-                    float effR = maxR * sqrt(max(uAspectY, 0.25));
-                    float spreadNorm = 1.0 / max(0.85, 0.55 + effR * 0.55);
-
-                    accum += tint * radial * axialFalloff * occMask * dt * spreadNorm * waterBoost;
-                }
-
-                float norm = (uNormOverride > 0.01) ? uNormOverride : max(0.45, uTanHalf * 2.5 + 0.35);
-                vec3 radiance = accum * (uBrightness / norm) * uIntensity;
-
-                // Fade only the low-saturation haze towards the fog colour.
-                float peak = max(max(radiance.r, radiance.g), radiance.b);
-                float minc = min(min(radiance.r, radiance.g), radiance.b);
-                float saturation = (peak - minc) / max(peak, 1.0e-4);
-                radiance = mix(radiance, uFogColor * peak, 0.10 * (1.0 - saturation));
-
-                // ---- Beer-Lambert transmission cap ----
-                // Underwater beams stay translucent/crystal-clear so the riverbed and
-                // caustic filaments remain visible through the water column.
-                float beamOpacity = (uBeamUnderwater != 0)
-                        ? min(uMaxOpacity * 0.68, 0.42)
-                        : uMaxOpacity;
-                if (uGlassInterior != 0) {
-                    // Match air-beam opacity closely so glass walls don't show a dark grey dip.
-                    beamOpacity = uMaxOpacity * 0.92;
-                }
-                vec3 beamOut = (1.0 - exp(-radiance)) * beamOpacity;
-
-                // ---- deferred spotlight surface illumination ----
-                // Reuses the exact same G x G occlusion / stained-glass map that was
-                // just baked for this beam (GPU 3D voxel DDA by default).
-                vec3 litDelta = vec3(0.0);
-                if (uMirrorPass == 0 && uSurfaceLightEnabled != 0 && !isSky
-                        && (uHasClipPlane == 0
-                            || dot(pSurf, uClipPlane.xyz) + uClipPlane.w >= 0.0)
-                        && (uHasClipPlane2 == 0
-                            || dot(pSurf, uClipPlane2.xyz) + uClipPlane2.w >= -0.22)) {
-                    vec3 relSurf = pSurf - uApex;
-                    float axialSurf = dot(relSurf, uAxis);
-                    if (axialSurf > axialMin + 0.08 && axialSurf < uConeLen) {
-                        vec3 perpSurf = relSurf - uAxis * axialSurf;
-                        float maxRSurf = max(uTanHalf * axialSurf, 1.0e-4);
-                        float uxSurf = dot(perpSurf, uSide) / maxRSurf;
-                        float uySurf = dot(perpSurf, uSide2)
-                                / (maxRSurf * max(uAspectY, 0.25));
-                        float rNormSurf = length(vec2(uxSurf, uySurf));
-                        if (rNormSurf < 1.0) {
-                            vec2 occUv = vec2(uxSurf, uySurf) * 0.5 + 0.5;
-                            float shadowVis = 1.0;
-                            vec3 spotTint = uBaseColor;
-                            if (uHasOcclusion != 0) {
-                                // Voxel-sized tolerance: the lit wall/entity front sits at
-                                // axialSurf ~= occ.r, so bias the shadow test outward;
-                                // 4x4 Cubic B-Spline smooths both stained-glass colors and
-                                // cast shadows without any NO_CROSSING = 1e6 stair-stepping.
-                                float shadowBias = 0.85;
-                                vec3 rawTint;
-                                sampleOccSmoothSurface(occUv, axialSurf, shadowBias, shadowVis, rawTint);
-                                spotTint = rawTint * uBaseColor;
-                            }
-
-                            // Refracted/reflected wide-mouth beams illuminate the whole underwater
-                            // footprint evenly using their parallel axis instead of a single point.
-                            vec3 toLight = (uAxialPathOffset > 0.01)
-                                    ? -uAxis
-                                    : normalize(uWorldOriginCamRel - pSurf);
-                            // On silhouette edges (e.g. small entities / player limbs) where
-                            // 2x2 depth derivatives span a cliff, fall back to a gentle front-lit
-                            // factor instead of dropping the whole pixel to black.
-                            float ndotl = surfaceOk
-                                    ? max(0.0, dot(nSurf, toLight))
-                                    : (0.45 * shadowVis);
-                            float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
-                            // A focused centre over a broad feathered spill, independent of the fog rim.
-                            float focus = exp(-rNormSurf * rNormSurf * mix(4.5, 2.8, edgeStart));
-                            float rimSpot = (0.42 + 0.78 * focus)
-                                    * (1.0 - smoothstep(0.24 * edgeStart, 1.0, rNormSurf));
-                            float trueSurfDist = uAxialPathOffset + max(axialSurf - axialOrigin, 0.0);
-                            float uSurf = clamp(trueSurfDist / max(uTotalRange, 1.0), 0.0, 1.0);
-                            float distAtten = (1.0 - smoothstep(0.0, 1.0, uSurf))
-                                    / (1.0 + 0.0016 * trueSurfDist * trueSurfDist);
-                            float spotEnergy = ndotl * rimSpot * distAtten * shadowVis * uBrightness;
-                            // ---- animated underwater caustics on riverbeds / sea floors ----
-                            bool surfInWater = (uBeamUnderwater != 0)
-                                    || (sampleWorldVoxel(pSurf + nSurf * 0.15) == 19);
-                            if (surfInWater) {
-                                float causticWeb = 0.55 + 1.15 * waterCaustics(pSurf + uCamWorld);
-                                spotTint = mix(spotTint, spotTint * vec3(0.74, 0.96, 1.00), 0.50);
-                                spotEnergy *= 1.35 * causticWeb;
-                            }
-                            vec3 spotLight = spotTint * spotEnergy * uSurfaceLightIntensity;
-
-                            // Chromatic albedo illumination: recover the surface's true hue even in
-                            // dark nighttime scenes so players, mobs, grass, and blocks light up in
-                            // their OWN real colours instead of washing out to flat white.
-                            vec3 sceneCol = texture(uSceneColor, screenUv).rgb;
-                            float sceneLuma = max(dot(sceneCol, vec3(0.2126, 0.7152, 0.0722)), 1.0e-4);
-                            float night = 1.0 - smoothstep(0.035, 0.36, sceneLuma);
-                            vec3 response = mix(sceneCol, sqrt(max(sceneCol, vec3(0.0))), 0.68 * night);
-                            vec3 reflected = spotLight * (response * 2.45 + 0.018);
-                            float strongest = max(reflected.r, max(reflected.g, reflected.b));
-                            litDelta = uHdrCapture ? reflected : reflected / (1.0 + 0.94 * strongest);
-                        }
-                    }
-                }
-
-                if (uHdrCapture) {
-                    vec3 light = radiance * beamOpacity + litDelta * 0.85;
-                    if (uMirrorPass != 0) light *= mirror.a;
-                    fragColor = vec4(max(light, vec3(0.0)), 0.0);
-                    return;
-                }
-                // Screen-blend safe composition of the volumetric beam and the spot.
-                litDelta = min(litDelta * 0.85, vec3(0.985));
-                vec3 finalOut = 1.0 - (1.0 - beamOut) * (1.0 - litDelta);
-                if (uMirrorPass != 0) finalOut *= mirror.a;
-                if (max(max(finalOut.r, finalOut.g), finalOut.b) < 1.0e-4) {
-                    discard;
-                }
-                fragColor = vec4(finalOut, 0.0);
-            }
-            """;
+    private static final String FRAGMENT_SHADER = ShaderSource.load("beam/volume.fsh");
 
     private int program = -1;
     private int vao = -1;
@@ -842,7 +99,19 @@ public final class VolumetricBeamRenderer {
     private boolean failed;
 
     /** Round 2A：GPU 3D 体素滑窗 + GPU DDA 遮挡烘焙 Pass。 */
-    private final GpuVoxelGrid voxelGrid = new GpuVoxelGrid();
+    private final GpuVoxelGrid voxelGrid;
+    private final boolean ownsGrid;
+
+    public VolumetricBeamRenderer() {
+        voxelGrid = new GpuVoxelGrid();
+        ownsGrid = true;
+    }
+
+    VolumetricBeamRenderer(GpuVoxelGrid sharedGrid) {
+        voxelGrid = sharedGrid;
+        ownsGrid = false;
+    }
+
     private final GpuBeamOcclusionPass gpuOcclusion = new GpuBeamOcclusionPass();
     /** v1.11.0: true 3D articulated entity model light-space shadow map. */
     private final EntityModelShadowPass entityShadowPass = new EntityModelShadowPass();
@@ -868,7 +137,8 @@ public final class VolumetricBeamRenderer {
     private int uniformAxisScaled = -1;
     // Fragment shader uniforms
     private int uniformSceneDepth = -1;
-    private int uniformMirrorPass, uniformMirrorData, uniformHdrCapture;
+    private final MirrorTiles mirrorTiles = new MirrorTiles();
+    private int uniformMirrorPass, uniformMirrorData, uniformMirrorTiles, uniformHdrCapture;
     private int uniformFullDepth = -1;
     private int uniformPromoteFullDepth = -1;
     private int uniformVoxelTex = -1;
@@ -948,6 +218,7 @@ public final class VolumetricBeamRenderer {
             uniformMirrorPass = GlStateManager._glGetUniformLocation(program, "uMirrorPass");
             uniformHdrCapture = GlStateManager._glGetUniformLocation(program, "uHdrCapture");
             uniformMirrorData = GlStateManager._glGetUniformLocation(program, "uMirrorData");
+            uniformMirrorTiles = GlStateManager._glGetUniformLocation(program, "uMirrorTiles");
             uniformFullDepth = GlStateManager._glGetUniformLocation(program, "uFullDepth");
             uniformPromoteFullDepth = GlStateManager._glGetUniformLocation(program, "uPromoteFullDepth");
             uniformVoxelTex = GlStateManager._glGetUniformLocation(program, "uVoxelTex");
@@ -1158,13 +429,7 @@ public final class VolumetricBeamRenderer {
 
     /** 每帧在主渲染前按需更新一次 3D 环绕体素滑窗。 */
     public void syncVoxelGrid(Minecraft minecraft) {
-        if (minecraft == null || minecraft.level == null || minecraft.player == null) {
-            return;
-        }
-        if (voxelGrid.ensureInitialized()) {
-            voxelGrid.update(minecraft.level, minecraft.player.getX(),
-                    minecraft.player.getY(), minecraft.player.getZ());
-        }
+        voxelGrid.sync(minecraft);
     }
 
     /** 在 final pass 之后绘制本帧全部光束。无候选时立即返回（零 GPU 开销）。 */
@@ -1173,40 +438,43 @@ public final class VolumetricBeamRenderer {
         if (candidates.isEmpty() || pipeline == null || renderTargets == null) {
             return;
         }
-        if (!IrisAddonConfig.beamEnabled()) {
+        try {
+            renderCandidates(pipeline, renderTargets, candidates);
+        } finally {
             VolumetricBeamCollector.clear();
+        }
+    }
+
+    void renderCandidates(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets,
+                          List<VolumetricBeam> candidates) {
+        if (candidates.isEmpty()) return;
+        if (!IrisAddonConfig.beamEnabled()) {
             return;
         }
         if (!ensureInitialized()) {
-            VolumetricBeamCollector.clear();
             return;
         }
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || minecraft.gameRenderer == null) {
-            VolumetricBeamCollector.clear();
             return;
         }
         RenderTarget mainTarget = minecraft.gameRenderer.mainRenderTarget();
         Camera camera = minecraft.gameRenderer.mainCamera();
         if (mainTarget == null || camera == null) {
-            VolumetricBeamCollector.clear();
             return;
         }
         int width = mainTarget.width;
         int height = mainTarget.height;
         if (width <= 0 || height <= 0) {
-            VolumetricBeamCollector.clear();
             return;
         }
         RenderTargets targets = IrisPipelineAccess.renderTargets(pipeline);
         if (targets == null) {
-            VolumetricBeamCollector.clear();
             return;
         }
         GpuTexture depthTexture = selectDepthTexture(targets);
         if (!(depthTexture instanceof GlTexture glDepth) || glDepth.glId() <= 0) {
             logDepthUnavailable("深度纹理不可用: " + IrisPipelineAccess.describeTexture(depthTexture));
-            VolumetricBeamCollector.clear();
             return;
         }
         int depthId = glDepth.glId();
@@ -1235,7 +503,6 @@ public final class VolumetricBeamRenderer {
             inverseProjection = new Matrix4f(projection).invert();
         } catch (Throwable throwable) {
             LOGGER.warn("VolumetricBeamRenderer: 投影矩阵不可逆", throwable);
-            VolumetricBeamCollector.clear();
             return;
         }
         Matrix4f viewMatrix = IrisPipelineAccess.viewMatrix(camera);
@@ -1255,11 +522,12 @@ public final class VolumetricBeamRenderer {
         int previousFramebuffer = GlStateManager._getInteger(GL30.GL_FRAMEBUFFER_BINDING);
         GlFramebuffer screenTarget = renderTargets.screenFramebuffer();
         if (screenTarget == null) {
-            VolumetricBeamCollector.clear();
             return;
         }
         int drawnBeams = 0;
         int mirror = 0;
+        int tileCount = 0;
+        int previousTileTexture = -1;
         try {
             ensureOcclusionTextures(IrisAddonConfig.beamGridSize());
             boolean entityDepthAuthoritative = false;
@@ -1319,6 +587,13 @@ public final class VolumetricBeamRenderer {
 
             mirror = mirrorTexture(pipeline, targets, width, height);
             if (mirror > 0) bindTextureUnit(GL13.GL_TEXTURE9, mirror);
+            if (mirror > 0 && candidates.size() >= 6 && !HdrLightCapture.active()) {
+                GlStateManager._activeTexture(GL13.GL_TEXTURE10);
+                previousTileTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+                tileCount = mirrorTiles.prepare(width, height, vao);
+                IrisPipelineAccess.forceBindFramebuffer(screenTarget);
+                GlStateManager._viewport(0, 0, width, height);
+            }
             beginBeamState();
             GlStateManager._glBindVertexArray(vao);
             GlStateManager._glUseProgram(program);
@@ -1338,6 +613,7 @@ public final class VolumetricBeamRenderer {
             }
             GL20.glUniform1i(uniformMirrorPass, 0);
             GL20.glUniform1i(uniformMirrorData, 9);
+            GL20.glUniform1i(uniformMirrorTiles, 10);
             GL20.glUniform1i(uniformVoxelTex, 5);
             GL20.glUniform1i(uniformHasVoxelGrid, voxelReady ? 1 : 0);
             if (voxelReady) {
@@ -1418,10 +694,14 @@ public final class VolumetricBeamRenderer {
                 if (drawBeam(beam, eye, farPlane, gpuBaked)) {
                     drawnBeams++;
                     if (mirror > 0) {
-                        GL20.glUniform1i(uniformMirrorPass, 1);
+                        GL20.glUniform1i(uniformMirrorPass, tileCount > 0 ? 2 : 1);
                         try {
-                            GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
-                            HdrLightCapture.replay(uniformHdrCapture, 3);
+                            if (tileCount > 0) {
+                                GL31.glDrawArraysInstanced(GL11.GL_TRIANGLE_STRIP, 0, 4, tileCount);
+                            } else {
+                                GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
+                                HdrLightCapture.replay(uniformHdrCapture, 3);
+                            }
                         } finally {
                             GL20.glUniform1i(uniformMirrorPass, 0);
                         }
@@ -1477,6 +757,7 @@ public final class VolumetricBeamRenderer {
         } finally {
             voxelGrid.clearTraceSections();
             batch.clear();
+            if (previousTileTexture >= 0) bindTextureUnit(GL13.GL_TEXTURE10, previousTileTexture);
             if (mirror > 0) {
                 GlStateManager._activeTexture(GL13.GL_TEXTURE9);
                 GlStateManager._bindTexture(0);
@@ -1489,7 +770,6 @@ public final class VolumetricBeamRenderer {
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             GlStateManager._bindTexture(0);
             GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, previousFramebuffer);
-            VolumetricBeamCollector.clear();
         }
     }
 
@@ -1813,7 +1093,8 @@ public final class VolumetricBeamRenderer {
         gpuOcclusion.destroy();
         entityShadowPass.destroy();
         dynamicOptics.destroy();
-        voxelGrid.destroy();
+        mirrorTiles.destroy();
+        if (ownsGrid) voxelGrid.destroy();
         if (vbo != -1) {
             try {
                 GlStateManager._glDeleteBuffers(vbo);

@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 本帧飞机点光源候选队列（**无任何 {@code net.irisshaders.*} / {@code dev.flymetothemcoo.*} 依赖**）。
+ * 本帧载具、方块、展示实体和烟花的点光源候选队列（无 Iris / FlyMe 依赖）。
  *
  * <p>{@code VehicleLightRenderer$LightPass#submitFlare} 在 Iris 光影开启时不再把灯画成
  * 3D 平面圆片（那个圆片会被机翼/机身/垂尾硬裁切，出现半月形硬边），而是由
@@ -26,7 +26,7 @@ import java.util.List;
  */
 public final class IrisPointLightCollector {
     /**
-     * 一颗飞机灯。
+     * 一颗点光源。保留各版本构造器；内部调用用来源工厂明确指定光晕、星芒和尺寸策略。
      *
      * @param x,y,z          相机相对坐标（格）
      * @param axisX/Y/Z      世界空间朝向（单位向量，仅用于诊断与后续扩展）
@@ -43,7 +43,38 @@ public final class IrisPointLightCollector {
                              float r, float g, float b, float intensity,
                              float starburstWeight, boolean starburstOnly,
                              boolean applySizeThreshold,
-                             boolean areaLamp, long sourceId, boolean firework) {
+                              boolean areaLamp, long sourceId, boolean firework) {
+        static PointLight firework(long id, float x, float y, float z, float radius,
+                                   float r, float g, float b, float intensity, float star) {
+            return new PointLight(x, y, z, 0, 0, 1, radius, radius, r, g, b, intensity,
+                    star, false, false, false, id, true);
+        }
+
+        static PointLight display(long id, float x, float y, float z, float radius,
+                                  float r, float g, float b, float intensity) {
+            return new PointLight(x, y, z, 0, 0, 1, radius, radius, r, g, b, intensity,
+                    1, true, true, false, id);
+        }
+
+        static PointLight world(long id, float x, float y, float z, float radius,
+                                float r, float g, float b, float intensity, float star) {
+            return new PointLight(x, y, z, 0, 1, 0, radius, radius, r, g, b, intensity,
+                    star, false, true, false, id);
+        }
+
+        static PointLight vehicle(long id, float x, float y, float z, float axisX, float axisY, float axisZ,
+                                  float halfWidth, float halfHeight, float r, float g, float b,
+                                  float intensity, float star, boolean areaLamp) {
+            return new PointLight(x, y, z, axisX, axisY, axisZ, halfWidth, halfHeight, r, g, b,
+                    intensity, star, false, false, areaLamp, id);
+        }
+
+        ClairHdrApiV2.Kind kind() {
+            if (firework) return ClairHdrApiV2.Kind.FIREWORK;
+            if (starburstOnly) return ClairHdrApiV2.Kind.DISPLAY;
+            return applySizeThreshold ? ClairHdrApiV2.Kind.WORLD : ClairHdrApiV2.Kind.VEHICLE;
+        }
+
         public PointLight(float x, float y, float z, float axisX, float axisY, float axisZ,
                           float halfWidth, float halfHeight, float r, float g, float b, float intensity,
                           float starburstWeight, boolean starburstOnly, boolean applySizeThreshold,

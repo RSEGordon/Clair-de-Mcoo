@@ -1,5 +1,7 @@
 package dev.mcoo.irisaddon;
 
+import dev.mcoo.irisaddon.graphics.ShaderSource;
+
 import com.mojang.blaze3d.opengl.GlStateManager;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.*;
@@ -9,30 +11,8 @@ import java.nio.FloatBuffer;
 
 /** Private copy of opaque depth with the camera-facing entity silhouettes added once per frame. */
 final class BeamSceneDepth {
-    private static final String VERTEX = """
-            #version 330 core
-            layout(location=0) in vec3 aPosition;
-            uniform mat4 uViewProj;
-            uniform int uCopy;
-            uniform int uReverse;
-            void main() {
-                if (uCopy != 0) {
-                    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
-                    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-                } else {
-                    gl_Position = uViewProj * vec4(aPosition, 1.0);
-                    if (uReverse != 0) gl_Position.z = -gl_Position.z;
-                }
-            }
-            """;
-    private static final String FRAGMENT = """
-            #version 330 core
-            uniform sampler2D uOpaque;
-            uniform int uCopy;
-            void main() {
-                gl_FragDepth = uCopy != 0 ? texelFetch(uOpaque, ivec2(gl_FragCoord.xy), 0).r : gl_FragCoord.z;
-            }
-            """;
+    private static final String VERTEX = ShaderSource.load("beam/depth.vsh");
+    private static final String FRAGMENT = ShaderSource.load("beam/depth.fsh");
     private int program, fbo, depth, width, height, uCopy, uReverse, uViewProj;
     private boolean failed;
     private final float[] matrix = new float[16];

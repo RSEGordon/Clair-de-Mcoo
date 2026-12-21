@@ -1,0 +1,78 @@
+package dev.mcoo.irisaddon.config;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+
+/** Parser for the existing UTF-8 key=value format, including legacy boolean spellings. */
+public final class ConfigValues {
+    private ConfigValues() {}
+
+    public static Map<String, String> read(Path path) throws IOException {
+        // Case-insensitive keys: the *.properties writer uses camelCase (beam.occlusionMode,
+        // starburst.apertureBlades, ...), while hand-edited files may use any case.
+        Map<String, String> values = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (String line : Files.readAllLines(path, StandardCharsets.UTF_8)) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")) {
+                continue;
+            }
+            int split = trimmed.indexOf('=');
+            if (split <= 0) {
+                continue;
+            }
+            values.put(trimmed.substring(0, split).trim(),
+                    trimmed.substring(split + 1).trim());
+        }
+        return values;
+    }
+
+    public static boolean parseOcclusionMode(String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        String value = raw.trim().toLowerCase(Locale.ROOT);
+        if ("gpu".equals(value)) {
+            return true;
+        }
+        if ("cpu".equals(value)) {
+            return false;
+        }
+        return fallback;
+    }
+
+    public static boolean parseBoolean(String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        if ("true".equalsIgnoreCase(raw) || "1".equals(raw) || "yes".equalsIgnoreCase(raw)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(raw) || "0".equals(raw) || "no".equalsIgnoreCase(raw)) {
+            return false;
+        }
+        return fallback;
+    }
+
+    public static float parseFloat(String raw, float fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Float.parseFloat(raw);
+        } catch (NumberFormatException exception) {
+            return fallback;
+        }
+    }
+
+    public static float clamp(float value, float min, float max, float fallback) {
+        if (!Float.isFinite(value)) {
+            return fallback;
+        }
+        return Math.max(min, Math.min(max, value));
+    }
+}

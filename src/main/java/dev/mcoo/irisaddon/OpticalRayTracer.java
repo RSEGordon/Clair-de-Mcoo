@@ -757,6 +757,7 @@ final class OpticalRayTracer {
         int rayCount;
         float invSqrtRays;
         float radiusScale;
+        float transmissionWeight;
         int ignoreRoot;
         float globalScale;
         float beamBrightness;
@@ -780,6 +781,7 @@ final class OpticalRayTracer {
         boolean glassTinted;
         int rayIndex;
         float weight;
+        float primaryShare;
         boolean freeStart;
     }
 
@@ -797,6 +799,9 @@ final class OpticalRayTracer {
     }
 
     private void traceSingleState(TraceContext c, RayState s, ArrayDeque<RayState> stack) {
+        // Only the shared, straight portion is also drawn by the primary cone.
+        // Reflections, prism exits and TIR start independent paths at full weight.
+        c.transmissionWeight = 1.0f - s.primaryShare;
         double ox = s.ox;
         double oy = s.oy;
         double oz = s.oz;
@@ -982,12 +987,10 @@ final class OpticalRayTracer {
                 if (bounce >= MAX_BOUNCES) {
                     return;
                 }
-                // Match GpuBeamOcclusionPass primary cut rule: straight-on AIR->GLASS (cosI >= 0.985)
-                // stays on the 65,536-ray primary cone (bounce == 0) so straight windows keep full
-                // Beacon coloring & crisp shadows, while still accumulating tint for downstream water/mirrors!
+                // Match beam/occlusion.fsh. Only the fully straight core skips secondary emission.
                 double cosEntry = clamp(-(dx * nx + dy * ny + dz * nz), 0.0, 1.0);
                 int nextBounce = bounce + 1;
-                if (bounce == 0 && !inWater && !inGlass && nextGlass && cosEntry >= 0.985) {
+                if (bounce == 0 && !inWater && !inGlass && nextGlass && cosEntry >= 0.997) {
                     nextBounce = 0;
                 }
                 boolean continueAfter = pushTransition(c, stack, s, dx, dy, dz,
@@ -1029,6 +1032,7 @@ final class OpticalRayTracer {
                             nr, ng, nb, energy, bounce, inWater, inGlass,
                             glassNx, glassNy, glassNz, hadGlassTir, true,
                             s.rayIndex, s.weight, false);
+                    ns.primaryShare = s.primaryShare;
                     stack.addLast(ns);
                     return;
                 }
@@ -1207,6 +1211,10 @@ final class OpticalRayTracer {
                     nr, ng, nb, (float) (energy * (1.0 - fresnel)), nextBounce,
                     false, true, (float) nx, (float) ny, (float) nz,
                     false, newTinted, s.rayIndex, s.weight, false);
+            if (!inWater && nextBounce > 0 && (s.bounce == 0 || s.primaryShare > 0)) {
+                float share = (float) smoothstep01(0.955, 0.997, cosI);
+                inside.primaryShare = s.bounce == 0 ? share : Math.min(s.primaryShare, share);
+            }
             stack.addLast(inside);
             // Front-face Fresnel reflection (air side only): nudge strictly along +normal.
             double incidenceDeg = Math.toDegrees(Math.acos(clamp(cosI, 0.0, 1.0)));
@@ -1289,6 +1297,7 @@ final class OpticalRayTracer {
                         cr, cg, cb, energy, airBounce,
                         false, false, 0.0f, 0.0f, 0.0f,
                         false, glassTinted, s.rayIndex, s.weight, false);
+                air.primaryShare = s.primaryShare;
                 stack.addLast(air);
                 return true;
             }
@@ -1481,7 +1490,7 @@ final class OpticalRayTracer {
                 c.tanHalf, c.startOffset);
         float rCap0 = capsuleRadius(c, pathStart);
         float rCap1 = capsuleRadius(c, pathEnd);
-        float scale = energy * weight * c.globalScale * spreadNorm / KERNEL_NORM;
+        float scale = energy * weight * c.transmissionWeight * c.globalScale * spreadNorm / KERNEL_NORM;
         float rr = clamp01(cr);
         float gg = clamp01(cg);
         float bb = clamp01(cb);
@@ -1522,7 +1531,7 @@ final class OpticalRayTracer {
         double atten = (1.0 - uSurf) / (1.0 + 0.0016 * pathEnd * pathEnd);
         float coneR = Math.max(0.16f, c.tanHalf * (float) (pathEnd - c.startOffset));
         float splatRadius = Math.max(0.14f * c.radiusScale, 2.35f * coneR * c.invSqrtRays);
-        float scale = energy * weight * c.beamBrightness
+        float scale = energy * weight * c.transmissionWeight * c.beamBrightness
                 * ndotl * (float) atten / SPLAT_NORM;
         if (scale <= 0.0f) {
             return;

@@ -1,4 +1,5 @@
 #version 330 core
+#include "optics/receiver.glsl"
 
 in vec2 vUV;
 layout(location = 0) out vec4 fragColor;
@@ -88,16 +89,8 @@ void main() {
     vec3 litDelta = vec3(0.0);
     if (uSurfaceLightEnabled != 0) {
         vec3 spotLight = rawSpot * uSurfaceLightIntensity;
-        vec3 sceneCol = texture(uSceneColor, uv).rgb;
-        float sceneLuma = max(dot(sceneCol, vec3(0.2126, 0.7152, 0.0722)), 1.0e-4);
-        vec3 surfaceTint = clamp(sceneCol / max(sceneLuma, 0.045),
-                vec3(0.0), vec3(2.2));
-        vec3 litColor = surfaceTint * max(sceneLuma, 0.075) * spotLight * 2.85;
-        litDelta = litColor + spotLight * 0.03;
-        if (!uHdrCapture) {
-            litDelta = litDelta / (1.0 + 0.55 * litDelta);
-            litDelta = min(litDelta * 0.85, vec3(0.985));
-        }
+        litDelta = spotResponse(texture(uSceneColor, uv).rgb, spotLight, uHdrCapture);
+        if (!uHdrCapture) litDelta *= 0.85;
     }
     if (uHdrCapture) {
         fragColor = vec4(max(radiance * uMaxOpacity + litDelta * 0.85, vec3(0.0)), 0.0);

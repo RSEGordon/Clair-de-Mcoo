@@ -1,5 +1,7 @@
 # Clair de Mcoo
 
+**4.0.1** 改善暗场射灯下的材质显色，平滑染色玻璃投影的圆形接缝，并修复旁观者相机遮挡光束的问题。[实机对照与技术说明](docs/spotlight-color.md)
+
 开发：[渲染入口、帧数据生命周期与回归检查](docs/render-pipeline.md) · [4.0.0 实机回归记录与截图](docs/verification-4.0.0.md)
 
 摄影模组接入：[HDR API v2（3.3.0 起）](docs/hdr-photography-v2.md) · [Java 调用示例](docs/examples/ClairPhotoBridgeV2.java) · [v1 光束接口](docs/hdr-photography-v1.md)。v2 可按帧订阅场景光、Bloom、星芒和光源可见度，场景层已包含 v1 光束。
@@ -82,7 +84,7 @@
 
 1. 保留官方原版 `mcoo-lights-client`（可选）与 `Iris 1.11.2+mc26.2` + `Sodium 0.9.1+mc26.2`；
 2. **可选**安装 HiOre `>= 26.52.57` 以启用实时配置面板与跨模组切换；不装 HiOre 时所有渲染功能照常工作；
-3. 将 `clair-de-mcoo-4.0.0+mc26.2.jar` 放入客户端 `mods/` 目录；`-sources.jar` 仅供开发使用；
+3. 将 `clair-de-mcoo-4.0.1+mc26.2.jar` 放入客户端 `mods/` 目录；`-sources.jar` 仅供开发使用；
 4. 无需服务端安装，不修改数据包与网络协议。
 
 ---

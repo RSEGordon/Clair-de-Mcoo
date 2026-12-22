@@ -1,4 +1,5 @@
 #version 330 core
+#include "optics/receiver.glsl"
 
 in vec3 vCamRelPos;
 out vec4 fragColor;
@@ -118,6 +119,11 @@ void evalOccTexel(ivec2 tc, ivec2 maxTc, float axial, float shadowLow, float sha
     ivec2 c = clamp(tc, ivec2(0), maxTc);
     vec4 occ = texelFetch(uOccCutTex, c, 0);
     vis = 1.0 - smoothstep(occ.r + shadowLow, occ.r + shadowHigh, axial);
+    // Keep full power upstream of the pane. The legacy CPU map always has a=1.
+    if (occ.a < 1.0) {
+        float split = texelFetch(uOccCol1Tex, c, 0).a;
+        vis *= mix(1.0, occ.a, smoothstep(split - 0.18, split + 0.18, axial));
+    }
     // Crossing distances are ordered. Only fetch a layer when it contributes.
     tint = vec3(1.0);
     if (axial <= occ.g - 0.18) return;
@@ -503,6 +509,10 @@ void main() {
     // samples near the lamp resolve the rapid change of shadow UV (1/axial).
     float span = tExit - tEnter;
     float slope = dot(rayDir, uAxis);
+    // Clear-air backscatter is weaker when looking down the beam from the lamp.
+    // Apply continuously along the chord, including beyond the footprint edge.
+    float airScatter = (uMirrorPass != 0 || uBeamUnderwater != 0 || uGlassInterior != 0)
+            ? 1.0 : 1.0 - 0.91 * smoothstep(0.03, 0.82, slope);
     float start = dot(camOrigin - uApex, uAxis) + slope * tEnter;
     float end = start + slope * span;
     float ratio = sqrt((max(start, 0.0) + 1.0) / (max(end, 0.0) + 1.0));
@@ -563,7 +573,7 @@ void main() {
         bool inWater = (uHasVoxelGrid != 0)
                 ? (sampleWorldVoxel(p) == 19)
                 : (uBeamUnderwater != 0);
-        float waterBoost = 1.0;
+        float scatter = airScatter;
         // Distance budget is anchored at the lamp mouth plane (uAxialOrigin), NOT
         // at the extended cone-tail bound uAxialStart: otherwise the virtual tail
         // behind a tilted water/glass mouth would restart the axial falloff.
@@ -572,7 +582,7 @@ void main() {
             float waterDepth = distFromStart;
             float waterExtinction = exp(-0.032 * waterDepth);
             tint = mix(tint, tint * vec3(0.62, 0.94, 1.00), 0.45);
-            waterBoost = uWaterScatterBoost * waterExtinction
+            scatter = uWaterScatterBoost * waterExtinction
                     * waterCausticCurtain(p + uCamWorld);
         }
 
@@ -599,7 +609,7 @@ void main() {
         float effR = maxR * sqrt(max(uAspectY, 0.25));
         float spreadNorm = 1.0 / max(0.85, 0.55 + effR * 0.55);
 
-        accum += tint * radial * axialFalloff * occMask * dt * spreadNorm * waterBoost;
+        accum += tint * radial * axialFalloff * occMask * dt * spreadNorm * scatter;
     }
 
     float norm = (uNormOverride > 0.01) ? uNormOverride : max(0.45, uTanHalf * 2.5 + 0.35);
@@ -687,16 +697,7 @@ void main() {
                 }
                 vec3 spotLight = spotTint * spotEnergy * uSurfaceLightIntensity;
 
-                // Chromatic albedo illumination: recover the surface's true hue even in
-                // dark nighttime scenes so players, mobs, grass, and blocks light up in
-                // their OWN real colours instead of washing out to flat white.
-                vec3 sceneCol = texture(uSceneColor, screenUv).rgb;
-                float sceneLuma = max(dot(sceneCol, vec3(0.2126, 0.7152, 0.0722)), 1.0e-4);
-                float night = 1.0 - smoothstep(0.035, 0.36, sceneLuma);
-                vec3 response = mix(sceneCol, sqrt(max(sceneCol, vec3(0.0))), 0.68 * night);
-                vec3 reflected = spotLight * (response * 2.45 + 0.018);
-                float strongest = max(reflected.r, max(reflected.g, reflected.b));
-                litDelta = uHdrCapture ? reflected : reflected / (1.0 + 0.94 * strongest);
+                litDelta = spotResponse(texture(uSceneColor, screenUv).rgb, spotLight, uHdrCapture);
             }
         }
     }

@@ -4,9 +4,17 @@ import java.io.IOException;
 import java.nio.file.Files;
 import dev.mcoo.irisaddon.ClairHdrApiV2.Kind;
 import dev.mcoo.irisaddon.IrisPointLightCollector.PointLight;
+import dev.mcoo.irisaddon.graphics.ShaderSource;
 
 final class CompatibilityChecks {
     static void run() throws IOException {
+        for (String path : new String[]{"beam/volume.fsh", "optics/composite.fsh"}) {
+            String source = ShaderSource.load(path);
+            if (!source.startsWith("#version") || source.contains("#include")
+                    || !source.contains("vec3 spotResponse(")) {
+                throw new AssertionError("Missing shared spotlight response in " + path);
+            }
+        }
         var rounds = new LightRounds(1152);
         var random = new java.util.Random(400);
         for (int count : new int[]{2048, 7000, 1537, 2400, 1600}) {

@@ -24,8 +24,8 @@ import org.slf4j.LoggerFactory;
  * <p>维护一个可复用的 {@code G×G} MRT FBO（{@code G = beam.gridSize}，默认 64，可选
  * 32 / 64 / 128；尺寸变化自动重建），3 个 {@code RGBA32F} 颜色附件：</p>
  * <ul>
- *   <li>{@code color0} ({@code uOccCutTex})：{@code (cut, cross0, cross1, 1.0)}；</li>
- *   <li>{@code color1} ({@code uOccCol1Tex})：{@code (col1.rgb, 1.0)}；</li>
+ *   <li>{@code color0} ({@code uOccCutTex})：{@code (cut, cross0, cross1, primaryShare)}；</li>
+ *   <li>{@code color1} ({@code uOccCol1Tex})：{@code (col1.rgb, splitDepth)}，主光束在此深度后与折射光路分摊能量；</li>
  *   <li>{@code color2} ({@code uOccCol2Tex})：{@code (col2.rgb, 1.0)}。</li>
  * </ul>
  *

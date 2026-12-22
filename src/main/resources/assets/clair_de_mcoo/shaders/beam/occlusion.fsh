@@ -231,6 +231,8 @@ void main() {
         (boundary.z - rayPos.z) / safeDir.z);
 
     float cut = uConeLen;
+    float primaryShare = 1.0;
+    float splitDepth = NO_CROSSING;
     float cross0 = NO_CROSSING;
     float cross1 = NO_CROSSING;
     vec3 color1 = vec3(1.0);
@@ -315,13 +317,8 @@ void main() {
         vec3 boundaryPos = rayPos + dir * tStep;
         int nextCode = sampleVoxel(nextCell);
 
-        // When refraction is enabled, DynamicOpticalRayPass renders all secondary
-        // bounced/refracted/rainbow rays (bounce >= 1). Here the 256x256 primary cone
-        // cuts per-pixel right at AIR<->WATER surfaces and oblique AIR->GLASS faces
-        // (cosI < 0.985, > ~10 deg) so:
-        //  - empty air around a 1x1 glass block keeps going 100% straight at 65,536 rays;
-        //  - uneven water shorelines cut per-pixel on the exact water surface;
-        //  - straight-on windows keep full 65,536-ray Beacon tinting & razor-sharp shadows!
+        // Share near-normal glass transmission with OpticalRayTracer. Water and
+        // non-parallel exits still terminate the straight path at the interface.
         if (uRefractionEnabled != 0) {
             vec3 faceNormal = vec3(
                 axis == 0 ? -float(stepDir.x) : 0.0,
@@ -346,16 +343,21 @@ void main() {
             }
             if (!curGlass && nxtGlass) {
                 float cosI = clamp(-dot(faceNormal, dir), 0.0, 1.0);
-                if (cosI < 0.985) {
+                float share = smoothstep(0.955, 0.997, cosI);
+                if (share <= 0.0) {
                     cut = uAxialOrigin + dot(boundaryPos - uWorldOrigin, uAxis);
                     break;
+                }
+                if (share < primaryShare) {
+                    splitDepth = uAxialOrigin + dot(boundaryPos - uWorldOrigin, uAxis);
+                    primaryShare = share;
                 }
             } else if (curGlass && !nxtGlass) {
                 // Exiting glass (e.g. side wall of a glass optical fiber / prism corner):
                 // cut the primary cone whenever exit is oblique (especially TIR > 41.8 deg)
                 // so light stays guided inside the glass fiber via DynamicOpticalRayPass!
                 float cosI = clamp(-dot(faceNormal, dir), 0.0, 1.0);
-                if (cosI < 0.985) {
+                if (cosI <= 0.955) {
                     cut = uAxialOrigin + dot(boundaryPos - uWorldOrigin, uAxis);
                     break;
                 }
@@ -406,7 +408,7 @@ void main() {
         }
     }
 
-    outCut = vec4(cut, cross0, cross1, 1.0);
-    outCol1 = vec4(glassLayers >= 1 ? liftBeaconColor(color1) : vec3(1.0), 1.0);
+    outCut = vec4(cut, cross0, cross1, primaryShare);
+    outCol1 = vec4(glassLayers >= 1 ? liftBeaconColor(color1) : vec3(1.0), splitDepth);
     outCol2 = vec4(glassLayers >= 2 ? liftBeaconColor(color2) : vec3(1.0), 1.0);
 }

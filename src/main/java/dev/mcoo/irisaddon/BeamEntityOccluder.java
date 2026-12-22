@@ -211,7 +211,8 @@ public final class BeamEntityOccluder {
     }
 
     static boolean isBeamOccluder(Entity entity, Vec3 origin, int ignoreRootEntityId, float partialTick) {
-        if (entity == null || entity.isRemoved()) {
+        // A spectator camera between the lamp and its subject has no visible body.
+        if (entity == null || entity.isRemoved() || entity.isSpectator()) {
             return false;
         }
         if (ignoreRootEntityId >= 0) {

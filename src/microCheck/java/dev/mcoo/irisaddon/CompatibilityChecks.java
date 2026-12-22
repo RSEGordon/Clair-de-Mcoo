@@ -8,6 +8,16 @@ import dev.mcoo.irisaddon.graphics.ShaderSource;
 
 final class CompatibilityChecks {
     static void run() throws IOException {
+        float previous = WorldLightFalloff.gain(32);
+        if (previous != 1f || WorldLightFalloff.gain(0) != 1f) throw new AssertionError("Nearby lamp gain");
+        for (int d=33; d<=WorldLightFalloff.RANGE; d++) {
+            float gain = WorldLightFalloff.gain(d);
+            if (!(gain >= 0 && gain < previous && previous - gain < .01f))
+                throw new AssertionError("Abrupt or increasing lamp gain at " + d);
+            previous = gain;
+        }
+        if (previous != 0 || WorldLightFalloff.gain(740) < .1f) throw new AssertionError("Voxy lamp range");
+        System.out.println("World light distance and Voxy fade checks passed");
         var budget = new SparkBudget(768);
         boolean[] replaced = new boolean[768];
         for (int i=0; i<768; i++) budget.select(i, .1f, .7f);

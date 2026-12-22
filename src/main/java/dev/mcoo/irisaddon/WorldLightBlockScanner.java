@@ -203,7 +203,10 @@ public final class WorldLightBlockScanner {
 
             float norm = Math.max(0.0F, Math.min(1.0F, (bl.emission - minB + 1.0F) / denom));
             // 柔和自然的光晕强度（不刺眼、不抢飞机强航行灯风头）
-            float haloIntensity = (0.36F + 0.42F * norm) * nightBoost * visibility;
+            // Use actual range, not view-space Z: rotating the camera must not
+            // brighten lamps at the edges. Both HDR and screen consume this once.
+            float haloIntensity = (0.36F + 0.42F * norm) * nightBoost * visibility
+                    * WorldLightFalloff.gain(dist);
             float starWeight = 0.75F + 0.25F * norm;
             // halfWidth/halfHeight 沿用与 BlockDisplay 一致的真实包围半径，直接进入共享阈值过滤！
             IrisPointLightCollector.add(IrisPointLightCollector.PointLight.world(bl.pos.asLong(),

@@ -38,7 +38,7 @@ public final class VoxyLights {
     private static volatile Vec3 camera;
     private static int scheduledFrame = -1;
     private static final int MAX_PENDING = 2048;
-    private static final int RANGE = 512;
+    private static final int RANGE = WorldLightFalloff.RANGE;
     private static final int SECTION_RANGE = RANGE + 28;
 
     // Vanilla sections are 16³, Voxy level zero is 32³. A loaded chunk can leave
@@ -266,14 +266,13 @@ public final class VoxyLights {
         }
     }
 
-    // Start at the rendered flame, not the cell centre. For nearby lamps only test
-    // the immediate surround, where the screen depth bias can hide thin occluders.
+    // Follow the line from the rendered flame to the camera even for loaded lamps:
+    // a roof can be farther than eight blocks from the source and absent in depthtex0.
     static boolean blocked(ClientLevel level, BlockPos pos, Vec3 source, Vec3 eye, boolean distant) {
         int x=pos.getX(), y=pos.getY(), z=pos.getZ();
         double dx=eye.x-source.x, dy=eye.y-source.y, dz=eye.z-source.z;
         double sx=1/Math.abs(dx), sy=1/Math.abs(dy), sz=1/Math.abs(dz);
         double tx=firstBoundary(source.x,x,dx), ty=firstBoundary(source.y,y,dy), tz=firstBoundary(source.z,z,dz);
-        double end = distant ? 1 : Math.min(1, 8 / source.distanceTo(eye));
         int cx=Integer.MIN_VALUE, cy=0, cz=0;
         Occluders cells=null;
         LevelChunk chunk=null;
@@ -281,7 +280,7 @@ public final class VoxyLights {
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         while(true) {
             double t=Math.min(tx,Math.min(ty,tz));
-            if(!(t<end)) return false;
+            if(!(t<1)) return false;
             if(tx==t){x+=dx>0?1:-1;tx+=sx;}
             if(ty==t){y+=dy>0?1:-1;ty+=sy;}
             if(tz==t){z+=dz>0?1:-1;tz+=sz;}

@@ -518,6 +518,13 @@ public final class IrisPointLightRenderer {
             if (!Float.isFinite(pixelsPerUnit) || pixelsPerUnit <= 0.0F) {
                 continue;
             }
+            // Reduce only the artificial radius floors; projected geometry already
+            // scales with perspective. Keep a few pixels for sub-pixel emitters.
+            float distanceSize = 1f;
+            if (worldBlock) {
+                double range = Math.sqrt(view4.x * view4.x + view4.y * view4.y + view4.z * view4.z);
+                distanceSize = (float) Math.sqrt(WorldLightFalloff.gain(range));
+            }
             float worldHalf = Math.max(light.halfWidth(), light.halfHeight());
             // 按 1080p 基准归一化屏幕直径，保证 1080p / 2K / 4K 屏的「最大屏幕尺寸」门槛一致！
             float screenDiameter1080 = 2.0F * worldHalf * pixelsPerUnit * (1080.0F / Math.max(1.0F, height));
@@ -545,7 +552,7 @@ public final class IrisPointLightRenderer {
             float baseRadiusY = clamp(light.halfHeight() * pixelsPerUnit * haloMult,
                     MIN_RADIUS_PX, maxRadius);
             if (worldBlock) {
-                float floor = pointWeight * clamp(height / 90f, 8f, 22f);
+                float floor = Math.max(3f, clamp(height / 90f, 8f, 22f) * distanceSize);
                 baseRadiusX = Math.max(baseRadiusX,floor);
                 baseRadiusY = Math.max(baseRadiusY,floor);
             } else if (light.firework()) {
@@ -568,6 +575,7 @@ public final class IrisPointLightRenderer {
                 // Keep a visible diffraction star even when the physical source is only a few px.
                 float minStarRadius = (starOnly || worldBlock)
                         ? STARBURST_MIN_RADIUS_PX : STARBURST_MIN_FLYME_RADIUS_PX;
+                if (worldBlock) minStarRadius *= distanceSize;
                 radiusX = Math.max(radiusX, minStarRadius);
                 radiusY = Math.max(radiusY, minStarRadius);
             }
@@ -581,6 +589,7 @@ public final class IrisPointLightRenderer {
                     quadRadiusX / Math.max(baseRadiusX, 1.0E-4F),
                     quadRadiusY / Math.max(baseRadiusY, 1.0E-4F));
             float rawStarWeight = allowStar ? light.starburstWeight() : 0.0F;
+            if (worldBlock) rawStarWeight *= distanceSize;
             if (worldBlock && worldHalf > IrisAddonConfig.starburstMaxWorldRadius()) rawStarWeight *= pointWeight;
             if (allowStar && !starOnly && !worldBlock && !light.firework()) {
                 // Directional flare attenuation can make a perfectly visible nav light very
@@ -615,7 +624,7 @@ public final class IrisPointLightRenderer {
     private int putQuad(int index, float ndcX, float ndcY, float ndcRadiusX, float ndcRadiusY,
                         IrisPointLightCollector.PointLight light, float opticalGain, float bulb, float viewDepth,
                         float centerU, float centerV, float worldHalf,
-                        float starburstWeight, float starburstOnly, float quadScale, float areaLamp) {
+                         float starburstWeight, float starburstOnly, float quadScale, float areaLamp) {
         for (float[] corner : CORNERS) {
             int i = index;
             vertices[i] = ndcX + corner[0] * ndcRadiusX;

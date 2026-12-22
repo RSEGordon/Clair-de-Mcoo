@@ -131,7 +131,14 @@ public final class IrisPointLightCollector {
     }
 
     static final int CAPACITY = 4096;
-    static int remainingCapacity() { return CAPACITY - CANDIDATES.size(); }
+    static int remainingCapacity() { return Math.max(0, CAPACITY - CANDIDATES.size()); }
+
+    // FireworkLights already bounds both lists. Append after world selection so a
+    // full airport cannot starve fireworks or lose runway lights on each burst.
+    static void appendFireworks(List<PointLight> flashes, List<PointLight> sparks) {
+        for (var light : flashes) CANDIDATES.add(light);
+        for (var light : sparks) CANDIDATES.add(light);
+    }
 
     static void addDisplay(PointLight light) {
         if (IrisAddonConfig.starburstEnabled()) add(light);

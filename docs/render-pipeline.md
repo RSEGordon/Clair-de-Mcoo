@@ -11,6 +11,12 @@
 5. 世界光源和烟花在点光源绘制前提交。尾焰、点光源、Bloom 各自的候选在最后一个使用者结束时清理。管线调用 `renderCandidates`；保留给独立调用方的 `render` 自行清理。
 6. `finally` 结束 HDR 帧并恢复 clip control。`PassTimings.mark(1..9)` 的对应关系用于对比历史性能日志。
 
+### 密集烟花
+
+`FireworkLights` 为每帧保留最多 16 次爆闪和 1536 颗火花。`SparkBudget` 优先保留寿命前半段的火花，再按亮度和粒子自身的稳定权重选择。这样先出现的烟花拖尾不会挤掉下一发的彩色火花。预算用尽时仍保留原版火花粒子。烟花在世界灯筛选之后追加，不占用载具、展示实体与世界灯的 4096 个常规名额。
+
+回归时开启 Ultra、AsyncParticles GPU 加速和 Particle Core，在夜空中相隔 11 tick 生成带拖尾的红色、蓝色大型球状烟花。第二发开始后 12 tick 同时检测两种 `FIREWORK` 来源，分别检查 HDR 场景光与星芒层。再用四发多色同时爆炸对照光晕、星芒和双关状态。只测试 `/particle firework` 无法覆盖拖尾挤占名额的情况。
+
 ## 改功能从哪里开始
 
 - 光束二次光路：`OpticalRayTracer` 负责 CPU 追踪、预算、缓存和打包数据；`optics/RayMath` 是数学计算；`DynamicOpticalRayPass` 保留原入口，负责上传、绘制和合成。

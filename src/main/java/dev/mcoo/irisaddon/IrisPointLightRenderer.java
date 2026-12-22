@@ -551,8 +551,8 @@ public final class IrisPointLightRenderer {
             } else if (light.firework()) {
                 float scale = Math.clamp(height / 1080f, .65f, 2f);
                 boolean flash = worldHalf >= 1;
-                baseRadiusX = baseRadiusY = clamp(worldHalf * pixelsPerUnit * 1.6f,
-                        (flash ? 28f : 9f) * scale, (flash ? 180f : 26f) * scale);
+                baseRadiusX = baseRadiusY = clamp(worldHalf * pixelsPerUnit * (flash ? 1.6f : 2.2f),
+                        (flash ? 28f : 13f) * scale, (flash ? 180f : 36f) * scale);
             }
             float bulb;
             if (starOnly) {

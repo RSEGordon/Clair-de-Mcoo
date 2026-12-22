@@ -8,6 +8,26 @@ import dev.mcoo.irisaddon.graphics.ShaderSource;
 
 final class CompatibilityChecks {
     static void run() throws IOException {
+        var budget = new SparkBudget(768);
+        boolean[] replaced = new boolean[768];
+        for (int i=0; i<768; i++) budget.select(i, .1f, .7f);
+        for (int i=0; i<768; i++) {
+            int slot = budget.select(1000+i, .3f, .2f);
+            if (slot < 0 || replaced[slot]) throw new AssertionError("Trail displaced a fresh spark");
+            replaced[slot] = true;
+        }
+        if (budget.select(0, .1f, .6f) >= 0) throw new AssertionError("Trail took a head slot");
+        budget.clear();
+        if (budget.select(1, .1f, .7f) != 0) throw new AssertionError("Spark budget leaked across frames");
+        IrisPointLightCollector.beginFrame();
+        var runway = PointLight.world(1, 0,0,0,.25f,1,1,1,1,1);
+        var fire = PointLight.firework(2, 0,0,0,.24f,1,0,0,1,1);
+        for (int i=0; i<IrisPointLightCollector.CAPACITY; i++) IrisPointLightCollector.add(runway);
+        IrisPointLightCollector.appendFireworks(java.util.List.of(), java.util.List.of(fire));
+        if (IrisPointLightCollector.remainingCapacity()!=0 || IrisPointLightCollector.candidates().getLast()!=fire)
+            throw new AssertionError("Full airport displaced fireworks");
+        IrisPointLightCollector.clear();
+        System.out.println("Firework trail, burst and full-airport checks passed");
         for (String path : new String[]{"beam/volume.fsh", "optics/composite.fsh"}) {
             String source = ShaderSource.load(path);
             if (!source.startsWith("#version") || source.contains("#include")

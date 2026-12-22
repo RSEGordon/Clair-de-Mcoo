@@ -1,5 +1,7 @@
 # Clair de Mcoo
 
+**4.0.2** 修复密集连发烟花时后续彩色火花缺少光晕和星芒的问题，并在 Voxy 远景遮挡数据就绪前暂缓显示对应灯光。[烟花对照](docs/evidence/v4.0.2/fireworks.jpg) · [远景遮挡对照](docs/evidence/v4.0.2/voxy.png)
+
 **4.0.1** 改善暗场射灯下的材质显色，平滑染色玻璃投影的圆形接缝，并修复旁观者相机遮挡光束的问题。[实机对照与技术说明](docs/spotlight-color.md)
 
 开发：[渲染入口、帧数据生命周期与回归检查](docs/render-pipeline.md) · [4.0.0 实机回归记录与截图](docs/verification-4.0.0.md)
@@ -84,7 +86,7 @@
 
 1. 保留官方原版 `mcoo-lights-client`（可选）与 `Iris 1.11.2+mc26.2` + `Sodium 0.9.1+mc26.2`；
 2. **可选**安装 HiOre `>= 26.52.57` 以启用实时配置面板与跨模组切换；不装 HiOre 时所有渲染功能照常工作；
-3. 将 `clair-de-mcoo-4.0.1+mc26.2.jar` 放入客户端 `mods/` 目录；`-sources.jar` 仅供开发使用；
+3. 将 `clair-de-mcoo-4.0.2+mc26.2.jar` 放入客户端 `mods/` 目录；`-sources.jar` 仅供开发使用；
 4. 无需服务端安装，不修改数据包与网络协议。
 
 ---

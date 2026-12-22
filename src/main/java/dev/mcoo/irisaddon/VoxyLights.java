@@ -20,9 +20,14 @@ public final class VoxyLights {
     // Share the old 1024 * 128 lamp budget across sections. A single facade may
     // occupy all 32 rows; truncating in Y-major mesh order erased its upper floors.
     private static final int MAX_LAMPS = 131072;
+    private static final int MAX_SECTIONS = 4096;
     private static int cachedLamps;
     private record Occluders(BitSet full, Short2ObjectOpenHashMap<VoxelShape> partial) {}
-    private static final Map<Section,Occluders> solids = new LinkedHashMap<>();
+    // A missing entry has never been tested (or was evicted). Only a completed
+    // level-zero lookup may declare an unobstructed section along a sightline.
+    private static final Occluders EMPTY = new Occluders(new BitSet(0), null);
+    private static final Map<Section,Occluders> solids = new LinkedHashMap<>(256, .75f, true);
+    private static final LinkedHashSet<Section> sightlines = new LinkedHashSet<>();
     private static volatile Object engine;
     private static volatile boolean failed;
     private static int frame = -1;
@@ -57,6 +62,7 @@ public final class VoxyLights {
         cache.clear();
         cachedLamps=0;
         solids.clear();
+        sightlines.clear();
         pending.clear();
         checked.clear();
         scheduledFrame = -1;
@@ -129,10 +135,14 @@ public final class VoxyLights {
         if (world==null || refinementFailed || scheduledFrame==frame || (worker!=null && !worker.isDone())) return;
         Section[] batch;
         synchronized(VoxyLights.class) {
-            if (pending.isEmpty()) return;
-            batch=new Section[Math.min(4,pending.size())];
-            var it=pending.iterator();
-            for(int i=0;i<batch.length;i++) { batch[i]=it.next(); it.remove(); }
+            if (pending.isEmpty() && sightlines.isEmpty()) return;
+            // Keep the existing four reads per frame. Reserve one for new lamps
+            // even when many visible lights are waiting for the same wall.
+            batch=new Section[Math.min(4,pending.size()+sightlines.size())];
+            for(int i=0;i<batch.length;i++) {
+                batch[i]=pending.isEmpty() || (i<3 && !sightlines.isEmpty())
+                        ? sightlines.removeFirst() : pending.removeFirst();
+            }
         }
         scheduledFrame=frame;
         worker=CompletableFuture.runAsync(() -> {
@@ -143,7 +153,14 @@ public final class VoxyLights {
                     if (eye.distanceToSqr(key.x*32+16,key.y*32+16,key.z*32+16)>SECTION_RANGE*SECTION_RANGE) continue;
                     long started = System.nanoTime();
                     Object section=acquire.invoke(world,0,key.x,key.y,key.z);
-                    if(section==null) continue;
+                    if(section==null) {
+                        // Voxy omits empty sections from storage. Never overwrite
+                        // a mesh that arrived while the storage lookup was running.
+                        synchronized (VoxyLights.class) {
+                            if (world==engine && !solids.containsKey(key)) publishOccluders(key, EMPTY);
+                        }
+                        continue;
+                    }
                     try {
                         long[] data=(long[])section.getClass().getMethod("_unsafeGetRawDataArray").invoke(section);
                         if (data.length==32768) capture(world,key,data,started);
@@ -193,20 +210,36 @@ public final class VoxyLights {
                 pending.remove(key);
                 checked.remove(key);
                 checked.put(key,System.nanoTime());
-                if (checked.size()>4096) checked.remove(checked.keySet().iterator().next());
-                solids.remove(key);
-                if(!solid.isEmpty() || partial != null) solids.put(key,new Occluders(solid,partial));
-                if(solids.size()>4096) solids.remove(solids.keySet().iterator().next());
+                if (checked.size()>MAX_SECTIONS) checked.remove(checked.keySet().iterator().next());
+                publishOccluders(key, solid.isEmpty() && partial == null ? EMPTY : new Occluders(solid,partial));
                 List<Lamp> previous = cache.remove(key);
                 if (previous != null) cachedLamps -= previous.size();
                 if (!lights.isEmpty()) {
                     cache.put(key,List.copyOf(lights));
                     cachedLamps += lights.size();
                 }
-                while (cache.size()>1024 || cachedLamps>MAX_LAMPS) {
+                // Keep sparse light sections for as long as the corresponding
+                // lookup history; otherwise cold mesh bursts evict visible lamps.
+                while (cache.size()>MAX_SECTIONS || cachedLamps>MAX_LAMPS) {
                     cachedLamps -= cache.remove(cache.keySet().iterator().next()).size();
                 }
             }
+    }
+
+    // Caller holds the cache lock. A newly generated mesh replaces even an empty result.
+    private static void publishOccluders(Section key, Occluders cells) {
+        sightlines.remove(key);
+        solids.put(key,cells);
+        if(solids.size()>MAX_SECTIONS) solids.remove(solids.keySet().iterator().next());
+    }
+
+    private static synchronized Occluders sightline(Section key) {
+        Occluders cells = solids.get(key);
+        if (cells == null && engine != null && !refinementFailed && sightlines.size() < MAX_PENDING) {
+            pending.remove(key);
+            sightlines.add(key);
+        }
+        return cells;
     }
 
     static void collect(ClientLevel level,Vec3 eye,BiConsumer<BlockPos,BlockState> submit) {
@@ -266,9 +299,10 @@ public final class VoxyLights {
                 if (!distant) continue;
                 if(cx!=(x>>5)||cy!=(y>>5)||cz!=(z>>5)) {
                     cx=x>>5; cy=y>>5; cz=z>>5;
-                    synchronized(VoxyLights.class) { cells=solids.get(new Section(cx,cy,cz)); }
+                    cells=sightline(new Section(cx,cy,cz));
+                    if (cells == null) return true; // visibility pending, retry on the next frame
                 }
-                if (cells == null) continue;
+                if (cells == EMPTY) continue;
                 int index = ((y&31)<<10)|((z&31)<<5)|(x&31);
                 if (cells.full.get(index)) return true;
                 if (cells.partial == null) continue;

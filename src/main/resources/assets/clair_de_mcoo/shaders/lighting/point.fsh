@@ -147,9 +147,10 @@ void main() {
     } else if (vAreaLamp < -0.5) {
         // Continuous flash and spark profiles, with no square sprite edge.
         float flash = step(1.0, vWorldHalf);
-        float flare = exp(-haloR2 * mix(9.0, 3.8, flash)) * windowH;
-        col = vividColor * flare * mix(0.78, 0.36, flash)
-            + mix(vividColor, vec3(1), 0.48) * core * mix(1.35, 0.75, flash);
+        // Keep a coloured shoulder outside the bright vanilla spark sprite.
+        float flare = exp(-haloR2 * mix(5.0, 3.8, flash)) * windowH;
+        col = vividColor * flare * mix(0.90, 0.36, flash)
+            + mix(vividColor, vec3(1), mix(0.12, 0.48, flash)) * core * mix(1.15, 0.75, flash);
     } else if (vStarburstOnly > 0.5) {
         // Bloom already draws the lamp's halo. The starburst quad is inflated for
         // the spike tips, so the tiny point core must use its own fixed falloff

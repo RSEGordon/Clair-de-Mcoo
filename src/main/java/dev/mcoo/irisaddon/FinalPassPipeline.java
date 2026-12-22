@@ -117,9 +117,14 @@ final class FinalPassPipeline {
         PassTimings.mark(6);
         try {
             WorldLightBlockScanner.collect(Minecraft.getInstance());
-            FireworkLights.submit();
         } catch (Throwable throwable) {
             logFailure("WorldLightBlockScanner", throwable);
+        }
+        try {
+            FireworkLights.submit();
+        } catch (Throwable throwable) {
+            FireworkLights.clear();
+            logFailure("FireworkLights", throwable);
         }
         PassTimings.mark(7);
         // Keep the compact Mach cells out of the isolated point-source starburst detector.

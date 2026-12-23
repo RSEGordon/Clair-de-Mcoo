@@ -14,6 +14,7 @@ import java.util.Map;
 import com.mojang.blaze3d.opengl.GlStateManager;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -212,11 +213,21 @@ public final class EntityModelShadowPass {
         var frustum = new org.joml.FrustumIntersection(transform);
         dataBuffer.clear();
         Entity observer = camera.entity();
+        // Iris already rasterized the vehicle's cutout materials, including the
+        // alpha-tested windshield. Replaying its untextured triangles here would
+        // close the windows. Keep the opaque depth and light-space shadows intact.
+        Entity cockpit = null;
+        if (observer != null && !camera.isDetached() && observer.isPassenger()
+                && FabricLoader.getInstance().isModLoaded("flymetothemcoo")) {
+            Entity vehicle = observer.getRootVehicle();
+            if (FlyMeLightBridge.isVehicleProxy(vehicle)) cockpit = vehicle;
+        }
         if (observer != null && camera.isDetached() && !observer.isInvisible()) appendVisible(observer);
         for (Entity entity : level.getEntities(observer, new AABB(eye, eye).inflate(96), e ->
                 (e instanceof net.minecraft.world.entity.LivingEntity || e.isVehicle()
                         || e instanceof net.minecraft.world.entity.vehicle.VehicleEntity)
                         && !e.isInvisible() && e.shouldRender(eye.x, eye.y, eye.z))) {
+            if (entity == cockpit) continue;
             AABB b = entity.getBoundingBox().inflate(0.75);
             if (frustum.testAab((float) (b.minX-captureOriginX), (float) (b.minY-captureOriginY),
                     (float) (b.minZ-captureOriginZ), (float) (b.maxX-captureOriginX),

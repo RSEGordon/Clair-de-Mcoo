@@ -77,14 +77,20 @@ public final class IrisAddonConfig {
     private static final String KEY_FLYME_GROUND_EFFECTS_ENABLED = "flyme.groundEffectsEnabled";
     private static final String KEY_HEADLIGHT_STEERING = "flyme.headlightSteering";
     private static final String KEY_HEADLIGHT_STEERING_ANGLE = "flyme.headlightSteeringAngle";
+    private static final String KEY_HEADLIGHT_INTENSITY = "flyme.headlightIntensity";
+    private static final String KEY_HEADLIGHT_SPREAD = "flyme.headlightSpread";
     private static final float DEFAULT_HEADLIGHT_ANGLE = 8f;
+    private static final float DEFAULT_HEADLIGHT_INTENSITY = 1.0f;
+    private static final float DEFAULT_HEADLIGHT_SPREAD = 1.0f;
     public static final float MAX_HEADLIGHT_ANGLE = 20f;
+    public static final float MAX_UNDERGLOW_INTENSITY = 4.0f;
     private static final String KEY_FLYME_SKID_ENABLED = "flyme.skidMarksEnabled";
     private static final String KEY_FLYME_TRACKS_ENABLED = "flyme.tireTracksEnabled";
     private static final String KEY_FLYME_SKID_INTENSITY = "flyme.skidIntensity";
     private static final String KEY_UNDERGLOW_SPREAD = "flyme.underglowSpread";
     private static final String KEY_UNDERGLOW_INTENSITY = "flyme.underglowIntensity";
     private static final float DEFAULT_UNDERGLOW_SPREAD = .65f;
+    private static final float DEFAULT_UNDERGLOW_INTENSITY = 1.50f;
     private static final String KEY_FLYME_SKID_LIFETIME = "flyme.skidLifetimeSec";
     private static final String KEY_FLYME_TIRE_SMOKE_INTENSITY = "flyme.tireSmokeIntensity";
     private static final String KEY_FLYME_TIRE_SMOKE_SPREAD = "flyme.tireSmokeSpread";
@@ -199,8 +205,10 @@ public final class IrisAddonConfig {
     private static volatile boolean flymeGroundEffectsEnabled = true;
     private static volatile boolean headlightSteering;
     private static volatile float headlightSteeringAngle = DEFAULT_HEADLIGHT_ANGLE;
+    private static volatile float headlightIntensity = DEFAULT_HEADLIGHT_INTENSITY;
+    private static volatile float headlightSpread = DEFAULT_HEADLIGHT_SPREAD;
     private static volatile float underglowSpread = DEFAULT_UNDERGLOW_SPREAD;
-    private static volatile float underglowIntensity = 1f;
+    private static volatile float underglowIntensity = DEFAULT_UNDERGLOW_INTENSITY;
     private static volatile boolean flymeSkidMarksEnabled = true;
     private static volatile boolean flymeTireTracksEnabled = true;
     private static volatile float flymeSkidIntensity = 1.0f;
@@ -710,6 +718,14 @@ public final class IrisAddonConfig {
     public static void setHeadlightSteeringAngle(float degrees) {
         headlightSteeringAngle = clamp(degrees, 0f, MAX_HEADLIGHT_ANGLE, DEFAULT_HEADLIGHT_ANGLE);
     }
+    public static float headlightIntensity() { return headlightIntensity; }
+    public static void setHeadlightIntensity(float value) {
+        headlightIntensity = clamp(value, 0f, 3f, DEFAULT_HEADLIGHT_INTENSITY);
+    }
+    public static float headlightSpread() { return headlightSpread; }
+    public static void setHeadlightSpread(float value) {
+        headlightSpread = clamp(value, .25f, 2.5f, DEFAULT_HEADLIGHT_SPREAD);
+    }
 
     public static float underglowSpread() { return underglowSpread; }
     public static float underglowIntensity() { return underglowIntensity; }
@@ -719,7 +735,7 @@ public final class IrisAddonConfig {
     }
 
     public static void setUnderglowIntensity(float value) {
-        underglowIntensity = clamp(value, 0f, 2f, 1f);
+        underglowIntensity = clamp(value, 0f, MAX_UNDERGLOW_INTENSITY, DEFAULT_UNDERGLOW_INTENSITY);
     }
 
     public static boolean flymeSkidMarksEnabled() {
@@ -1128,7 +1144,9 @@ public final class IrisAddonConfig {
         headlightSteering = parseBoolean(values.get(KEY_HEADLIGHT_STEERING), false);
         setHeadlightSteeringAngle(parseFloat(values.get(KEY_HEADLIGHT_STEERING_ANGLE), DEFAULT_HEADLIGHT_ANGLE));
         setUnderglowSpread(parseFloat(values.get(KEY_UNDERGLOW_SPREAD), DEFAULT_UNDERGLOW_SPREAD));
-        setUnderglowIntensity(parseFloat(values.get(KEY_UNDERGLOW_INTENSITY), 1f));
+        setUnderglowIntensity(parseFloat(values.get(KEY_UNDERGLOW_INTENSITY), DEFAULT_UNDERGLOW_INTENSITY));
+        setHeadlightIntensity(parseFloat(values.get(KEY_HEADLIGHT_INTENSITY), DEFAULT_HEADLIGHT_INTENSITY));
+        setHeadlightSpread(parseFloat(values.get(KEY_HEADLIGHT_SPREAD), DEFAULT_HEADLIGHT_SPREAD));
         flymeSkidMarksEnabled = parseBoolean(values.get(KEY_FLYME_SKID_ENABLED), true);
         flymeTireTracksEnabled = parseBoolean(values.get(KEY_FLYME_TRACKS_ENABLED), flymeSkidMarksEnabled);
         flymeSkidIntensity = clamp(parseFloat(values.get(KEY_FLYME_SKID_INTENSITY), 1.0f), 0.20f, 2.00f, 1.0f);
@@ -1221,6 +1239,8 @@ public final class IrisAddonConfig {
         out.append(KEY_FLYME_GROUND_EFFECTS_ENABLED).append('=').append(flymeGroundEffectsEnabled).append('\n');
         out.append(KEY_HEADLIGHT_STEERING).append('=').append(headlightSteering).append('\n');
         out.append(KEY_HEADLIGHT_STEERING_ANGLE).append('=').append(headlightSteeringAngle).append('\n');
+        out.append(KEY_HEADLIGHT_INTENSITY).append('=').append(headlightIntensity).append('\n');
+        out.append(KEY_HEADLIGHT_SPREAD).append('=').append(headlightSpread).append('\n');
         out.append(KEY_UNDERGLOW_SPREAD).append('=').append(underglowSpread).append('\n');
         out.append(KEY_UNDERGLOW_INTENSITY).append('=').append(underglowIntensity).append('\n');
         out.append(KEY_FLYME_SKID_ENABLED).append('=').append(flymeSkidMarksEnabled).append('\n');

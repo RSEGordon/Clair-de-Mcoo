@@ -1,11 +1,8 @@
 package dev.mcoo.irisaddon.mixin.flyme;
 
-import java.util.Map;
-
 import dev.mcoo.irisaddon.IrisAddonConfig;
 import dev.mcoo.irisaddon.IrisCompat;
 import dev.mcoo.irisaddon.IrisWingtipTrailCollector;
-import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -21,9 +18,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(targets = "dev.flymetothemcoo.adapter262.client.state.VehicleTrailController", remap = false)
 public abstract class VehicleTrailIrisMixin {
-    @Inject(method = "tick", at = @At("HEAD"), cancellable = true, require = 0)
-    private static void mcooIris$suppressVanillaFireworkTrail(Minecraft minecraft, Map<?, ?> states,
-                                                              CallbackInfo callbackInfo) {
+    /**
+     * 仅抑制原版 20Hz {@code FIREWORK} 烟花粒子发射（{@code spawn}），绝不拦截 {@code tick} 头部，
+     * 以免阻断 {@code flymetothemcoo >= 26.76} 在 {@code tick} 中创建与推进飞机表演拉烟（{@code smokeTrail}）。
+     */
+    @Inject(method = "spawn", at = @At("HEAD"), cancellable = true, require = 0)
+    private static void mcooIris$suppressVanillaFireworkTrail(CallbackInfo callbackInfo) {
         if (IrisCompat.shadersActive()
                 && IrisAddonConfig.flymeEnabled()
                 && IrisAddonConfig.flymeTrailEnabled()

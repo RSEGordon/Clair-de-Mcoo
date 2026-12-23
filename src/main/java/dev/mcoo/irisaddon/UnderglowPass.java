@@ -37,23 +37,15 @@ public final class UnderglowPass {
         return true;
     }
 
-    /** Split FlyMe's long side strip into overlapping soft pools. A single
-     * long ellipse reads as a rectangular luminous plate from shallow views. */
+    /** One continuous capsule-shaped side strip. Keeping one source avoids the
+     * visible four-pool cadence while the shader supplies rounded end caps. */
     public static boolean addStrip(Matrix4fc pose, float minX, float maxX,
                                    float minZ, float maxZ, float y, int rgb, float strength) {
         float length = maxZ - minZ;
         if (!(length > 0.01f)) return false;
-        boolean accepted = false;
-        final int parts = 4;
-        float segment = length / parts;
-        float width = Math.max((maxX - minX) * .78f, .42f);
-        for (int i = 0; i < parts; i++) {
-            float z = minZ + segment * (i + .5f);
-            // Adjacent pools overlap by roughly one third at the default range.
-            accepted |= add(pose, (minX + maxX) * .5f, y, z,
-                    width, segment * .82f, rgb, strength * .34f);
-        }
-        return accepted;
+        float width = Math.max((maxX - minX) * .68f, .30f);
+        return add(pose, (minX + maxX) * .5f, y, (minZ + maxZ) * .5f,
+                width, length * .52f, rgb, strength * .80f);
     }
 
     static boolean active() { return lights.position() > 0; }

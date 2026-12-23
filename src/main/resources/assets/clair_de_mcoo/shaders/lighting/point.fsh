@@ -53,7 +53,7 @@ float sceneViewDepth(vec2 uv) {
     vec3 hit = view.xyz / view.w;
     // A glass pane in depthtex0 is not an opaque wall. Only consult depthtex1
     // for verified transmissive voxels; never bypass a vehicle hull or player.
-    if (uPhoto != 0 && uGlassCheck && -hit.z < vLightDepth - uBias) {
+    if (uGlassCheck && -hit.z < vLightDepth - uBias) {
         vec3 p = (uInvView * vec4(hit,1)).xyz;
         ivec3 cell = ivec3(floor(uGridOrigin + p + normalize(mat3(uInvView)*hit)*0.04));
         if (all(greaterThanEqual(cell,ivec3(0))) && all(lessThan(cell,ivec3(256)))) {

@@ -663,56 +663,72 @@ public final class IrisAddonPanelScreen extends Screen {
     // ------------------------------------------------------------------
 
     private OreBox groundPage(ComponentContext context) {
-        float gap = Math.clamp((bodyHeight - 12 * ROW_H - SECTION_H) / 12f, 0f, rowGap);
-        OreBox body = column(context, CONTENT_W, bodyHeight, gap);
-        OreBox switches = row(context, CONTENT_W, ROW_H);
-        switches.style().gap(10f);
-        float cell = (CONTENT_W - 20f) / 3f;
+        float gap = rowGap;
+        float columnGap = 12f;
+        float columnWidth = (CONTENT_W - columnGap) * 0.5f;
+        OreBox body = row(context, CONTENT_W, bodyHeight);
+        body.style().gap(columnGap).alignItems(dev.hiore.layout.LayoutStyle.Align.START);
+
+        OreBox lighting = column(context, columnWidth, bodyHeight, gap);
+        OreBox switches = row(context, columnWidth, ROW_H);
+        float cell = (columnWidth - 8f) / 2f;
         switches.addChild(toggleCell(context, "车轮特效", cell, ROW_H,
                 IrisAddonConfig::flymeGroundEffectsEnabled, IrisAddonConfig::setFlymeGroundEffectsEnabled));
-        switches.addChild(toggleCell(context, "大灯转向随动", cell, ROW_H,
+        switches.addChild(toggleCell(context, "大灯随动", cell, ROW_H,
                 IrisAddonConfig::headlightSteering, IrisAddonConfig::setHeadlightSteering));
-        switches.addChild(toggleCell(context, "高速尾灯流光", cell, ROW_H,
-                IrisAddonConfig::flymeTaillightTrailEnabled, IrisAddonConfig::setFlymeTaillightTrailEnabled));
-        body.addChild(switches);
+        lighting.addChild(switches);
 
-        body.addChild(sliderRow(context, "大灯最大偏转角：", 0f, IrisAddonConfig.MAX_HEADLIGHT_ANGLE,
+        lighting.addChild(sectionHeaderSized(context, "大灯", columnWidth));
+        lighting.addChild(sliderRowSizedWidth(context, "最大偏转角：", ROW_H, columnWidth,
+                0f, IrisAddonConfig.MAX_HEADLIGHT_ANGLE,
                 IrisAddonConfig::headlightSteeringAngle, IrisAddonConfig::setHeadlightSteeringAngle,
                 v -> String.format(java.util.Locale.ROOT, "%.1f°", v)));
-        body.addChild(sliderRow(context, "车底灯照射范围：", .30f, 1.50f,
+        lighting.addChild(sliderRowSizedWidth(context, "亮度：", ROW_H, columnWidth, 0f, 3.0f,
+                IrisAddonConfig::headlightIntensity, IrisAddonConfig::setHeadlightIntensity,
+                IrisAddonPanelScreen::percent));
+        lighting.addChild(sliderRowSizedWidth(context, "张角：", ROW_H, columnWidth, .25f, 2.5f,
+                IrisAddonConfig::headlightSpread, IrisAddonConfig::setHeadlightSpread,
+                IrisAddonPanelScreen::percent));
+        lighting.addChild(sectionHeaderSized(context, "车底灯与尾灯", columnWidth));
+        lighting.addChild(sliderRowSizedWidth(context, "车底灯范围：", ROW_H, columnWidth, .30f, 1.50f,
                 IrisAddonConfig::underglowSpread, IrisAddonConfig::setUnderglowSpread,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sliderRow(context, "车底灯亮度：", 0f, 2.00f,
+        lighting.addChild(sliderRowSizedWidth(context, "车底灯亮度：", ROW_H, columnWidth, 0f, IrisAddonConfig.MAX_UNDERGLOW_INTENSITY,
                 IrisAddonConfig::underglowIntensity, IrisAddonConfig::setUnderglowIntensity,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sliderRow(context, "尾灯流光亮度：", 0.20f, 2.50f,
+        lighting.addChild(sliderRowSizedWidth(context, "尾灯亮度：", ROW_H, columnWidth, 0.20f, 2.50f,
                 IrisAddonConfig::flymeTaillightTrailIntensity, IrisAddonConfig::setFlymeTaillightTrailIntensity,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sliderRow(context, "尾灯流光长度：", 0.30f, 2.50f,
+        lighting.addChild(sliderRowSizedWidth(context, "尾灯长度：", ROW_H, columnWidth, 0.30f, 2.50f,
                 IrisAddonConfig::flymeTaillightTrailLength, IrisAddonConfig::setFlymeTaillightTrailLength,
                 IrisAddonPanelScreen::percent));
 
-        body.addChild(sectionHeader(context, "轮胎痕迹、烧胎烟与路面扬尘"));
-        body.addChild(togglePair(context, "车辙印（松软路面）",
-                IrisAddonConfig::flymeTireTracksEnabled, IrisAddonConfig::setFlymeTireTracksEnabled,
-                "滑移印（打滑、漂移、烧胎）",
+        OreBox road = column(context, columnWidth, bodyHeight, gap);
+        OreBox roadSwitches = row(context, columnWidth, ROW_H);
+        roadSwitches.addChild(toggleCell(context, "车辙印", cell, ROW_H,
+                IrisAddonConfig::flymeTireTracksEnabled, IrisAddonConfig::setFlymeTireTracksEnabled));
+        roadSwitches.addChild(toggleCell(context, "滑移印", cell, ROW_H,
                 IrisAddonConfig::flymeSkidMarksEnabled, IrisAddonConfig::setFlymeSkidMarksEnabled));
-        body.addChild(sliderRow(context, "轮胎痕迹浓度：", 0.20f, 2.00f,
+        road.addChild(roadSwitches);
+        road.addChild(sectionHeaderSized(context, "轮胎痕迹、烧胎烟与扬尘", columnWidth));
+        road.addChild(sliderRowSizedWidth(context, "痕迹浓度：", ROW_H, columnWidth, 0.20f, 2.00f,
                 IrisAddonConfig::flymeSkidIntensity, IrisAddonConfig::setFlymeSkidIntensity,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sliderRow(context, "轮胎痕迹保留时长：", 10.0f, 60.0f,
+        road.addChild(sliderRowSizedWidth(context, "痕迹时长：", ROW_H, columnWidth, 10.0f, 60.0f,
                 IrisAddonConfig::flymeSkidLifetimeSec, IrisAddonConfig::setFlymeSkidLifetimeSec,
                 v -> Math.round(v) + " 秒"));
 
-        body.addChild(sliderRow(context, "烧胎/漂移浓烟浓度：", 0.00f, 2.00f,
+        road.addChild(sliderRowSizedWidth(context, "烧胎浓烟：", ROW_H, columnWidth, 0.00f, 2.00f,
                 IrisAddonConfig::flymeTireSmokeIntensity, IrisAddonConfig::setFlymeTireSmokeIntensity,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sliderRow(context, "烟尘扩散范围：", 0.50f, 2.00f,
+        road.addChild(sliderRowSizedWidth(context, "烟尘范围：", ROW_H, columnWidth, 0.50f, 2.00f,
                 IrisAddonConfig::flymeTireSmokeSpread, IrisAddonConfig::setFlymeTireSmokeSpread,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sliderRow(context, "松散路面扬尘浓度：", 0.00f, 2.00f,
+        road.addChild(sliderRowSizedWidth(context, "路面扬尘：", ROW_H, columnWidth, 0.00f, 2.00f,
                 IrisAddonConfig::flymeRoadDustIntensity, IrisAddonConfig::setFlymeRoadDustIntensity,
                 IrisAddonPanelScreen::percent));
+        body.addChild(lighting);
+        body.addChild(road);
         return pageWithFooter(context, body);
     }
 
@@ -980,6 +996,41 @@ public final class IrisAddonPanelScreen extends Screen {
         });
         row.addChild(valueLabel);
         row.addChild(slider);
+        return row;
+    }
+
+    private OreBox sliderRowSizedWidth(ComponentContext context, String title, float height, float width,
+                                       float min, float max, Supplier<Float> getter, Consumer<Float> setter,
+                                       Function<Float, String> formatter) {
+        OreBox row = row(context, width, height);
+        float labelWidth = Math.min(88f, width * 0.46f);
+        float controlWidth = width - labelWidth - 4f;
+        float initial = getter.get();
+        OreLabel valueLabel = label(context, title + formatter.apply(initial), TypeRole.BODY, labelWidth);
+        OreSlider slider = new OreSlider(context, SliderMode.CONTINUOUS);
+        slider.setValue(normalize(initial, min, max));
+        slider.setOnChanged(value -> {
+            float actual = min + Math.max(0f, Math.min(1f, value)) * (max - min);
+            setter.accept(actual);
+            valueLabel.setText(new LiteralText(title + formatter.apply(actual)));
+        });
+        slider.style().width(controlWidth).height(height);
+        this.refreshers.add(() -> {
+            float current = getter.get();
+            slider.setValue(normalize(current, min, max));
+            valueLabel.setText(new LiteralText(title + formatter.apply(current)));
+        });
+        row.addChild(valueLabel);
+        row.addChild(slider);
+        return row;
+    }
+
+    private static OreBox sectionHeaderSized(ComponentContext context, String title, float width) {
+        OreBox row = new OreBox(context);
+        row.style().width(width).height(SECTION_H)
+                .direction(dev.hiore.layout.LayoutStyle.Direction.ROW)
+                .alignItems(dev.hiore.layout.LayoutStyle.Align.CENTER);
+        row.addChild(label(context, "── " + title + " ──", TypeRole.LABEL, width));
         return row;
     }
 

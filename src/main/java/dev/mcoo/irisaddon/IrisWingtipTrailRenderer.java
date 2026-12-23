@@ -49,7 +49,7 @@ public final class IrisWingtipTrailRenderer {
     private static final int RIBBON_FLOATS = 12;
     private static final int INITIAL_RIBBON_VERTICES = 8192;
 
-    private static final int VOL_FLOATS = 26;
+    private static final int VOL_FLOATS = 30;
     private static final int INITIAL_VOL_VERTICES = 8192;
     private static final float VOL_MERGE_SPACING = 4.2F;
     private static final int PRISM_SIDES = 6;
@@ -241,6 +241,8 @@ public final class IrisWingtipTrailRenderer {
             GlStateManager._enableVertexAttribArray(5);
             GlStateManager._vertexAttribPointer(6, 3, GL11.GL_FLOAT, false, vStride, 23L * Float.BYTES);
             GlStateManager._enableVertexAttribArray(6);
+            GlStateManager._vertexAttribPointer(7, 4, GL11.GL_FLOAT, false, vStride, 26L * Float.BYTES);
+            GlStateManager._enableVertexAttribArray(7);
 
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
@@ -568,7 +570,9 @@ public final class IrisWingtipTrailRenderer {
         Vector3f tB = new Vector3f();
 
         for (IrisWingtipTrailCollector.TrailRibbon ribbon : IrisWingtipTrailCollector.ribbons()) {
-            if (ribbon.samples.size() < 2 || ribbon.samples.getFirst().contrailFactor > .008f) {
+            if (ribbon.samples.size() < 2
+                    || ribbon.samples.getFirst().smokeMode
+                    || ribbon.samples.getFirst().contrailFactor > .008f) {
                 continue;
             }
             scratchSamples.clear();
@@ -696,17 +700,25 @@ public final class IrisWingtipTrailRenderer {
                     if (age >= 1.0F && !isLast) {
                         continue;
                     }
-                    float minSpacing = age < 0.14F ? 1.8F : VOL_MERGE_SPACING;
+                    float minSpacing = s.smokeMode
+                            ? (age < 0.18F ? 1.1F : 2.6F)
+                            : (age < 0.14F ? 1.8F : VOL_MERGE_SPACING);
                     if (!scratchVolNodes.isEmpty() && !isLast && (s.arcLength - lastAcceptedArc) < minSpacing) {
                         continue;
                     }
                     deformedCamRelPos(s, ribbon.seed, eye, nowSec, posScratch);
-                    float radius = computeContrailVolumeRadius(s, age, widthScale);
+                    float radius = s.smokeMode
+                            ? computeSmokeVolumeRadius(s, age, widthScale)
+                            : computeContrailVolumeRadius(s, age, widthScale);
                     proximity=Math.max(proximity,radius/Math.max(1f,posScratch.length()));
                     float tailCap = Math.min(1.0F, (float) (i - segStart) / Math.max(1.0F, (segLen - 1) * 0.16F));
+                    float cr = ((s.smokeRgb >>> 16) & 0xFF) / 255.0F;
+                    float cg = ((s.smokeRgb >>> 8) & 0xFF) / 255.0F;
+                    float cb = (s.smokeRgb & 0xFF) / 255.0F;
                     scratchVolNodes.add(new VolNode(
                             posScratch.x, posScratch.y, posScratch.z,
-                            radius, age, s.arcLength, s.contrailFactor, tailCap, s.intensity));
+                            radius, age, s.arcLength, s.contrailFactor, tailCap, s.intensity,
+                            cr, cg, cb, s.smokeMode ? 1.0F : 0.0F));
                     lastAcceptedArc = s.arcLength;
                 }
                 if (scratchVolNodes.size() >= 2) {
@@ -723,6 +735,64 @@ public final class IrisWingtipTrailRenderer {
     private int emitVolumetricChain(List<VolNode> nodes, float seed, int vertices,
                                     Vector3f u0, Vector3f v0, Vector3f u1, Vector3f v1,
                                     Vector3f[] ring0, Vector3f[] ring1) {
+        if (nodes.size() < 3) {
+            return emitVolumetricChainRaw(nodes, seed, vertices, u0, v0, u1, v1, ring0, ring1);
+        }
+        // The collector deliberately keeps sparse, distance-based samples so a
+        // long flight does not exhaust the history. Rebuild a short Hermite
+        // chain here; the volume then follows a continuous aircraft turn while
+        // preserving the original samples' age and expansion values.
+        List<VolNode> smooth = new ArrayList<>(nodes.size() * 3);
+        for (int i = 0; i < nodes.size() - 1; i++) {
+            VolNode a = nodes.get(i);
+            VolNode b = nodes.get(i + 1);
+            float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+            float distance = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+            int steps = Math.clamp((int) Math.ceil(distance / 0.72F), 2, 6);
+            VolNode prev = nodes.get(Math.max(0, i - 1));
+            VolNode next = nodes.get(Math.min(nodes.size() - 1, i + 2));
+            Vector3f ta = tangent(prev, b);
+            Vector3f tb = tangent(a, next);
+            for (int j = i == 0 ? 0 : 1; j <= steps; j++) {
+                float t = j / (float) steps;
+                float tt = t * t, ttt = tt * t;
+                float h00 = 2 * ttt - 3 * tt + 1;
+                float h10 = ttt - 2 * tt + t;
+                float h01 = -2 * ttt + 3 * tt;
+                float h11 = ttt - tt;
+                float mx = h10 * ta.x * distance;
+                float my = h10 * ta.y * distance;
+                float mz = h10 * ta.z * distance;
+                float nx = h11 * tb.x * distance;
+                float ny = h11 * tb.y * distance;
+                float nz = h11 * tb.z * distance;
+                smooth.add(new VolNode(
+                        h00 * a.x + mx + h01 * b.x + nx,
+                        h00 * a.y + my + h01 * b.y + ny,
+                        h00 * a.z + mz + h01 * b.z + nz,
+                        a.radius + (b.radius - a.radius) * t,
+                        a.age + (b.age - a.age) * t,
+                        a.arc + (b.arc - a.arc) * t,
+                        a.contrail + (b.contrail - a.contrail) * t,
+                        a.tailCap + (b.tailCap - a.tailCap) * t,
+                        a.intensity + (b.intensity - a.intensity) * t,
+                        a.r + (b.r - a.r) * t,
+                        a.g + (b.g - a.g) * t,
+                        a.b + (b.b - a.b) * t,
+                        a.smokeMode + (b.smokeMode - a.smokeMode) * t));
+            }
+        }
+        return emitVolumetricChainRaw(smooth, seed, vertices, u0, v0, u1, v1, ring0, ring1);
+    }
+
+    private static Vector3f tangent(VolNode previous, VolNode next) {
+        Vector3f t = new Vector3f(next.x - previous.x, next.y - previous.y, next.z - previous.z);
+        return t.lengthSquared() > 1.0E-8F ? t.normalize() : new Vector3f(0, 0, 1);
+    }
+
+    private int emitVolumetricChainRaw(List<VolNode> nodes, float seed, int vertices,
+                                       Vector3f u0, Vector3f v0, Vector3f u1, Vector3f v1,
+                                       Vector3f[] ring0, Vector3f[] ring1) {
         int count = nodes.size();
         Vector3f[] normals = new Vector3f[count];
         for (int i = 0; i < count; i++) {
@@ -819,12 +889,21 @@ public final class IrisWingtipTrailRenderer {
                 .put(n0.x).put(n0.y).put(n0.z).put(a.age)
                 .put(n1.x).put(n1.y).put(n1.z).put(b.age)
                 .put(a.arc).put(b.arc).put(contrail).put(tailCap)
-                .put(seed).put(a.intensity).put(b.intensity);
+                .put(seed).put(a.intensity).put(b.intensity)
+                .put(0.5F * (a.r + b.r)).put(0.5F * (a.g + b.g)).put(0.5F * (a.b + b.b))
+                .put(0.5F * (a.smokeMode + b.smokeMode));
     }
 
     private static float computeVortexHalfWidth(IrisWingtipTrailCollector.TrailSample s, float ageNorm, float widthScale) {
         float vortexTaper = 1.0F - 0.35F * smoothstep(0.48F, 1.0F, ageNorm);
         return s.baseRadius * (1.25F + 3.6F * (float) Math.pow(ageNorm, 0.72D)) * vortexTaper * widthScale;
+    }
+
+    private static float computeSmokeVolumeRadius(IrisWingtipTrailCollector.TrailSample s, float ageNorm, float widthScale) {
+        float targetRadius = Math.max(2.10F, Math.min(3.60F, s.wingSpan * 0.28F));
+        float expand = (float) Math.pow(smoothstep(0.0F, 0.28F, ageNorm), 0.72D);
+        float lateSpread = 1.0F + 0.42F * smoothstep(0.32F, 1.0F, ageNorm);
+        return (s.baseRadius + targetRadius * expand * lateSpread) * widthScale;
     }
 
     private static float computeContrailVolumeRadius(IrisWingtipTrailCollector.TrailSample s, float ageNorm, float widthScale) {
@@ -1023,6 +1102,7 @@ public final class IrisWingtipTrailRenderer {
     }
 
     private record VolNode(float x, float y, float z, float radius, float age,
-                           float arc, float contrail, float tailCap, float intensity) {
+                           float arc, float contrail, float tailCap, float intensity,
+                           float r, float g, float b, float smokeMode) {
     }
 }

@@ -10,6 +10,7 @@ import dev.flymetothemcoo.adapter262.client.render.ProxyModelRenderer;
 import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBFace;
 import dev.flymetothemcoo.adapter262.client.render.bbmodel.BBFaceContainer;
 import dev.flymetothemcoo.adapter262.client.state.ClientProxyStateRegistry;
+import dev.flymetothemcoo.adapter262.proxy.ProxyClientHooks;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
@@ -83,6 +84,10 @@ public final class FlyMeLightBridge {
     public static void setCurrentObjectName(String name) {
         currentObjectName = name;
         lastComponentFlareLocal = 0.0F;
+    }
+
+    static boolean isVehicleProxy(Entity entity) {
+        return ProxyClientHooks.isManagedProxy(entity);
     }
 
     public static boolean isCurrentVehicleGround() {
@@ -299,6 +304,10 @@ public final class FlyMeLightBridge {
         }
         if (!(beamLength > 0.0F) || !(beamDiameter > 0.0F)) {
             return;
+        }
+        if (currentVehicleGround && IrisAddonConfig.flymeEnabled()) {
+            brightness *= IrisAddonConfig.headlightIntensity();
+            beamDiameter *= IrisAddonConfig.headlightSpread();
         }
         Matrix3f linear = pose.get3x3(new Matrix3f());
         Vector3f axisLocal = new Vector3f(axis[0], axis[1], axis[2]);

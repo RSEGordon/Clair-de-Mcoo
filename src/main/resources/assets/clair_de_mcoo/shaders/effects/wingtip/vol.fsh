@@ -6,6 +6,7 @@ flat in vec4 vN0Age0;
 flat in vec4 vN1Age1;
 flat in vec4 vMeta;
 flat in vec3 vExtra;
+flat in vec4 vColorMode;
 
 out vec4 fragColor;
 
@@ -182,7 +183,8 @@ void main() {
     float age1 = vN1Age1.w;
     float contrailAmt = vMeta.z;
     float tailCap = vMeta.w;
-    if (max(age0,age1)<0.05 || contrailAmt <= 0.005 || tailCap <= 0.001) {
+    float smokeMode = vColorMode.a;
+    if ((smokeMode < 0.5 && max(age0,age1)<0.05) || contrailAmt <= 0.005 || tailCap <= 0.001) {
         discard;
     }
 
@@ -288,10 +290,16 @@ void main() {
         }
 
         float age = mix(age0, age1, s);
-        // 真实高空凝结尾迹云三阶段物理：
-        // ① 延迟成核起雾（age 0.05..0.36）：先以极淡半透冰晶薄纱在机尾后方逐渐析出，绝不瞬间变浓成实心白管！
-        float rawGrow = smoothstep(0.05, 0.36, age);
-        float growIn = rawGrow * rawGrow * (1.45 - 0.45 * rawGrow);
+        float growIn;
+        if (smokeMode > 0.5) {
+            // 飞机表演拉烟：机尾喷口后方即时凝结成浓密烟柱，仅留极短柔化避免穿模硬切
+            growIn = smoothstep(0.0, 0.012, age);
+        } else {
+            // 真实高空凝结尾迹云三阶段物理：
+            // ① 延迟成核起雾（age 0.05..0.36）：先以极淡半透冰晶薄纱在机尾后方逐渐析出，绝不瞬间变浓成实心白管！
+            float rawGrow = smoothstep(0.05, 0.36, age);
+            growIn = rawGrow * rawGrow * (1.45 - 0.45 * rawGrow);
+        }
         if (growIn <= 0.001) {
             continue;
         }
@@ -335,8 +343,9 @@ void main() {
         float cloudVis = (pixelCloudCover > 0.005)
                 ? exp(-cloudSlabLength(ro, rd, t) * 0.125 * pixelCloudCover)
                 : 1.0;
-        // 真实高空冰晶卷云光学密度：轻盈透光、柔和蓬松，彻底告别牙膏/实心棉条感！
-        float sigma = density * 0.48 * depthSoft * cloudVis;
+        // 真实高空冰晶卷云光学密度：轻盈透光、柔和蓬松；飞机表演拉烟密度更高、更浓郁醒目
+        float opticalGain = mix(0.48, 1.48, smokeMode);
+        float sigma = density * opticalGain * depthSoft * cloudVis;
 
         // ---- 真 3D 太阳方向自阴影 + 柔和顶部天空散射 ----
         float shadowStep = max(1.1, localR * 0.65);
@@ -355,8 +364,10 @@ void main() {
         float edgeAiry = 0.18 * (1.0 - softProfile);
         float lightAmt = clamp(sunTrans * 0.58 + upLift * 0.36 + edgeAiry, 0.0, 1.0);
 
-        vec3 litCol = mix(uShadowColor, uSunColor * phaseBoost, lightAmt);
-        litCol = min(litCol, vec3(1.02));
+        vec3 baseCol = mix(uShadowColor, uSunColor * phaseBoost, lightAmt);
+        // 表演拉烟略提暗部散射，让彩色烟柱在强日光与阴影面下都保持饱满立体色泽
+        vec3 smokeCol = mix(max(uShadowColor, vec3(0.48)), uSunColor * phaseBoost * 1.06, lightAmt) * vColorMode.rgb;
+        vec3 litCol = min(mix(baseCol, smokeCol, smokeMode), vec3(1.15));
 
         float stepAlpha = 1.0 - exp(-sigma * dt);
         accumLight += transmittance * stepAlpha * litCol;
@@ -370,6 +381,7 @@ void main() {
     if (finalAlpha < 0.002) {
         discard;
     }
-    // 高空冰晶卷云天然带空气通透感（最高 ~0.78 柔透上限，让天光霞色自然渗透云絮）
-    fragColor = vec4(accumLight * min(1.0,0.78/finalAlpha), min(finalAlpha,0.78));
+    // 高空冰晶卷云保持 0.78 柔透上限；飞机表演拉烟允许 0.92 浓密烟柱
+    float maxAlpha = mix(0.78, 0.92, smokeMode);
+    fragColor = vec4(accumLight * min(1.0, maxAlpha / finalAlpha), min(finalAlpha, maxAlpha));
 }

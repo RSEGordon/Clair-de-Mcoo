@@ -26,10 +26,13 @@ void main() {
     float r2 = dot(q, q);
     if (r2 >= 4.0 || h > -0.06 || h < -1.6) discard;
     float height = smoothstep(-1.6, -0.10, h) * (1.0 - smoothstep(0.04, 0.45, h));
-    // Broad Gaussian core plus a very soft outer shoulder. This avoids the
-    // visible rectangle caused by the former hard 2.72 ellipse cutoff.
-    float core = exp(-1.85 * r2);
-    float shoulder = 1.0 - smoothstep(1.0, 4.0, r2);
-    float falloff = core * (0.78 + 0.22 * shoulder);
-    fragColor = vec4(1.0 - exp(-vEnergy * (height * falloff * 1.10)), 0.0);
+    // A continuous capsule: soft lateral glow with a nearly even centre and
+    // rounded longitudinal end caps. This avoids four visible point pools and
+    // also avoids the old flat rectangular ellipse.
+    float lateral = exp(-2.65 * q.x * q.x);
+    float endCap = 1.0 - smoothstep(0.62, 1.0, abs(q.y));
+    float falloff = lateral * (0.82 + 0.18 * endCap) * endCap;
+    // Higher gain keeps the underbody visible in dark shaderpack scenes while
+    // the normal and capsule filters still prevent light from painting the car.
+    fragColor = vec4(1.0 - exp(-vEnergy * (height * falloff * 1.80)), 0.0);
 }

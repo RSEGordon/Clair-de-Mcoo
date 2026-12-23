@@ -6,6 +6,7 @@ layout(location = 3) in vec4 aN0Age0;
 layout(location = 4) in vec4 aN1Age1;
 layout(location = 5) in vec4 aMeta;  // x=arc0, y=arc1, z=contrailFactor, w=tailCap
 layout(location = 6) in vec3 aExtra; // x=seed, y=intensity0, z=intensity1
+layout(location = 7) in vec4 aColorMode; // rgb=tint, a=smokeMode(0=contrail,1=aerobatic smoke)
 
 uniform mat4 uViewProj;
 
@@ -16,6 +17,7 @@ flat out vec4 vN0Age0;
 flat out vec4 vN1Age1;
 flat out vec4 vMeta;
 flat out vec3 vExtra;
+flat out vec4 vColorMode;
 
 void main() {
     vCamRelPos = aVertexPos;
@@ -25,5 +27,6 @@ void main() {
     vN1Age1 = aN1Age1;
     vMeta = aMeta;
     vExtra = aExtra;
+    vColorMode = aColorMode;
     gl_Position = uViewProj * vec4(aVertexPos, 1.0);
 }

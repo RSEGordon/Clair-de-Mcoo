@@ -520,10 +520,12 @@ public final class IrisPointLightRenderer {
             }
             // Reduce only the artificial radius floors; projected geometry already
             // scales with perspective. Keep a few pixels for sub-pixel emitters.
+            float distanceGain = 1f;
             float distanceSize = 1f;
             if (worldBlock) {
                 double range = Math.sqrt(view4.x * view4.x + view4.y * view4.y + view4.z * view4.z);
-                distanceSize = (float) Math.sqrt(WorldLightFalloff.gain(range));
+                distanceGain = WorldLightFalloff.gain(range);
+                distanceSize = (float) Math.sqrt(distanceGain);
             }
             float worldHalf = Math.max(light.halfWidth(), light.halfHeight());
             // 按 1080p 基准归一化屏幕直径，保证 1080p / 2K / 4K 屏的「最大屏幕尺寸」门槛一致！
@@ -540,6 +542,7 @@ public final class IrisPointLightRenderer {
                 opticalGain = 1f - fade * fade * (3f - 2f * fade);
                 if (opticalGain <= 0f) continue;
             }
+            if (worldBlock) opticalGain *= distanceGain;
             if (sources == null && light.applySizeThreshold() && !(screenDiameter1080 <= IrisAddonConfig.starburstMaxScreenPx()
                     && (pointWeight > 0 || worldHalf <= IrisAddonConfig.starburstMaxWorldRadius()))) {
                 if (!worldBlock || !worldBlockLights) continue;
@@ -589,7 +592,7 @@ public final class IrisPointLightRenderer {
                     quadRadiusX / Math.max(baseRadiusX, 1.0E-4F),
                     quadRadiusY / Math.max(baseRadiusY, 1.0E-4F));
             float rawStarWeight = allowStar ? light.starburstWeight() : 0.0F;
-            if (worldBlock) rawStarWeight *= distanceSize;
+            if (worldBlock) rawStarWeight *= distanceGain;
             if (worldBlock && worldHalf > IrisAddonConfig.starburstMaxWorldRadius()) rawStarWeight *= pointWeight;
             if (allowStar && !starOnly && !worldBlock && !light.firework()) {
                 // Directional flare attenuation can make a perfectly visible nav light very
@@ -602,7 +605,8 @@ public final class IrisPointLightRenderer {
             if (sources != null) {
                 if (!(centerU >= 0 && centerU < 1 && centerV >= 0 && centerV < 1)) continue;
                 sources.add(new ClairHdrApiV2.Source(light.kind(), light.sourceId(), centerU, centerV, viewDepth,
-                        light.r()*light.intensity(), light.g()*light.intensity(), light.b()*light.intensity(), worldHalf*pixelsPerUnit));
+                        light.r()*light.intensity()*distanceGain, light.g()*light.intensity()*distanceGain,
+                        light.b()*light.intensity()*distanceGain, worldHalf*pixelsPerUnit*distanceSize));
             }
             if (worldBlock) worldOffsets[worldCount++] = index;
             // 6 vertices in NDC directly (screen-space quad, no perspective division needed).

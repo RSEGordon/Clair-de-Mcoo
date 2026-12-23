@@ -203,6 +203,8 @@ public final class IrisGroundEffectsCollector {
         public float totalArcLen;
         public int segmentId;
         public boolean hasLast;
+        double lastTanX, lastTanY, lastTanZ;
+        boolean hasLastTan;
     }
 
     private static final SkidSegment[] SKIDS = new SkidSegment[MAX_SKID_SEGMENTS];
@@ -307,6 +309,7 @@ public final class IrisGroundEffectsCollector {
                 ribbon.segmentId++;
                 ribbon.totalArcLen = 0.0F;
                 ribbon.hasLast = false;
+                ribbon.hasLastTan = false;
             }
         }
         if (!ribbon.hasLast || ribbon.nodes.isEmpty()) {
@@ -321,6 +324,7 @@ public final class IrisGroundEffectsCollector {
             ribbon.lastSampleZ = worldZ;
             ribbon.lastSampleSec = now;
             ribbon.hasLast = true;
+            ribbon.hasLastTan = false;
             aliveTaillightRibbonCount = TAILLIGHTS.size();
             return;
         }
@@ -331,16 +335,75 @@ public final class IrisGroundEffectsCollector {
         double dz = worldZ - ribbon.lastSampleZ;
         double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (dist >= 0.14D) {
-            ribbon.totalArcLen += (float) dist;
-            // 把当前活动头部固化为节点并追加新头部，确保丝带永不与灯罩脱节
-            if (ribbon.nodes.size() >= MAX_TAILLIGHT_NODES) {
-                ribbon.nodes.pollFirst();
+            double invDist = 1.0D / dist;
+            double cx = dx * invDist, cy = dy * invDist, cz = dz * invDist;
+            double t0x = cx, t0y = cy, t0z = cz;
+            double t1x = cx, t1y = cy, t1z = cz;
+            boolean curved = false;
+            if (ribbon.hasLastTan) {
+                double dot = ribbon.lastTanX * cx + ribbon.lastTanY * cy + ribbon.lastTanZ * cz;
+                if (dot > 0.65D) {
+                    t0x = ribbon.lastTanX;
+                    t0y = ribbon.lastTanY;
+                    t0z = ribbon.lastTanZ;
+                    // 圆弧镜面反射切线 + 轻微阻尼，既还原真实弯道弧度又抑制单帧网络抖动
+                    double rx = 2.0D * dot * cx - t0x;
+                    double ry = 2.0D * dot * cy - t0y;
+                    double rz = 2.0D * dot * cz - t0z;
+                    t1x = 0.85D * rx + 0.15D * cx;
+                    t1y = 0.85D * ry + 0.15D * cy;
+                    t1z = 0.85D * rz + 0.15D * cz;
+                    double t1Len = Math.sqrt(t1x * t1x + t1y * t1y + t1z * t1z);
+                    if (t1Len > 1.0E-5D) {
+                        t1x /= t1Len;
+                        t1y /= t1Len;
+                        t1z /= t1Len;
+                    }
+                    curved = dot < 0.9992D;
+                }
             }
-            ribbon.nodes.addLast(makeTaillightNode(worldX, worldY, worldZ, now, lifetime,
-                    halfW, r, g, b, intensity, ribbon.totalArcLen, ribbon.segmentId));
+            // 仅在跨距较大或存在明显转向曲率时用 Cubic Hermite 沿真实圆弧补点，
+            // 绝不在直线上强插共线点压平 Catmull-Rom 曲线，也保持 128 节点完整流光长度。
+            int steps = (curved || dist > 0.28D)
+                    ? Math.min(8, Math.max(1, (int) Math.ceil(dist / 0.14D)))
+                    : 1;
+            double fromX = ribbon.lastSampleX, fromY = ribbon.lastSampleY, fromZ = ribbon.lastSampleZ;
+            float prevSec = ribbon.lastSampleSec;
+            double m0x = t0x * dist, m0y = t0y * dist, m0z = t0z * dist;
+            double m1x = t1x * dist, m1y = t1y * dist, m1z = t1z * dist;
+            for (int step = 1; step <= steps; step++) {
+                double q = step / (double) steps;
+                double px, py, pz;
+                if (curved && steps > 1 && step < steps) {
+                    double q2 = q * q, q3 = q2 * q;
+                    double h00 = 2.0D * q3 - 3.0D * q2 + 1.0D;
+                    double h10 = q3 - 2.0D * q2 + q;
+                    double h01 = -2.0D * q3 + 3.0D * q2;
+                    double h11 = q3 - q2;
+                    px = h00 * fromX + h10 * m0x + h01 * worldX + h11 * m1x;
+                    py = h00 * fromY + h10 * m0y + h01 * worldY + h11 * m1y;
+                    pz = h00 * fromZ + h10 * m0z + h01 * worldZ + h11 * m1z;
+                } else {
+                    px = fromX + dx * q;
+                    py = fromY + dy * q;
+                    pz = fromZ + dz * q;
+                }
+                float arc = ribbon.totalArcLen + (float) (dist * q);
+                float birth = prevSec + (now - prevSec) * (float) q;
+                if (ribbon.nodes.size() >= MAX_TAILLIGHT_NODES) {
+                    ribbon.nodes.pollFirst();
+                }
+                ribbon.nodes.addLast(makeTaillightNode(px, py, pz, birth, lifetime,
+                        halfW, r, g, b, intensity, arc, ribbon.segmentId));
+            }
+            ribbon.totalArcLen += (float) dist;
             ribbon.lastSampleX = worldX;
             ribbon.lastSampleY = worldY;
             ribbon.lastSampleZ = worldZ;
+            ribbon.lastTanX = t1x;
+            ribbon.lastTanY = t1y;
+            ribbon.lastTanZ = t1z;
+            ribbon.hasLastTan = true;
         } else if (head != null && head.segmentId == ribbon.segmentId) {
             head.x = worldX;
             head.y = worldY;
@@ -673,28 +736,106 @@ public final class IrisGroundEffectsCollector {
                 } else if (distSq >= MIN_SEGMENT_DIST_SQ) {
                     double len = Math.sqrt(distSq);
                     // 按各轮接地点轨迹展开，横向滑移和原地转向也保持胎宽。
-                    float perpX = (float) (dz / len);
-                    float perpZ = (float) (-dx / len);
+                    double cx = dx / len;
+                    double cz = dz / len;
+                    float perpX = (float) cz;
+                    float perpZ = (float) -cx;
                     float tireHalfW = halfWidth * (1.0F + 0.30F * slip);
                     float r0x = track.hasPrevDir[w] ? track.prevRightX[w] : perpX;
                     float r0z = track.hasPrevDir[w] ? track.prevRightZ[w] : perpZ;
                     float hw0 = track.hasPrevDir[w] ? track.prevHalfW[w] : tireHalfW;
                     // 转向切换或倒车时重开截面，避免短段内侧翻折。
-                    if (r0x * perpX + r0z * perpZ < 0.65F) {
+                    boolean continuous = track.hasPrevDir[w] && (r0x * perpX + r0z * perpZ >= 0.65F);
+                    if (!continuous) {
                         r0x = perpX;
                         r0z = perpZ;
                     }
-                    addSkidSegment(track.prevX[w], track.prevY[w], track.prevZ[w],
-                            wheelWX[w], wheelWY[w], wheelWZ[w],
-                            r0x, r0z, perpX, perpZ, hw0, tireHalfW,
-                            mat.skidR, mat.skidG, mat.skidB, markAlpha, now, skidLife,
-                            track.arc[w], track.arc[w] + (float) len, slip);
+                    double t0x = -r0z, t0z = r0x;
+                    double t1x = cx, t1z = cz;
+                    float endRx = perpX, endRz = perpZ;
+                    boolean curved = false;
+                    if (continuous) {
+                        double dot = t0x * cx + t0z * cz;
+                        if (dot > 0.65D && dot < 0.9995D) {
+                            // 圆弧镜面反射终点切线 + 轻微阻尼，使低频同步/大步长转向还原为 G1 连续圆弧
+                            double rx = 2.0D * dot * cx - t0x;
+                            double rz = 2.0D * dot * cz - t0z;
+                            t1x = 0.85D * rx + 0.15D * cx;
+                            t1z = 0.85D * rz + 0.15D * cz;
+                            double t1Len = Math.sqrt(t1x * t1x + t1z * t1z);
+                            if (t1Len > 1.0E-5D) {
+                                t1x /= t1Len;
+                                t1z /= t1Len;
+                            }
+                            endRx = (float) t1z;
+                            endRz = (float) -t1x;
+                            curved = true;
+                        }
+                    }
+                    int parts = curved
+                            ? Math.min(10, Math.max(2, (int) Math.ceil(len / 0.28D)))
+                            : Math.min(8, Math.max(1, (int) Math.ceil(len / 0.35D)));
+                    double x0 = track.prevX[w], y0 = track.prevY[w], z0 = track.prevZ[w];
+                    double x1 = wheelWX[w], y1 = wheelWY[w], z1 = wheelWZ[w];
+                    double m0x = t0x * len, m0z = t0z * len;
+                    double m1x = t1x * len, m1z = t1z * len;
+                    double ax = x0, ay = y0, az = z0;
+                    float arx = r0x, arz = r0z, ahw = hw0;
+                    float prevArc = track.arc[w];
+                    for (int part = 1; part <= parts; part++) {
+                        double q = part / (double) parts;
+                        double bx, by = y0 + dy * q, bz;
+                        float brx, brz;
+                        if (curved && part < parts) {
+                            double q2 = q * q, q3 = q2 * q;
+                            double h00 = 2.0D * q3 - 3.0D * q2 + 1.0D;
+                            double h10 = q3 - 2.0D * q2 + q;
+                            double h01 = -2.0D * q3 + 3.0D * q2;
+                            double h11 = q3 - q2;
+                            bx = h00 * x0 + h10 * m0x + h01 * x1 + h11 * m1x;
+                            bz = h00 * z0 + h10 * m0z + h01 * z1 + h11 * m1z;
+                            // Hermite 一阶导数给出精确局部切线与法线，确保子段间零扭曲无缝衔接
+                            double d00 = 6.0D * q2 - 6.0D * q;
+                            double d10 = 3.0D * q2 - 4.0D * q + 1.0D;
+                            double d01 = -6.0D * q2 + 6.0D * q;
+                            double d11 = 3.0D * q2 - 2.0D * q;
+                            double tx = d00 * x0 + d10 * m0x + d01 * x1 + d11 * m1x;
+                            double tz = d00 * z0 + d10 * m0z + d01 * z1 + d11 * m1z;
+                            double tLen = Math.sqrt(tx * tx + tz * tz);
+                            if (tLen > 1.0E-5D) {
+                                brx = (float) (tz / tLen);
+                                brz = (float) (-tx / tLen);
+                            } else {
+                                brx = endRx;
+                                brz = endRz;
+                            }
+                        } else if (part == parts) {
+                            bx = x1;
+                            bz = z1;
+                            brx = endRx;
+                            brz = endRz;
+                        } else {
+                            bx = x0 + dx * q;
+                            bz = z0 + dz * q;
+                            brx = perpX;
+                            brz = perpZ;
+                        }
+                        float bhw = hw0 + (tireHalfW - hw0) * (float) q;
+                        float nextArc = track.arc[w] + (float) (len * q);
+                        addSkidSegment(ax, ay, az, bx, by, bz,
+                                arx, arz, brx, brz, ahw, bhw,
+                                mat.skidR, mat.skidG, mat.skidB, markAlpha, now, skidLife,
+                                prevArc, nextArc, slip);
+                        ax = bx; ay = by; az = bz;
+                        arx = brx; arz = brz; ahw = bhw;
+                        prevArc = nextArc;
+                    }
                     track.arc[w] += (float) len;
-                    track.prevX[w] = wheelWX[w];
-                    track.prevY[w] = wheelWY[w];
-                    track.prevZ[w] = wheelWZ[w];
-                    track.prevRightX[w] = perpX;
-                    track.prevRightZ[w] = perpZ;
+                    track.prevX[w] = x1;
+                    track.prevY[w] = y1;
+                    track.prevZ[w] = z1;
+                    track.prevRightX[w] = endRx;
+                    track.prevRightZ[w] = endRz;
                     track.prevHalfW[w] = tireHalfW;
                     track.hasPrevDir[w] = true;
                 }

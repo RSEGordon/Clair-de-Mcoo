@@ -51,9 +51,10 @@ void main() {
     float groove2 = 1.0 - detail * 0.20 * exp(-u * u * 256.0);
     float grain = 0.90 + 0.10 * (1.0 - smoothstep(0.05, 0.16, footprint.y))
             * sin(vUv.y * 24.0 + abs(u) * 7.0);
-    float tread = smoothstep(0.35, 0.85, cos(vUv.y * 42.0 - abs(u) * 4.5));
-    float cuts = 1.0 - 0.56 * tread * detail * (1.0 - smoothstep(0.035, 0.09, footprint.y));
-    float alpha = vColor.a * edge * mix(groove1 * groove2 * cuts, 1.0, vSlip) * grain;
+    // Keep the longitudinal mark continuous. The former periodic cosine cut
+    // made every ribbon look like separated dashes, especially on curved
+    // tracks where vUv.y changes with each tessellated segment.
+    float alpha = vColor.a * edge * mix(groove1 * groove2, 1.0, vSlip) * grain;
     if (alpha < 0.008) {
         discard;
     }

@@ -13,12 +13,23 @@ void main() {
     if (d >= 1.0) discard;
     vec4 world = uInvViewProj * vec4(vec3(uv, d) * 2.0 - 1.0, 1.0);
     if (world.w <= 1e-6) discard;
-    vec3 delta = world.xyz / world.w - vOrigin;
+    vec3 surface = world.xyz / world.w;
+    // Underglow is a ground receiver. Depth alone also finds the car door,
+    // wheel sidewalls and bumper, which turns the soft pool into a cyan strip
+    // painted on the vehicle. Keep upward-facing terrain and reject vertical
+    // bodywork; abs() handles the sign of screen-space derivatives.
+    vec3 normal = normalize(cross(dFdx(surface), dFdy(surface)));
+    if (abs(normal.y) < 0.55) discard;
+    vec3 delta = surface - vOrigin;
     float h = dot(delta, normalize(cross(vForward, vRight)));
     vec2 q = vec2(dot(delta, vRight), dot(delta, vForward));
     float r2 = dot(q, q);
-    if (r2 >= 2.7225 || h > 0.45 || h < -1.6) discard;
-    float height = smoothstep(-1.6, -0.08, h) * (1.0 - smoothstep(0.04, 0.45, h));
-    float falloff = exp(-1.42 * r2) * (1.0 - smoothstep(1.2, 2.7225, r2));
-    fragColor = vec4(1.0 - exp(-vEnergy * (height * falloff * 1.35)), 0.0);
+    if (r2 >= 4.0 || h > -0.06 || h < -1.6) discard;
+    float height = smoothstep(-1.6, -0.10, h) * (1.0 - smoothstep(0.04, 0.45, h));
+    // Broad Gaussian core plus a very soft outer shoulder. This avoids the
+    // visible rectangle caused by the former hard 2.72 ellipse cutoff.
+    float core = exp(-1.85 * r2);
+    float shoulder = 1.0 - smoothstep(1.0, 4.0, r2);
+    float falloff = core * (0.78 + 0.22 * shoulder);
+    fragColor = vec4(1.0 - exp(-vEnergy * (height * falloff * 1.10)), 0.0);
 }

@@ -28,8 +28,13 @@ public abstract class VehicleUnderglowIrisMixin {
     @Inject(method = "strip", at = @At("HEAD"), cancellable = true, require = 0)
     private static void clair$strip(VertexConsumer vertices, PoseStack.Pose pose, float minX, float maxX,
                                     float minZ, float maxZ, float y, int rgb, float strength, CallbackInfo ci) {
-        clair$light(pose, (minX + maxX) * .5f, y, (minZ + maxZ) * .5f,
-                (maxX - minX) * .68f, (maxZ - minZ) * .52f, rgb, strength, ci);
+        if (!IrisAddonConfig.flymeEnabled() || !IrisCompat.shadersActive()) return;
+        if (EntityModelShadowPass.isExtractingShadow() || IrisCompat.shadowPass()) {
+            ci.cancel();
+        } else if (IrisStageHooks.isInWorldRender()
+                && UnderglowPass.addStrip(pose.pose(), minX, maxX, minZ, maxZ, y, rgb, strength)) {
+            ci.cancel();
+        }
     }
 
     private static void clair$light(PoseStack.Pose pose, float x, float y, float z, float rx, float rz,

@@ -44,7 +44,10 @@ public final class IrisGroundEffectsCollector {
     public static final float SKID_FADE_SEC = 8.0F;
 
     private static final float MIN_SEGMENT_DIST_SQ = 0.22F * 0.22F;
-    private static final float MAX_SEGMENT_DIST_SQ = 3.2F * 3.2F;
+    // Physics telemetry can arrive at 10 Hz while a fast vehicle covers more
+    // than 3.2 blocks between samples. Long samples are tessellated below;
+    // discarding them creates the regular dashed marks seen on high-speed turns.
+    private static final float MAX_SEGMENT_DIST_SQ = 8.0F * 8.0F;
     private static final float MAX_STEP_DY = 0.35F;
 
     private static final long ORIGIN_NANOS = System.nanoTime();
@@ -695,10 +698,30 @@ public final class IrisGroundEffectsCollector {
                         isRear, steerDeg, absSpeed, rollingMps, braking, handbraking, launchCharge, dt);
             } else if (contact == null) track.wheels[w].reset();
             boolean looseTrack = tracksOn && wheelGrounded[w] && (mat.dusty || mat == SurfaceMaterial.GRASS) && absSpeed > .25f;
-            if (!wheelGrounded[w] || (!looseTrack && slip <= 0)) {
+            if (!wheelGrounded[w]) {
                 track.stationary[w] = 0;
                 track.hasPrev[w] = false;
                 track.hasPrevDir[w] = false;
+                continue;
+            }
+            // Keep the track anchored through a brief zero-slip telemetry
+            // sample, but advance that anchor. Reusing an old position here
+            // would draw a mark across the whole interval in which the wheel
+            // was actually rolling without slipping.
+            if (!looseTrack && slip <= 0) {
+                track.stationary[w] = 0;
+                if (track.hasPrev[w]) {
+                    track.prevX[w] = wheelWX[w];
+                    track.prevY[w] = wheelWY[w];
+                    track.prevZ[w] = wheelWZ[w];
+                    track.hasPrevDir[w] = false;
+                } else {
+                    track.prevX[w] = wheelWX[w];
+                    track.prevY[w] = wheelWY[w];
+                    track.prevZ[w] = wheelWZ[w];
+                    track.hasPrev[w] = true;
+                    track.hasPrevDir[w] = false;
+                }
                 continue;
             }
             float pressure = looseTrack ? .34f : 0;
@@ -773,8 +796,8 @@ public final class IrisGroundEffectsCollector {
                         }
                     }
                     int parts = curved
-                            ? Math.min(10, Math.max(2, (int) Math.ceil(len / 0.28D)))
-                            : Math.min(8, Math.max(1, (int) Math.ceil(len / 0.35D)));
+                            ? Math.min(32, Math.max(2, (int) Math.ceil(len / 0.28D)))
+                            : Math.min(32, Math.max(1, (int) Math.ceil(len / 0.35D)));
                     double x0 = track.prevX[w], y0 = track.prevY[w], z0 = track.prevZ[w];
                     double x1 = wheelWX[w], y1 = wheelWY[w], z1 = wheelWZ[w];
                     double m0x = t0x * len, m0z = t0z * len;

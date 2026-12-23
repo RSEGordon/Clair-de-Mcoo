@@ -525,7 +525,9 @@ void main() {
     // Cluster near both ends when looking along the axis. A continuous
     // warp avoids a visible ring where a discrete sample mode would switch.
     float cluster = smoothstep(0.15, 0.85, abs(slope));
-    const int intervals = 10;
+    // Match VolumetricBeamRenderer.INTERVALS. Ten midpoint samples turn the
+    // visibility changes on water/glass into concentric bands on wide cones.
+    const int intervals = 32;
     for (int k = 0; k < intervals; k++) {
         float s = float(k + 1) / float(intervals);
         s = mix(s, smoothstep(0.0, 1.0, s), cluster);

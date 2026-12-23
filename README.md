@@ -1,5 +1,7 @@
 # Clair de Mcoo
 
+**4.0.5** 修复高速车辆轮胎印断续和无打滑路段被错误补画的问题；提高体积光束积分采样，消除水面/玻璃上的同心分层条纹。已在 Minecraft 26.2 + Iris 1.11.2 + Complementary Unbound 实机启动验证。
+
 **4.0.3** 世界灯的光晕、光芯和星芒随距离衰减，近处灯光检查到相机的整段遮挡，Voxy 远灯搜索范围扩展至 1024 格。[四组海晶灯实机对照](docs/world-lights-4.0.3.md)
 
 **4.0.2** 修复密集连发烟花时后续彩色火花缺少光晕和星芒的问题，并在 Voxy 远景遮挡数据就绪前暂缓显示对应灯光。[烟花对照](docs/evidence/v4.0.2/fireworks.jpg) · [远景遮挡对照](docs/evidence/v4.0.2/voxy.png)
@@ -88,7 +90,7 @@
 
 1. 保留官方原版 `mcoo-lights-client`（可选）与 `Iris 1.11.2+mc26.2` + `Sodium 0.9.1+mc26.2`；
 2. **可选**安装 HiOre `>= 26.52.57` 以启用实时配置面板与跨模组切换；不装 HiOre 时所有渲染功能照常工作；
-3. 将 `clair-de-mcoo-4.0.3+mc26.2.jar` 放入客户端 `mods/` 目录；`-sources.jar` 仅供开发使用；
+3. 将 `clair-de-mcoo-4.0.5+mc26.2.jar` 放入客户端 `mods/` 目录；`-sources.jar` 仅供开发使用；
 4. 无需服务端安装，不修改数据包与网络协议。
 
 ---

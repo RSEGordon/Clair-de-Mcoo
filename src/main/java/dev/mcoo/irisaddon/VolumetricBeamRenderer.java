@@ -80,7 +80,10 @@ public final class VolumetricBeamRenderer {
     private static final float FAR_PLANE_MARGIN = 0.92F;
     private static final float MIN_RENDER_LENGTH = 0.05F;
     /** 光程积分区间数。 */
-    private static final int INTERVALS = 10;
+    // Ten midpoint samples quantize the water/glass visibility transition into
+    // visible concentric bands on wide, oblique cones. Keep the shader loop
+    // fixed-size, but give the integration enough intervals to remain smooth.
+    private static final int INTERVALS = 32;
     /** Monotonic animation clock origin for underwater caustics / light curtains. */
     private static final long TIME_ORIGIN_NANOS = System.nanoTime();
 

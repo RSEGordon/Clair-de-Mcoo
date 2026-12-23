@@ -799,6 +799,22 @@ public final class IrisGroundEffectsRenderer {
             double rx1 = s.x1 - eye.x;
             double ry1 = s.y1 + 0.018D - eye.y;
             double rz1 = s.z1 - eye.z;
+            // Adjacent telemetry/tessellation quads share a mathematical edge,
+            // but rasterization can still leave a one-pixel seam on a curve.
+            // Extend each end slightly along the local tire path so the marks
+            // overlap instead of appearing as regularly spaced dashes.
+            double pathX = rx1 - rx0;
+            double pathZ = rz1 - rz0;
+            double pathLen = Math.sqrt(pathX * pathX + pathZ * pathZ);
+            if (pathLen > 1.0E-4D) {
+                double overlap = Math.min(0.14D, pathLen * 0.30D);
+                double ox = pathX / pathLen * overlap;
+                double oz = pathZ / pathLen * overlap;
+                rx0 -= ox;
+                rz0 -= oz;
+                rx1 += ox;
+                rz1 += oz;
+            }
             float fade = 1.0F;
             float remaining = s.lifetimeSec - age;
             if (remaining < IrisGroundEffectsCollector.SKID_FADE_SEC) {

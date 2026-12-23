@@ -37,10 +37,11 @@ void main() {
     if (fullZ + 0.05 < vLinearZ) {
         discard;
     }
-    // 必须紧贴真实不透明地面（防止悬空飘在台阶边缘或水面上）
-    if (abs(opaqueZ - vLinearZ) > 0.35) {
-        discard;
-    }
+    // Do not compare against opaqueZ here. Shaderpacks can reconstruct that
+    // depth with small per-tile differences, which alternately discards
+    // neighboring skid quads and produces dashed marks on flat ground. The
+    // full-depth occlusion test above still hides marks behind the vehicle and
+    // foreground geometry.
 
     // 程序化真实橡胶胎纹：左右羽化 + 中央双排水槽纹理 + 细微橡胶颗粒感
     float u = vUv.x; // -1..+1 across tire width
@@ -49,8 +50,9 @@ void main() {
     float channel = (abs(u) - 0.30) * 11.0;
     float groove1 = 1.0 - detail * 0.32 * exp(-channel * channel);
     float groove2 = 1.0 - detail * 0.20 * exp(-u * u * 256.0);
-    float grain = 0.90 + 0.10 * (1.0 - smoothstep(0.05, 0.16, footprint.y))
-            * sin(vUv.y * 24.0 + abs(u) * 7.0);
+    // Do not modulate opacity along vUv.y: at the short tessellation scale it
+    // becomes visible as a row of repeated dashes instead of a tire mark.
+    float grain = 1.0;
     // Keep the longitudinal mark continuous. The former periodic cosine cut
     // made every ribbon look like separated dashes, especially on curved
     // tracks where vUv.y changes with each tessellated segment.

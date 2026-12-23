@@ -663,13 +663,28 @@ public final class IrisAddonPanelScreen extends Screen {
     // ------------------------------------------------------------------
 
     private OreBox groundPage(ComponentContext context) {
-        OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
-        body.addChild(togglePair(context, "地面车轮特效总开关",
-                IrisAddonConfig::flymeGroundEffectsEnabled, IrisAddonConfig::setFlymeGroundEffectsEnabled,
-                "高速尾灯流光 (>27m/s)",
+        float gap = Math.clamp((bodyHeight - 12 * ROW_H - SECTION_H) / 12f, 0f, rowGap);
+        OreBox body = column(context, CONTENT_W, bodyHeight, gap);
+        OreBox switches = row(context, CONTENT_W, ROW_H);
+        switches.style().gap(10f);
+        float cell = (CONTENT_W - 20f) / 3f;
+        switches.addChild(toggleCell(context, "车轮特效", cell, ROW_H,
+                IrisAddonConfig::flymeGroundEffectsEnabled, IrisAddonConfig::setFlymeGroundEffectsEnabled));
+        switches.addChild(toggleCell(context, "大灯转向随动", cell, ROW_H,
+                IrisAddonConfig::headlightSteering, IrisAddonConfig::setHeadlightSteering));
+        switches.addChild(toggleCell(context, "高速尾灯流光", cell, ROW_H,
                 IrisAddonConfig::flymeTaillightTrailEnabled, IrisAddonConfig::setFlymeTaillightTrailEnabled));
+        body.addChild(switches);
 
-        body.addChild(sectionHeader(context, "高速尾灯流光拖影"));
+        body.addChild(sliderRow(context, "大灯最大偏转角：", 0f, IrisAddonConfig.MAX_HEADLIGHT_ANGLE,
+                IrisAddonConfig::headlightSteeringAngle, IrisAddonConfig::setHeadlightSteeringAngle,
+                v -> String.format(java.util.Locale.ROOT, "%.1f°", v)));
+        body.addChild(sliderRow(context, "车底灯照射范围：", .30f, 1.50f,
+                IrisAddonConfig::underglowSpread, IrisAddonConfig::setUnderglowSpread,
+                IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "车底灯亮度：", 0f, 2.00f,
+                IrisAddonConfig::underglowIntensity, IrisAddonConfig::setUnderglowIntensity,
+                IrisAddonPanelScreen::percent));
         body.addChild(sliderRow(context, "尾灯流光亮度：", 0.20f, 2.50f,
                 IrisAddonConfig::flymeTaillightTrailIntensity, IrisAddonConfig::setFlymeTaillightTrailIntensity,
                 IrisAddonPanelScreen::percent));
@@ -677,10 +692,10 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::flymeTaillightTrailLength, IrisAddonConfig::setFlymeTaillightTrailLength,
                 IrisAddonPanelScreen::percent));
 
-        body.addChild(sectionHeader(context, "四轮轮胎痕迹"));
-        body.addChild(toggleRow(context, "车辙印（松软路面碾压）",
-                IrisAddonConfig::flymeTireTracksEnabled, IrisAddonConfig::setFlymeTireTracksEnabled));
-        body.addChild(toggleRow(context, "滑移印（打滑、漂移、烧胎）",
+        body.addChild(sectionHeader(context, "轮胎痕迹、烧胎烟与路面扬尘"));
+        body.addChild(togglePair(context, "车辙印（松软路面）",
+                IrisAddonConfig::flymeTireTracksEnabled, IrisAddonConfig::setFlymeTireTracksEnabled,
+                "滑移印（打滑、漂移、烧胎）",
                 IrisAddonConfig::flymeSkidMarksEnabled, IrisAddonConfig::setFlymeSkidMarksEnabled));
         body.addChild(sliderRow(context, "轮胎痕迹浓度：", 0.20f, 2.00f,
                 IrisAddonConfig::flymeSkidIntensity, IrisAddonConfig::setFlymeSkidIntensity,
@@ -689,7 +704,6 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::flymeSkidLifetimeSec, IrisAddonConfig::setFlymeSkidLifetimeSec,
                 v -> Math.round(v) + " 秒"));
 
-        body.addChild(sectionHeader(context, "3D 体积烧胎烟与路面扬尘（半分辨率极速步进）"));
         body.addChild(sliderRow(context, "烧胎/漂移浓烟浓度：", 0.00f, 2.00f,
                 IrisAddonConfig::flymeTireSmokeIntensity, IrisAddonConfig::setFlymeTireSmokeIntensity,
                 IrisAddonPanelScreen::percent));

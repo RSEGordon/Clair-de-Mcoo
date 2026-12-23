@@ -116,6 +116,10 @@ public final class FlyMeLightBridge {
         }
         if (!groundReflectChecked) {
             groundReflectChecked = true;
+            fGroundTelemetry = findField(proxyState.getClass(), "groundTelemetry");
+            if (fGroundTelemetry != null) {
+                mGtWheelSteer = findFloatArgMethod(fGroundTelemetry.getType(), "wheelSteerDeg");
+            }
             try {
                 fGroundConfig = proxyState.getClass().getField("groundConfig");
             } catch (Throwable ignored) {
@@ -218,11 +222,10 @@ public final class FlyMeLightBridge {
                         flareWidth * size, flareHeight * size, clamp(r, 0, 1), clamp(g, 0, 1), clamp(b, 0, 1),
                         clamp(brightness, 0, 1), 0, true));
             }
-            // 仅记录纯红色尾灯 / 刹车灯（严格排除琥珀色转向灯：g 必须极低且对象名非转向灯！）
+            // FlyMe 26.74 resolves accent RGB before submitFlare. Named rear lamps
+            // can now be any colour; retain the red fallback for unnamed model bones.
             if (invChassisValid && brightness > 0.05F && IrisAddonConfig.flymeTaillightTrailEnabled()
-                    && r > 0.55F && g < 0.28F && b < 0.28F
-                    && r > g * 2.8F && r > b * 2.5F
-                    && !isTurnSignalName(currentObjectName)) {
+                    && isTrailLamp(currentObjectName, r, g, b)) {
                 recordFrameTaillight(center, axisWorld, flareHeight * size, r, g, b, brightness);
             }
         }
@@ -361,13 +364,15 @@ public final class FlyMeLightBridge {
         if (!(beamBrightness > 1.0E-4F)) {
             return;
         }
+        float swivel = headlightSwivel(mouthCam, axisWorld);
+        Vector3f aim = swivel == 0 ? axisWorld : new Vector3f(axisWorld).rotateY(swivel);
         VolumetricBeam beam = new VolumetricBeam(originX, originY, originZ,
-                axisWorld, length, angleDeg, startOffset,
+                aim, length, angleDeg, startOffset,
                 clamp(r, 0.0F, 1.0F), clamp(g, 0.0F, 1.0F), clamp(b, 0.0F, 1.0F),
                 beamBrightness, null, currentVehicleRootId);
         if (currentVehicleGround && groundBeamPassActive && frameGroundBeams.size() < 8) {
             frameGroundBeams.add(new BufferedGroundBeam(
-                    beam, new Vector3f(mouthCam), radiusStart, radiusEnd));
+                    beam, mouthCam, axisWorld, swivel, radiusEnd));
         } else {
             VolumetricBeamCollector.add(beam);
         }
@@ -1132,6 +1137,15 @@ public final class FlyMeLightBridge {
     private static final float[] TAIL_BRIGHT = new float[MAX_FRAME_TAILLIGHTS];
     private static final boolean[] TAIL_IS_BRAKE = new boolean[MAX_FRAME_TAILLIGHTS];
 
+    private static boolean isTrailLamp(String name, float r, float g, float b) {
+        if (isTurnSignalName(name) || Math.max(r, Math.max(g, b)) <= .01f) return false;
+        String lower = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("reverse") || lower.contains("backup") || lower.contains("倒车")) return false;
+        return lower.contains("taillight") || lower.contains("tail_light") || lower.contains("rear_light")
+                || lower.contains("rearlight") || lower.contains("尾灯") || isBrakeLightName(name)
+                || (r > .55f && g < .28f && b < .28f && r > g * 2.8f && r > b * 2.5f);
+    }
+
     private static boolean isTurnSignalName(String objectName) {
         if (objectName == null || objectName.isEmpty()) {
             return false;
@@ -1267,9 +1281,38 @@ public final class FlyMeLightBridge {
         TAIL_IS_BRAKE[slot] = isBrake;
     }
 
-    private record BufferedGroundBeam(VolumetricBeam beam, Vector3f mouthCam,
-                                      float radiusStart, float radiusEnd) {
+    private static float groundSwivel;
+
+    private static float readHeadlightSwivel(ProxyModelRenderer.ProxyRenderState<?> state) {
+        if (!IrisAddonConfig.headlightSteering() || state.proxyState == null || mGtWheelSteer == null) return 0;
+        try {
+            if (fHasGroundTelemetry != null && !fHasGroundTelemetry.getBoolean(state.proxyState)) return 0;
+            Object telemetry = fGroundTelemetry.get(state.proxyState);
+            if (telemetry == null) return 0;
+            float steer = ((Number) mGtWheelSteer.invoke(telemetry, state.partialTick)).floatValue();
+            // FlyMe uses 28 degrees for normal full lock. Extended wheel mode
+            // can exceed that, but never turn the lamps past the selected limit.
+            if (!Float.isFinite(steer)) return 0;
+            float fraction = Math.clamp(steer / 28f, -1f, 1f);
+            return (float) Math.toRadians(fraction * IrisAddonConfig.headlightSteeringAngle());
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            return 0;
+        }
     }
+
+    private static float headlightSwivel(Vector3f mouth, Vector3f axis) {
+        if (groundSwivel == 0 || !currentVehicleGround || !groundBeamPassActive || !invChassisValid
+                || isTurnSignalName(currentObjectName)) return 0;
+        // Some packs attach both headlight beams to the body bone. Check the
+        // direction and position in vehicle space rather than relying on its name.
+        Matrix4f inv = INV_CHASSIS_MAT;
+        float forward = inv.m02() * axis.x + inv.m12() * axis.y + inv.m22() * axis.z;
+        float localZ = inv.m02() * mouth.x + inv.m12() * mouth.y + inv.m22() * mouth.z + inv.m32();
+        return forward > .8f && (localZ > 0 || isHeadlightLampName(currentObjectName)) ? groundSwivel : 0;
+    }
+
+    private record BufferedGroundBeam(VolumetricBeam beam, Vector3f mouthCam, Vector3f lensAxis,
+                                      float swivel, float radiusEnd) {}
 
     private record EmissiveHeadlightBox(float minX, float minY, float minZ,
                                         float maxX, float maxY, float maxZ) {
@@ -1334,7 +1377,8 @@ public final class FlyMeLightBridge {
                 VolumetricBeamCollector.add(base);
                 continue;
             }
-            Vector3f axis = new Vector3f(base.axis()).normalize();
+            // Fit the mouth to the stationary housings before rotating the light.
+            Vector3f axis = entry.lensAxis();
             Vector3f side;
             if (carRight != null) {
                 side = new Vector3f(carRight).fma(-carRight.dot(axis), axis);
@@ -1408,9 +1452,10 @@ public final class FlyMeLightBridge {
             float angleDeg = (float) Math.toDegrees(2.0D * Math.atan(tanHalf));
             float startOffset = -mergedStartR / tanHalf;
 
+            if (entry.swivel() != 0) side.rotateY(entry.swivel());
             VolumetricBeamCollector.add(new VolumetricBeam(
                     originX, originY, originZ,
-                    axis, length, angleDeg, startOffset,
+                    base.axis(), length, angleDeg, startOffset,
                     base.baseR(), base.baseG(), base.baseB(), base.brightness(),
                     null, base.ignoreRootEntityId(),
                     false, null, 0.0F, length, 0.0F, aspectY, side));
@@ -1428,6 +1473,7 @@ public final class FlyMeLightBridge {
         frameGroundBeams.clear();
         frameEmissiveHeadlights.clear();
         groundBeamPassActive = true;
+        groundSwivel = state == null ? 0 : readHeadlightSwivel(state);
         currentGroundCamPos = cameraPos != null ? cameraPos : cameraPosition();
         currentWheelModelKey = null;
         if (state == null || poseStack == null) {
@@ -1591,7 +1637,6 @@ public final class FlyMeLightBridge {
             if (!groundFxReflectChecked) {
                 groundFxReflectChecked = true;
                 Class<?> cls = ps.getClass();
-                fGroundTelemetry = findField(cls, "groundTelemetry");
                 fGroundOnGround = findField(cls, "groundOnGround");
                 fGroundBraking = findField(cls, "groundBraking");
                 fGroundHandbraking = findField(cls, "groundHandbraking");
@@ -1640,7 +1685,6 @@ public final class FlyMeLightBridge {
                     mGtInitialized = findNoArgMethod(gt.getClass(), "isInitialized");
                     mGtSpeedMps = findFloatArgMethod(gt.getClass(), "speedMps");
                     mGtLaunchCharge = findFloatArgMethod(gt.getClass(), "launchCharge");
-                    mGtWheelSteer = findFloatArgMethod(gt.getClass(), "wheelSteerDeg");
                     mGtWheelSpin = findFloatArgMethod(gt.getClass(), "wheelSpinDeg");
                 }
                 boolean gtReady = mGtInitialized == null || Boolean.TRUE.equals(mGtInitialized.invoke(gt));
@@ -1747,7 +1791,7 @@ public final class FlyMeLightBridge {
                     }
                     float rearDot = TAIL_AX[i] * backX + TAIL_AZ[i] * backZ;
                     if (rearDot < 0.20F) {
-                        continue; // 仅车尾朝后的红尾灯 / 刹车灯拖出流光
+                        continue; // 仅朝后的尾灯 / 刹车灯拖出流光
                     }
                     IrisGroundEffectsCollector.sampleTaillightTrail(ent.getId(), TAIL_KEY[i],
                             TAIL_WX[i], TAIL_WY[i], TAIL_WZ[i], absSpeed, TAIL_H[i],

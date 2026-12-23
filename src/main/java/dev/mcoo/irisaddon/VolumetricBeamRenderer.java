@@ -47,7 +47,7 @@ import java.util.List;
  * <ol>
  *   <li><b>删除 {@code midCut} 单扇区硬平面截断</b>：光程区间 {@code [tEnter, tExit]} 只由
  *       圆锥解析交点与场景欧氏深度 {@code tScene} 决定。天空刀切线 / 交叉暗楔块的根因被移除。</li>
- *   <li><b>10 段自适应积分</b>：沿可见光程分配采样区间，复用相邻端点，
+ *   <li><b>自适应积分</b>：沿可见光程分配采样区间，复用相邻端点，
  *       在遮挡和染色边界补采样，避免逐像素随机抖动在暗部产生亮点。</li>
  *   <li><b>2D 圆盘遮挡图 + 柔和半影</b>：{@code ConeOcclusion2D} 提供的 {@code G×G} 圆盘数据
  *       用硬件 {@code GL_LINEAR} 采样；{@code cut} 处用随轴向变宽的 {@code smoothstep} 半影，
@@ -79,19 +79,18 @@ public final class VolumetricBeamRenderer {
     /** 渲染长度不超过远平面的这个比例，避免远端封盖被裁剪。 */
     private static final float FAR_PLANE_MARGIN = 0.92F;
     private static final float MIN_RENDER_LENGTH = 0.05F;
-    /** 光程积分区间数。 */
-    // Ten midpoint samples quantize the water/glass visibility transition into
-    // visible concentric bands on wide, oblique cones. Keep the shader loop
-    // fixed-size, but give the integration enough intervals to remain smooth.
     private static final int INTERVALS = 32;
+    private static final float[] CLEAR_BEAMS = {0, 0, 0, 0};
     /** Monotonic animation clock origin for underwater caustics / light curtains. */
     private static final long TIME_ORIGIN_NANOS = System.nanoTime();
 
     private static final String VERTEX_SHADER = ShaderSource.load("beam/volume.vsh");
 
-    private static final String FRAGMENT_SHADER = ShaderSource.load("beam/volume.fsh");
+    private static final String FRAGMENT_SHADER = ShaderSource.load("beam/volume.fsh")
+            .replace("BEAM_INTERVALS", Integer.toString(INTERVALS));
 
     private int program = -1;
+    private int resolveProgram = -1;
     private int vao = -1;
     private int vbo = -1;
     private int occCutTexture = -1;
@@ -210,6 +209,9 @@ public final class VolumetricBeamRenderer {
             int vertexShader = compileShader(GL20.GL_VERTEX_SHADER, "mcoo_iris_beam.vsh", VERTEX_SHADER);
             int fragmentShader = compileShader(GL20.GL_FRAGMENT_SHADER, "mcoo_iris_beam.fsh", FRAGMENT_SHADER);
             program = linkProgram("mcoo_iris_beam", vertexShader, fragmentShader);
+            resolveProgram = linkProgram("beam resolve",
+                    compileShader(GL20.GL_VERTEX_SHADER, "beam resolve vs", ShaderSource.load("optics/composite.vsh")),
+                    compileShader(GL20.GL_FRAGMENT_SHADER, "beam resolve fs", ShaderSource.load("beam/resolve.fsh")));
 
             uniformViewProj = GlStateManager._glGetUniformLocation(program, "uViewProj");
             uniformApex = GlStateManager._glGetUniformLocation(program, "uApex");
@@ -542,6 +544,9 @@ public final class VolumetricBeamRenderer {
                     entityDepthAuthoritative = entityShadowPass.hasAuthoritativeSceneDepth();
                 }
             }
+            // Screen blending is associative. Accumulate the light layer over black
+            // in FP16 so coincident cones cannot round to the same 8-bit step per lamp.
+            GlFramebuffer beamTarget = candidates.size() > 1 ? renderTargets.beamFramebuffer() : screenTarget;
             IrisPipelineAccess.forceBindFramebuffer(screenTarget);
             GlStateManager._viewport(0, 0, width, height);
             GlStateManager._disableScissorTest();
@@ -594,8 +599,12 @@ public final class VolumetricBeamRenderer {
                 GlStateManager._activeTexture(GL13.GL_TEXTURE10);
                 previousTileTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
                 tileCount = mirrorTiles.prepare(width, height, vao);
-                IrisPipelineAccess.forceBindFramebuffer(screenTarget);
                 GlStateManager._viewport(0, 0, width, height);
+            }
+            IrisPipelineAccess.forceBindFramebuffer(beamTarget);
+            if (beamTarget != screenTarget) {
+                GlStateManager._colorMask(0, 0xF);
+                GL30.glClearBufferfv(GL11.GL_COLOR, 0, CLEAR_BEAMS);
             }
             beginBeamState();
             GlStateManager._glBindVertexArray(vao);
@@ -678,7 +687,7 @@ public final class VolumetricBeamRenderer {
                     // The bake pass rebinds FBO / program / VAO and disables cull, blend
                     // and depth: restore everything the cone draw relies on (also after a
                     // failed bake, which may have touched GL state already).
-                    IrisPipelineAccess.forceBindFramebuffer(screenTarget);
+                    IrisPipelineAccess.forceBindFramebuffer(beamTarget);
                     GlStateManager._viewport(0, 0, width, height);
                     GlStateManager._glUseProgram(program);
                     GlStateManager._glBindVertexArray(vao);
@@ -734,13 +743,21 @@ public final class VolumetricBeamRenderer {
                 }
             }
             if (dynamicOptics.hasGeometry()) {
-                // Render all dynamic optical capsules + surface splats smoothly onto
-                // mainRenderTarget in one unified composite pass per frame.
+                // Secondary rays share the same light layer as the primary cones.
                 dynamicOptics.renderAndComposite(width, height, depthId,
                         entityDepthAuthoritative ? depthId : fullDepthId,
                         sceneCopied ? renderTargets.sceneColorCopyTexture() : 0,
                         viewProjection, inverseProjection, invView, reverseZ,
-                        voxelGrid, eye, fogColor, screenTarget, sceneCopied);
+                        voxelGrid, eye, fogColor, beamTarget, sceneCopied);
+            }
+            if (beamTarget != screenTarget) {
+                IrisPipelineAccess.forceBindFramebuffer(screenTarget);
+                beginBeamState();
+                GlStateManager._disableCull();
+                GlStateManager._glBindVertexArray(vao);
+                GlStateManager._glUseProgram(resolveProgram);
+                bindTextureUnit(GL13.GL_TEXTURE0, renderTargets.beamColorTexture());
+                GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
             }
 
             if (!loggedFirstDraw && drawnBeams > 0) {
@@ -776,7 +793,7 @@ public final class VolumetricBeamRenderer {
         }
     }
 
-    // Complementary stores world normals and final Fresnel weight in signed colortex4.
+    // Complementary stores world normals and the square root of the reflection weight in colortex4.
     private static int mirrorTexture(IrisRenderingPipeline pipeline, RenderTargets targets, int w, int h) {
         if (!IrisAddonConfig.beamMirror() || !IrisAddonConfig.pbr() || targets.getRenderTargetCount() <= 4) return 0;
         String pack = IrisPipelineAccess.packName().toLowerCase(java.util.Locale.ROOT);
@@ -1083,6 +1100,8 @@ public final class VolumetricBeamRenderer {
     }
 
     public void destroy() {
+        if (resolveProgram > 0) GlStateManager.glDeleteProgram(resolveProgram);
+        resolveProgram = -1;
         if (program != -1) {
             try {
                 GlStateManager.glDeleteProgram(program);

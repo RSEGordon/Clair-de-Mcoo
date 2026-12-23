@@ -61,6 +61,12 @@ uniform float uAspectY;
 const float INF = 1.0e6;
 const ivec3 VOXEL_MASK = ivec3(255, 255, 255);
 
+int voxelCode(ivec3 local) {
+    ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
+    vec2 rg = texelFetch(uVoxelTex, texel, 0).rg;
+    return int(floor(rg.r * 255.0 + 0.5)) + (int(floor(rg.g * 255.0 + 0.5)) << 8);
+}
+
 int sampleWorldVoxel(vec3 camRelPos) {
     if (uHasVoxelGrid == 0) {
         return 0;
@@ -69,9 +75,56 @@ int sampleWorldVoxel(vec3 camRelPos) {
     if (any(lessThan(local, ivec3(0))) || any(greaterThanEqual(local, uVoxelSize))) {
         return 0;
     }
-    ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
-    vec2 rg = texelFetch(uVoxelTex, texel, 0).rg;
-    return int(floor(rg.r * 255.0 + 0.5)) + (int(floor(rg.g * 255.0 + 0.5)) << 8);
+    return voxelCode(local);
+}
+
+// Trace from the reflecting surface to the cone, including the gap before
+// tEnter. A fixed sample count skips thin roofs as the cone exit moves away.
+float mirrorBlocker(vec3 origin, vec3 dir, float limit) {
+    vec3 ro = uCamMinusVoxelMin + origin;
+    vec3 stepDir = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(dir, vec3(0.0)));
+    vec3 delta = 1.0 / max(abs(dir), vec3(1e-8));
+    vec3 inv = stepDir * delta;
+    vec3 a = -ro * inv, b = (vec3(uVoxelSize) - ro) * inv;
+    vec3 lo = min(a, b), hi = max(a, b);
+    float t = max(0.0, max(lo.x, max(lo.y, lo.z)));
+    float end = min(limit, min(hi.x, min(hi.y, hi.z)));
+    if (end <= t) return INF;
+
+    ivec3 cell = clamp(ivec3(floor(ro + dir * (t + 1e-5))), ivec3(0), uVoxelSize - 1);
+    vec3 boundary = vec3(cell) + max(stepDir, vec3(0.0));
+    vec3 next = (boundary - ro) * inv;
+    // Each step crosses at least one face of the 256^3 grid. Advance tied
+    // axes together to avoid false blockers at an exact edge or corner.
+    for (int i = 0; i < 768; ++i) {
+        if (voxelCode(cell) == 1) return t;
+        t = min(next.x, min(next.y, next.z));
+        if (t >= end) break;
+        vec3 axes = step(next, vec3(t));
+        cell += ivec3(axes * stepDir);
+        if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, uVoxelSize))) break;
+        next += axes * delta;
+    }
+    return INF;
+}
+
+// Match the 8/9-block surface used by occlusion.fsh. A midpoint switching
+// medium for a whole interval creates stripes at shallow water crossings.
+float waterFraction(vec3 p, float verticalSpan) {
+    if (uHasVoxelGrid == 0) return float(uBeamUnderwater != 0);
+    float y = uCamMinusVoxelMin.y + p.y;
+    float surface = floor(y + 0.5 + 1.0 / 9.0) - 1.0 / 9.0;
+    float depth = surface - y;
+    // This probe resolves the closest voxel top only. Reach full coverage
+    // before the nearest candidate changes, even on a multi-block step.
+    float footprint = clamp(verticalSpan, 0.02, 1.0);
+    if (abs(depth) <= max(0.5 * footprint, 1.0 / 9.0)) {
+        vec3 atSurface = p + vec3(0.0, depth, 0.0);
+        if (sampleWorldVoxel(atSurface) == 19 && sampleWorldVoxel(atSurface + vec3(0.0, 0.15, 0.0)) != 19) {
+            return clamp(0.5 + depth / footprint, 0.0, 1.0);
+        }
+    }
+    return float(sampleWorldVoxel(p) == 19);
 }
 
 /**
@@ -373,6 +426,8 @@ void main() {
     if (uMirrorPass != 0) {
         mirror = texelFetch(uMirrorData, ivec2(gl_FragCoord.xy), 0);
         if (mirror.a < 0.025 || mirror.a >= 1.0 || dot(mirror.rgb,mirror.rgb) < 0.8) discard;
+        // Complementary writes sqrt(Fresnel * fog visibility) to colortex4.
+        mirror.a *= mirror.a;
     }
     float dFull = texture(uFullDepth, screenUv).r;
     float dOpaque = uMirrorPass != 0 ? dFull : texture(uSceneDepth, screenUv).r;
@@ -446,16 +501,7 @@ void main() {
     }
     tEnter = max(tEnter, 0.0);
     if (uMirrorPass != 0 && uHasVoxelGrid != 0) {
-        // Bound the cost of checking the return path, even at long range.
-        float stride = max(0.45, tExit / 32.0);
-        for (int i = 0; i < 32; ++i) {
-            float d = (float(i) + 0.5) * stride;
-            if (d >= tExit) break;
-            if (sampleWorldVoxel(camOrigin + rayDir * d) == 1) {
-                tScene = d;
-                break;
-            }
-        }
+        tScene = mirrorBlocker(camOrigin, rayDir, tExit);
     }
     tExit = min(tExit, tScene);
     if (tExit <= tEnter) {
@@ -517,6 +563,11 @@ void main() {
     float end = start + slope * span;
     float ratio = sqrt((max(start, 0.0) + 1.0) / (max(end, 0.0) + 1.0));
     float prev = tEnter;
+    // FlyMe supplies the resolved primary/accent lamp RGB. Keep the warm core
+    // and cool rim for white light without tinting user-selected colours twice.
+    float sourcePeak = max(uBaseColor.r, max(uBaseColor.g, uBaseColor.b));
+    float sourceLow = min(uBaseColor.r, min(uBaseColor.g, uBaseColor.b));
+    float coloredLamp = smoothstep(0.08, 0.42, (sourcePeak - sourceLow) / max(sourcePeak, 1e-4));
     vec3 origin = camOrigin - uApex;
     vec4 left = vec4(1.0);
     if (uHasOcclusion != 0) left = beamVisibility(origin + tEnter * rayDir, tScene - tEnter, false);
@@ -525,9 +576,7 @@ void main() {
     // Cluster near both ends when looking along the axis. A continuous
     // warp avoids a visible ring where a discrete sample mode would switch.
     float cluster = smoothstep(0.15, 0.85, abs(slope));
-    // Match VolumetricBeamRenderer.INTERVALS. Ten midpoint samples turn the
-    // visibility changes on water/glass into concentric bands on wide cones.
-    const int intervals = 32;
+    const int intervals = BEAM_INTERVALS;
     for (int k = 0; k < intervals; k++) {
         float s = float(k + 1) / float(intervals);
         s = mix(s, smoothstep(0.0, 1.0, s), cluster);
@@ -568,24 +617,20 @@ void main() {
         vec3 rimWhite = vec3(0.88, 0.93, 1.0);
         vec3 naturalWhite = mix(warmWhite, rimWhite, smoothstep(0.0, 1.0, rNorm));
         float isTinted = max(smoothstep(0.08, 0.40, tintSat), 1.0 - smoothstep(0.65, 0.92, tintPeak));
-        tint = mix(naturalWhite, tint, isTinted);
+        tint = mix(naturalWhite, tint, max(isTinted, coloredLamp));
         tint *= uBaseColor;
 
         // ---- underwater volumetric scattering + animated caustic curtain ----
-        bool inWater = (uHasVoxelGrid != 0)
-                ? (sampleWorldVoxel(p) == 19)
-                : (uBeamUnderwater != 0);
-        float scatter = airScatter;
+        float water = waterFraction(p, abs(rayDir.y) * dt);
+        vec3 scatter = vec3(airScatter);
         // Distance budget is anchored at the lamp mouth plane (uAxialOrigin), NOT
         // at the extended cone-tail bound uAxialStart: otherwise the virtual tail
         // behind a tilted water/glass mouth would restart the axial falloff.
         float distFromStart = max(axial - axialOrigin, 0.0);
-        if (inWater) {
-            float waterDepth = distFromStart;
-            float waterExtinction = exp(-0.032 * waterDepth);
-            tint = mix(tint, tint * vec3(0.62, 0.94, 1.00), 0.45);
-            scatter = uWaterScatterBoost * waterExtinction
-                    * waterCausticCurtain(p + uCamWorld);
+        if (water > 0.0) {
+            vec3 waterTint = mix(vec3(1.0), vec3(0.62, 0.94, 1.00), 0.45);
+            float boost = uWaterScatterBoost * exp(-0.032 * distFromStart) * waterCausticCurtain(p + uCamWorld);
+            scatter = mix(scatter, waterTint * boost, water);
         }
 
         // ---- crisp spotlight rim: full core, clean feathered edge ----
@@ -633,7 +678,9 @@ void main() {
         // Match air-beam opacity closely so glass walls don't show a dark grey dip.
         beamOpacity = uMaxOpacity * 0.92;
     }
-    vec3 beamOut = (1.0 - exp(-radiance)) * beamOpacity;
+    // A shared highlight rolloff keeps a bright coloured beam from bleaching to white.
+    vec3 huePreserved = radiance * ((1.0 - exp(-peak)) / max(peak, 1e-6));
+    vec3 beamOut = mix(1.0 - exp(-radiance), huePreserved, coloredLamp) * beamOpacity;
 
     // ---- deferred spotlight surface illumination ----
     // Reuses the exact same G x G occlusion / stained-glass map that was
@@ -712,9 +759,9 @@ void main() {
     }
     // Screen-blend safe composition of the volumetric beam and the spot.
     litDelta = min(litDelta * 0.85, vec3(0.985));
-    vec3 finalOut = 1.0 - (1.0 - beamOut) * (1.0 - litDelta);
+    vec3 finalOut = beamOut + (1.0 - beamOut) * litDelta;
     if (uMirrorPass != 0) finalOut *= mirror.a;
-    if (max(max(finalOut.r, finalOut.g), finalOut.b) < 1.0e-4) {
+    if (max(max(finalOut.r, finalOut.g), finalOut.b) <= 0.0) {
         discard;
     }
     fragColor = vec4(finalOut, 0.0);

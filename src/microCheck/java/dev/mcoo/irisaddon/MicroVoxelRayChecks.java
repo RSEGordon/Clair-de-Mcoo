@@ -71,6 +71,7 @@ public final class MicroVoxelRayChecks {
     public static void main(String[] args) throws java.io.IOException {
         CompatibilityChecks.run();
         checkWheelSlip();
+        SkidTrailChecks.run();
         checkReheat();
         checkOpticalSampling();
         for (int y=0; y<16; y++) for (int z=0; z<16; z++)

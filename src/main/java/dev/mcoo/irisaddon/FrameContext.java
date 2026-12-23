@@ -18,6 +18,7 @@ final class FrameContext {
     static void begin() {
         // Clear last frame's candidates (no ghost beams / ghost bloom) and hot-reload config.
         VolumetricBeamCollector.beginFrame();
+        UnderglowPass.clear();
         IrisBloomCollector.beginFrame();
         BlockDisplayPerfCache.beginFrame();
         IrisLampFaceCollector.beginFrame();
@@ -28,6 +29,7 @@ final class FrameContext {
 
     static void clearTransient() {
         VolumetricBeamCollector.clear();
+        UnderglowPass.clear();
         IrisBloomCollector.clear();
         IrisLampFaceCollector.clear();
         IrisPointLightCollector.clear();

@@ -1,6 +1,5 @@
 package dev.mcoo.irisaddon;
 
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -32,7 +31,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  * </ul>
  */
 public final class IrisGroundEffectsCollector {
-    public static final int MAX_SKID_SEGMENTS = 2048;
     /** 上限 280 团宽幅 3D 体积云团：更少重叠、更广扩散、GPU 负担直降 3× 以上！ */
     public static final int MAX_PUFFS = 280;
     /** 高速尾灯流光触发速度门槛（格/秒，约 97.2 km/h）。 */
@@ -41,32 +39,9 @@ public final class IrisGroundEffectsCollector {
     public static final int MAX_TAILLIGHT_NODES = 128;
 
     public static final float SKID_LIFETIME_SEC = 34.0F;
-    public static final float SKID_FADE_SEC = 8.0F;
-
-    private static final float MIN_SEGMENT_DIST_SQ = 0.22F * 0.22F;
-    // Physics telemetry can arrive at 10 Hz while a fast vehicle covers more
-    // than 3.2 blocks between samples. Long samples are tessellated below;
-    // discarding them creates the regular dashed marks seen on high-speed turns.
-    private static final float MAX_SEGMENT_DIST_SQ = 8.0F * 8.0F;
-    private static final float MAX_STEP_DY = 0.35F;
 
     private static final long ORIGIN_NANOS = System.nanoTime();
     private static volatile boolean stageReady;
-
-    /** 环形缓冲区：一条连接两个触地点的连续斜接轮胎印带段（p0 用 right0、p1 用 right1 无缝衔接）。 */
-    public static final class SkidSegment {
-        public float arcStart, arcEnd, slip;
-        public double x0, y0, z0;
-        public double x1, y1, z1;
-        public float right0X, right0Z;
-        public float right1X, right1Z;
-        public float halfWidth0;
-        public float halfWidth1;
-        public float r, g, b, alpha;
-        public float birthSec;
-        public float lifetimeSec;
-        public boolean alive;
-    }
 
     /** 3D 体积烧胎烟雾 / 路面扬尘云团（浮升、尾流卷吸与颗粒沉降）。 */
     public static final class VolumetricPuff {
@@ -114,9 +89,9 @@ public final class IrisGroundEffectsCollector {
         long tick;
         final int size;
         final WheelSlip[] wheels = {new WheelSlip(), new WheelSlip(), new WheelSlip(), new WheelSlip()};
-        final double[] prevX, prevY, prevZ, restX, restZ, x, y, z;
-        final float[] prevRightX, prevRightZ, prevHalfW, stationary, arc;
-        final boolean[] hasPrev, hasPrevDir, grounded;
+        final SkidTrails.Wheel[] trails;
+        final double[] x, y, z;
+        final boolean[] grounded;
         final SurfaceMaterial[] materials;
         final Plume[] smoke, dust;
         VehicleTrack(Object proxy, int mask, float now) {
@@ -124,18 +99,17 @@ public final class IrisGroundEffectsCollector {
             this.mask = mask;
             lastSampleSec = now;
             size = Integer.SIZE - Integer.numberOfLeadingZeros(mask);
-            prevX = new double[size]; prevY = new double[size]; prevZ = new double[size];
             x = new double[size]; y = new double[size]; z = new double[size];
-            restX = new double[size]; restZ = new double[size];
-            prevRightX = new float[size]; prevRightZ = new float[size]; prevHalfW = new float[size];
-            stationary = new float[size]; arc = new float[size];
-            hasPrev = new boolean[size]; hasPrevDir = new boolean[size]; grounded = new boolean[size];
+            grounded = new boolean[size];
+            trails = new SkidTrails.Wheel[size];
+            for (int i = 0; i < size; i++) trails[i] = new SkidTrails.Wheel();
             materials = new SurfaceMaterial[size];
             smoke = new Plume[size]; dust = new Plume[size];
             for (int i = 0; i < size; i++) { smoke[i] = new Plume(); dust[i] = new Plume(); }
         }
 
         void detach() {
+            for (SkidTrails.Wheel trail : trails) trail.lift();
             for (Plume p : smoke) p.reset();
             for (Plume p : dust) p.reset();
         }
@@ -200,22 +174,20 @@ public final class IrisGroundEffectsCollector {
 
     /** 单颗尾灯对应的一条连续流光丝带。 */
     public static final class TaillightRibbon {
+        boolean vehicleLamp;
         public final java.util.ArrayDeque<TaillightNode> nodes = new java.util.ArrayDeque<>(MAX_TAILLIGHT_NODES);
         public double lastSampleX, lastSampleY, lastSampleZ;
         public float lastSampleSec;
         public float totalArcLen;
         public int segmentId;
         public boolean hasLast;
-        double lastTanX, lastTanY, lastTanZ;
-        boolean hasLastTan;
+        boolean movingTip;
     }
 
-    private static final SkidSegment[] SKIDS = new SkidSegment[MAX_SKID_SEGMENTS];
+    private static final SkidTrails SKIDS = new SkidTrails(2048);
     private static final VolumetricPuff[] PUFFS = new VolumetricPuff[MAX_PUFFS];
     private static final Map<Long, TaillightRibbon> TAILLIGHTS = new HashMap<>();
-    private static int nextSkidSlot;
     private static int nextPuffSlot;
-    private static int aliveSkidCount;
     private static int alivePuffCount;
     private static int aliveTaillightRibbonCount;
 
@@ -226,9 +198,6 @@ public final class IrisGroundEffectsCollector {
     private static float lastStepSec = -1.0F;
 
     static {
-        for (int i = 0; i < MAX_SKID_SEGMENTS; i++) {
-            SKIDS[i] = new SkidSegment();
-        }
         for (int i = 0; i < MAX_PUFFS; i++) {
             PUFFS[i] = new VolumetricPuff();
         }
@@ -250,7 +219,7 @@ public final class IrisGroundEffectsCollector {
     }
 
     public static boolean hasActiveEffects() {
-        return aliveSkidCount > 0 || alivePuffCount > 0 || aliveTaillightRibbonCount > 0;
+        return SKIDS.size() > 0 || alivePuffCount > 0 || aliveTaillightRibbonCount > 0;
     }
 
     public static java.util.Collection<TaillightRibbon> taillightRibbons() {
@@ -262,7 +231,7 @@ public final class IrisGroundEffectsCollector {
     }
 
     /**
-     * 高速（>= 27 m/s）尾灯流光采样：为每辆车每颗红色后尾灯记录连续平滑的 3D 轨迹节点。
+     * 高速（>= 27 m/s）尾灯流光采样：为每辆车每颗后尾灯记录连续平滑的 3D 轨迹节点。
      * 尾灯端永远吸附当前灯罩位置，转弯/漂移/急刹时丝滑拉出长曝光霓虹流光！
      */
     public static void sampleTaillightTrail(int entityId, int lampKey,
@@ -287,6 +256,7 @@ public final class IrisGroundEffectsCollector {
                 return;
             }
             ribbon = new TaillightRibbon();
+            ribbon.vehicleLamp = true;
             TAILLIGHTS.put(ribbonId, ribbon);
         }
         float speedFactor = clamp01((absSpeedMps - TAILLIGHT_SPEED_THRESHOLD) / 14.0F);
@@ -312,7 +282,6 @@ public final class IrisGroundEffectsCollector {
                 ribbon.segmentId++;
                 ribbon.totalArcLen = 0.0F;
                 ribbon.hasLast = false;
-                ribbon.hasLastTan = false;
             }
         }
         if (!ribbon.hasLast || ribbon.nodes.isEmpty()) {
@@ -327,90 +296,29 @@ public final class IrisGroundEffectsCollector {
             ribbon.lastSampleZ = worldZ;
             ribbon.lastSampleSec = now;
             ribbon.hasLast = true;
-            ribbon.hasLastTan = false;
+            ribbon.movingTip = false;
             aliveTaillightRibbonCount = TAILLIGHTS.size();
             return;
         }
 
-        TaillightNode head = ribbon.nodes.peekLast();
+        // Store measured lamp positions only. Keep one live tip between fixed
+        // samples so the ribbon follows the lens even at high render rates.
         double dx = worldX - ribbon.lastSampleX;
         double dy = worldY - ribbon.lastSampleY;
         double dz = worldZ - ribbon.lastSampleZ;
         double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (dist >= 0.14D) {
-            double invDist = 1.0D / dist;
-            double cx = dx * invDist, cy = dy * invDist, cz = dz * invDist;
-            double t0x = cx, t0y = cy, t0z = cz;
-            double t1x = cx, t1y = cy, t1z = cz;
-            boolean curved = false;
-            if (ribbon.hasLastTan) {
-                double dot = ribbon.lastTanX * cx + ribbon.lastTanY * cy + ribbon.lastTanZ * cz;
-                if (dot > 0.65D) {
-                    t0x = ribbon.lastTanX;
-                    t0y = ribbon.lastTanY;
-                    t0z = ribbon.lastTanZ;
-                    // 圆弧镜面反射切线 + 轻微阻尼，既还原真实弯道弧度又抑制单帧网络抖动
-                    double rx = 2.0D * dot * cx - t0x;
-                    double ry = 2.0D * dot * cy - t0y;
-                    double rz = 2.0D * dot * cz - t0z;
-                    t1x = 0.85D * rx + 0.15D * cx;
-                    t1y = 0.85D * ry + 0.15D * cy;
-                    t1z = 0.85D * rz + 0.15D * cz;
-                    double t1Len = Math.sqrt(t1x * t1x + t1y * t1y + t1z * t1z);
-                    if (t1Len > 1.0E-5D) {
-                        t1x /= t1Len;
-                        t1y /= t1Len;
-                        t1z /= t1Len;
-                    }
-                    curved = dot < 0.9992D;
-                }
-            }
-            // 仅在跨距较大或存在明显转向曲率时用 Cubic Hermite 沿真实圆弧补点，
-            // 绝不在直线上强插共线点压平 Catmull-Rom 曲线，也保持 128 节点完整流光长度。
-            int steps = (curved || dist > 0.28D)
-                    ? Math.min(8, Math.max(1, (int) Math.ceil(dist / 0.14D)))
-                    : 1;
-            double fromX = ribbon.lastSampleX, fromY = ribbon.lastSampleY, fromZ = ribbon.lastSampleZ;
-            float prevSec = ribbon.lastSampleSec;
-            double m0x = t0x * dist, m0y = t0y * dist, m0z = t0z * dist;
-            double m1x = t1x * dist, m1y = t1y * dist, m1z = t1z * dist;
-            for (int step = 1; step <= steps; step++) {
-                double q = step / (double) steps;
-                double px, py, pz;
-                if (curved && steps > 1 && step < steps) {
-                    double q2 = q * q, q3 = q2 * q;
-                    double h00 = 2.0D * q3 - 3.0D * q2 + 1.0D;
-                    double h10 = q3 - 2.0D * q2 + q;
-                    double h01 = -2.0D * q3 + 3.0D * q2;
-                    double h11 = q3 - q2;
-                    px = h00 * fromX + h10 * m0x + h01 * worldX + h11 * m1x;
-                    py = h00 * fromY + h10 * m0y + h01 * worldY + h11 * m1y;
-                    pz = h00 * fromZ + h10 * m0z + h01 * worldZ + h11 * m1z;
-                } else {
-                    px = fromX + dx * q;
-                    py = fromY + dy * q;
-                    pz = fromZ + dz * q;
-                }
-                float arc = ribbon.totalArcLen + (float) (dist * q);
-                float birth = prevSec + (now - prevSec) * (float) q;
-                if (ribbon.nodes.size() >= MAX_TAILLIGHT_NODES) {
-                    ribbon.nodes.pollFirst();
-                }
-                ribbon.nodes.addLast(makeTaillightNode(px, py, pz, birth, lifetime,
-                        halfW, r, g, b, intensity, arc, ribbon.segmentId));
-            }
-            ribbon.totalArcLen += (float) dist;
-            ribbon.lastSampleX = worldX;
-            ribbon.lastSampleY = worldY;
-            ribbon.lastSampleZ = worldZ;
-            ribbon.lastTanX = t1x;
-            ribbon.lastTanY = t1y;
-            ribbon.lastTanZ = t1z;
-            ribbon.hasLastTan = true;
-        } else if (head != null && head.segmentId == ribbon.segmentId) {
+        float arc = ribbon.totalArcLen + (float) dist;
+        if (!ribbon.movingTip && dist > 1e-4) {
+            if (ribbon.nodes.size() >= MAX_TAILLIGHT_NODES) ribbon.nodes.pollFirst();
+            ribbon.nodes.addLast(makeTaillightNode(worldX, worldY, worldZ, now, lifetime,
+                    halfW, r, g, b, intensity, arc, ribbon.segmentId));
+            ribbon.movingTip = true;
+        } else {
+            TaillightNode head = ribbon.nodes.getLast();
             head.x = worldX;
             head.y = worldY;
             head.z = worldZ;
+            head.arcLen = arc;
             head.birthSec = now;
             head.lifetimeSec = lifetime;
             head.halfWidth = halfW;
@@ -418,6 +326,15 @@ public final class IrisGroundEffectsCollector {
             head.g = g;
             head.b = b;
             head.intensity = intensity;
+        }
+        // About 32 control points per second, regardless of FPS. Subdivision
+        // belongs to the renderer and does not consume the 128-point history.
+        if (dist >= Math.clamp(absSpeedMps / 32.0, .35, 1.6)) {
+            ribbon.lastSampleX = worldX;
+            ribbon.lastSampleY = worldY;
+            ribbon.lastSampleZ = worldZ;
+            ribbon.totalArcLen = arc;
+            ribbon.movingTip = false;
         }
         ribbon.lastSampleSec = now;
         aliveTaillightRibbonCount = TAILLIGHTS.size();
@@ -537,7 +454,7 @@ public final class IrisGroundEffectsCollector {
         return n;
     }
 
-    public static SkidSegment[] skids() {
+    static SkidTrails skids() {
         return SKIDS;
     }
 
@@ -546,7 +463,7 @@ public final class IrisGroundEffectsCollector {
     }
 
     public static int aliveSkidCount() {
-        return aliveSkidCount;
+        return SKIDS.size();
     }
 
     public static int alivePuffCount() {
@@ -587,9 +504,6 @@ public final class IrisGroundEffectsCollector {
         float elapsed = now - track.lastSampleSec;
         if (!onGround || elapsed > 0.22F) {
             for (WheelSlip wheel : track.wheels) wheel.reset();
-            Arrays.fill(track.hasPrev, false);
-            Arrays.fill(track.hasPrevDir, false);
-            Arrays.fill(track.stationary, 0);
             track.detach();
         }
         float dt = Math.max(0.0F, Math.min(0.10F, elapsed));
@@ -615,8 +529,6 @@ public final class IrisGroundEffectsCollector {
         }
 
         if (!onGround) {
-            Arrays.fill(track.hasPrev, false);
-            Arrays.fill(track.hasPrevDir, false);
             return;
         }
 
@@ -698,10 +610,9 @@ public final class IrisGroundEffectsCollector {
                         isRear, steerDeg, absSpeed, rollingMps, braking, handbraking, launchCharge, dt);
             } else if (contact == null) track.wheels[w].reset();
             boolean looseTrack = tracksOn && wheelGrounded[w] && (mat.dusty || mat == SurfaceMaterial.GRASS) && absSpeed > .25f;
+            SkidTrails.Wheel trail = track.trails[w];
             if (!wheelGrounded[w]) {
-                track.stationary[w] = 0;
-                track.hasPrev[w] = false;
-                track.hasPrevDir[w] = false;
+                trail.lift();
                 continue;
             }
             // Keep the track anchored through a brief zero-slip telemetry
@@ -709,168 +620,16 @@ public final class IrisGroundEffectsCollector {
             // would draw a mark across the whole interval in which the wheel
             // was actually rolling without slipping.
             if (!looseTrack && slip <= 0) {
-                track.stationary[w] = 0;
-                if (track.hasPrev[w]) {
-                    track.prevX[w] = wheelWX[w];
-                    track.prevY[w] = wheelWY[w];
-                    track.prevZ[w] = wheelWZ[w];
-                    track.hasPrevDir[w] = false;
-                } else {
-                    track.prevX[w] = wheelWX[w];
-                    track.prevY[w] = wheelWY[w];
-                    track.prevZ[w] = wheelWZ[w];
-                    track.hasPrev[w] = true;
-                    track.hasPrevDir[w] = false;
-                }
+                trail.roll(wheelWX[w], wheelWY[w], wheelWZ[w]);
                 continue;
             }
             float pressure = looseTrack ? .34f : 0;
             float halfWidth = contact != null ? contact.halfWidth : (isRear ? .195f : .165f);
             float markAlpha = Math.min(.62f, (.66f * skidMul * mat.skidAlphaMul) * (pressure + (.95f - pressure) * slip));
 
-            if (track.hasPrev[w]) {
-                double dx = wheelWX[w] - track.prevX[w];
-                double dy = wheelWY[w] - track.prevY[w];
-                double dz = wheelWZ[w] - track.prevZ[w];
-                double distSq = dx * dx + dz * dz;
-                // 车身原地旋转时，轮心仍在移动。只有接地点持续静止才允许短印。
-                double restDx = wheelWX[w] - track.restX[w], restDz = wheelWZ[w] - track.restZ[w];
-                boolean spinning = contact != null ? contact.spinning : burnout && isRear;
-                if (!spinning || slip <= 0 || restDx * restDx + restDz * restDz > 0.035 * 0.035 || Math.abs(dy) > 0.05) {
-                    track.restX[w] = wheelWX[w];
-                    track.restZ[w] = wheelWZ[w];
-                    track.stationary[w] = 0;
-                } else {
-                    track.stationary[w] += dt;
-                    if (track.stationary[w] >= 0.28F) {
-                        double px = wheelWX[w], py = wheelWY[w], pz = wheelWZ[w];
-                        addSkidSegment(px - backX * 0.18, py, pz - backZ * 0.18,
-                                px + backX * 0.18, py, pz + backZ * 0.18,
-                                rightX, rightZ, rightX, rightZ, halfWidth, halfWidth,
-                                mat.skidR, mat.skidG, mat.skidB, markAlpha, now, skidLife, 0, 0.36F, slip);
-                        track.stationary[w] = 0;
-                    }
-                }
-                if (Math.abs(dy) > MAX_STEP_DY || distSq > MAX_SEGMENT_DIST_SQ) {
-                    track.prevX[w] = wheelWX[w];
-                    track.prevY[w] = wheelWY[w];
-                    track.prevZ[w] = wheelWZ[w];
-                    track.hasPrevDir[w] = false;
-                } else if (distSq >= MIN_SEGMENT_DIST_SQ) {
-                    double len = Math.sqrt(distSq);
-                    // 按各轮接地点轨迹展开，横向滑移和原地转向也保持胎宽。
-                    double cx = dx / len;
-                    double cz = dz / len;
-                    float perpX = (float) cz;
-                    float perpZ = (float) -cx;
-                    float tireHalfW = halfWidth * (1.0F + 0.30F * slip);
-                    float r0x = track.hasPrevDir[w] ? track.prevRightX[w] : perpX;
-                    float r0z = track.hasPrevDir[w] ? track.prevRightZ[w] : perpZ;
-                    float hw0 = track.hasPrevDir[w] ? track.prevHalfW[w] : tireHalfW;
-                    // 转向切换或倒车时重开截面，避免短段内侧翻折。
-                    boolean continuous = track.hasPrevDir[w] && (r0x * perpX + r0z * perpZ >= 0.65F);
-                    if (!continuous) {
-                        r0x = perpX;
-                        r0z = perpZ;
-                    }
-                    double t0x = -r0z, t0z = r0x;
-                    double t1x = cx, t1z = cz;
-                    float endRx = perpX, endRz = perpZ;
-                    boolean curved = false;
-                    if (continuous) {
-                        double dot = t0x * cx + t0z * cz;
-                        if (dot > 0.65D && dot < 0.9995D) {
-                            // 圆弧镜面反射终点切线 + 轻微阻尼，使低频同步/大步长转向还原为 G1 连续圆弧
-                            double rx = 2.0D * dot * cx - t0x;
-                            double rz = 2.0D * dot * cz - t0z;
-                            t1x = 0.85D * rx + 0.15D * cx;
-                            t1z = 0.85D * rz + 0.15D * cz;
-                            double t1Len = Math.sqrt(t1x * t1x + t1z * t1z);
-                            if (t1Len > 1.0E-5D) {
-                                t1x /= t1Len;
-                                t1z /= t1Len;
-                            }
-                            endRx = (float) t1z;
-                            endRz = (float) -t1x;
-                            curved = true;
-                        }
-                    }
-                    int parts = curved
-                            ? Math.min(32, Math.max(2, (int) Math.ceil(len / 0.28D)))
-                            : Math.min(32, Math.max(1, (int) Math.ceil(len / 0.35D)));
-                    double x0 = track.prevX[w], y0 = track.prevY[w], z0 = track.prevZ[w];
-                    double x1 = wheelWX[w], y1 = wheelWY[w], z1 = wheelWZ[w];
-                    double m0x = t0x * len, m0z = t0z * len;
-                    double m1x = t1x * len, m1z = t1z * len;
-                    double ax = x0, ay = y0, az = z0;
-                    float arx = r0x, arz = r0z, ahw = hw0;
-                    float prevArc = track.arc[w];
-                    for (int part = 1; part <= parts; part++) {
-                        double q = part / (double) parts;
-                        double bx, by = y0 + dy * q, bz;
-                        float brx, brz;
-                        if (curved && part < parts) {
-                            double q2 = q * q, q3 = q2 * q;
-                            double h00 = 2.0D * q3 - 3.0D * q2 + 1.0D;
-                            double h10 = q3 - 2.0D * q2 + q;
-                            double h01 = -2.0D * q3 + 3.0D * q2;
-                            double h11 = q3 - q2;
-                            bx = h00 * x0 + h10 * m0x + h01 * x1 + h11 * m1x;
-                            bz = h00 * z0 + h10 * m0z + h01 * z1 + h11 * m1z;
-                            // Hermite 一阶导数给出精确局部切线与法线，确保子段间零扭曲无缝衔接
-                            double d00 = 6.0D * q2 - 6.0D * q;
-                            double d10 = 3.0D * q2 - 4.0D * q + 1.0D;
-                            double d01 = -6.0D * q2 + 6.0D * q;
-                            double d11 = 3.0D * q2 - 2.0D * q;
-                            double tx = d00 * x0 + d10 * m0x + d01 * x1 + d11 * m1x;
-                            double tz = d00 * z0 + d10 * m0z + d01 * z1 + d11 * m1z;
-                            double tLen = Math.sqrt(tx * tx + tz * tz);
-                            if (tLen > 1.0E-5D) {
-                                brx = (float) (tz / tLen);
-                                brz = (float) (-tx / tLen);
-                            } else {
-                                brx = endRx;
-                                brz = endRz;
-                            }
-                        } else if (part == parts) {
-                            bx = x1;
-                            bz = z1;
-                            brx = endRx;
-                            brz = endRz;
-                        } else {
-                            bx = x0 + dx * q;
-                            bz = z0 + dz * q;
-                            brx = perpX;
-                            brz = perpZ;
-                        }
-                        float bhw = hw0 + (tireHalfW - hw0) * (float) q;
-                        float nextArc = track.arc[w] + (float) (len * q);
-                        addSkidSegment(ax, ay, az, bx, by, bz,
-                                arx, arz, brx, brz, ahw, bhw,
-                                mat.skidR, mat.skidG, mat.skidB, markAlpha, now, skidLife,
-                                prevArc, nextArc, slip);
-                        ax = bx; ay = by; az = bz;
-                        arx = brx; arz = brz; ahw = bhw;
-                        prevArc = nextArc;
-                    }
-                    track.arc[w] += (float) len;
-                    track.prevX[w] = x1;
-                    track.prevY[w] = y1;
-                    track.prevZ[w] = z1;
-                    track.prevRightX[w] = endRx;
-                    track.prevRightZ[w] = endRz;
-                    track.prevHalfW[w] = tireHalfW;
-                    track.hasPrevDir[w] = true;
-                }
-            } else {
-                track.restX[w] = wheelWX[w];
-                track.restZ[w] = wheelWZ[w];
-                track.prevX[w] = wheelWX[w];
-                track.prevY[w] = wheelWY[w];
-                track.prevZ[w] = wheelWZ[w];
-                track.hasPrev[w] = true;
-                track.hasPrevDir[w] = false;
-            }
+            boolean spinning = contact != null ? contact.spinning : burnout && isRear;
+            SKIDS.sample(trail, wheelWX[w], wheelWY[w], wheelWZ[w], halfWidth, slip,
+                    mat.skidR, mat.skidG, mat.skidB, markAlpha, now, skidLife, spinning, backX, backZ, dt);
         }
 
         // ---- 2. API 1.9 按轮胎耗散功率发烟，旧版沿用后轮模式 ----
@@ -1010,18 +769,7 @@ public final class IrisGroundEffectsCollector {
             return;
         }
 
-        int skidsAlive = 0;
-        for (SkidSegment seg : SKIDS) {
-            if (!seg.alive) {
-                continue;
-            }
-            if (now - seg.birthSec >= seg.lifetimeSec) {
-                seg.alive = false;
-            } else {
-                skidsAlive++;
-            }
-        }
-        aliveSkidCount = skidsAlive;
+        SKIDS.expire(now);
 
         int puffsAlive = 0;
         for (VolumetricPuff p : PUFFS) {
@@ -1116,72 +864,16 @@ public final class IrisGroundEffectsCollector {
     }
 
     public static void clear() {
-        for (SkidSegment seg : SKIDS) {
-            seg.alive = false;
-        }
+        SKIDS.clear();
         for (VolumetricPuff p : PUFFS) {
             p.alive = false;
         }
         TAILLIGHTS.clear();
-        nextSkidSlot = 0;
         nextPuffSlot = 0;
-        aliveSkidCount = 0;
         alivePuffCount = 0;
         aliveTaillightRibbonCount = 0;
         VEHICLES.clear();
         lastStepSec = -1.0F;
-    }
-
-    private static void addSkidSegment(double x0, double y0, double z0,
-                                       double x1, double y1, double z1,
-                                       float right0X, float right0Z,
-                                       float right1X, float right1Z,
-                                       float halfWidth0, float halfWidth1,
-                                       float r, float g, float b, float alpha,
-                                        float birthSec, float lifetimeSec, float arcStart, float arcEnd, float slip) {
-        // Reuse the same contact patch on repeated laps. Keep adjacent segments and crossings.
-        double mx = (x0 + x1) * 0.5, mz = (z0 + z1) * 0.5;
-        float length = arcEnd - arcStart;
-        for (SkidSegment old : SKIDS) {
-            if (!old.alive || Math.abs(old.y1 - y1) > 0.05 || old.r != r || old.g != g || old.b != b) continue;
-            double dx = mx - (old.x0 + old.x1) * 0.5;
-            double dz = mz - (old.z0 + old.z1) * 0.5;
-            if (dx * dx + dz * dz > 0.04 || Math.abs(old.right1X * right1X + old.right1Z * right1Z) < 0.96) continue;
-            if (Math.abs(dx * right1X + dz * right1Z) > 0.08
-                    || Math.abs(length - (old.arcEnd - old.arcStart)) > 0.10F) continue;
-            old.birthSec = birthSec;
-            old.lifetimeSec = lifetimeSec;
-            old.alpha = Math.max(old.alpha, alpha);
-            old.slip = Math.max(old.slip, slip);
-            return;
-        }
-        SkidSegment seg = SKIDS[nextSkidSlot];
-        seg.arcStart = arcStart;
-        seg.slip = slip;
-        seg.arcEnd = arcEnd;
-        nextSkidSlot = (nextSkidSlot + 1) % MAX_SKID_SEGMENTS;
-        if (!seg.alive) {
-            aliveSkidCount++;
-        }
-        seg.x0 = x0;
-        seg.y0 = y0;
-        seg.z0 = z0;
-        seg.x1 = x1;
-        seg.y1 = y1;
-        seg.z1 = z1;
-        seg.right0X = right0X;
-        seg.right0Z = right0Z;
-        seg.right1X = right1X;
-        seg.right1Z = right1Z;
-        seg.halfWidth0 = halfWidth0;
-        seg.halfWidth1 = halfWidth1;
-        seg.r = r;
-        seg.g = g;
-        seg.b = b;
-        seg.alpha = alpha;
-        seg.birthSec = birthSec;
-        seg.lifetimeSec = Math.max(8.0F, lifetimeSec);
-        seg.alive = true;
     }
 
     private static VolumetricPuff addPuff(double x, double y, double z, double groundY,

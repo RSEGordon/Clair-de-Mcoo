@@ -58,6 +58,7 @@ public final class FlyMeIrisMixinPlugin implements IMixinConfigPlugin {
             return false;
         }
         if (mixinClassName != null && (mixinClassName.endsWith("VehicleGroundEffectsIrisMixin")
+                || mixinClassName.endsWith("VehicleUnderglowIrisMixin")
                 || mixinClassName.endsWith("WingWakeIrisMixin"))) {
             // 仅当目标类存在于当前 flymetothemcoo 版本时才应用，兼容旧版
             String res = targetClassName.replace('.', '/') + ".class";

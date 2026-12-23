@@ -47,6 +47,8 @@ public final class IrisRenderTargets {
     private int screenTextureId = -1;
     private int screenWidth = -1;
     private int screenHeight = -1;
+    private GlFramebuffer beamFramebuffer;
+    private int beamColor = -1;
     private int width = -1;
     private int height = -1;
 
@@ -476,7 +478,41 @@ public final class IrisRenderTargets {
         return framebuffer;
     }
 
+    /** Same size as the screen. Call before binding the depth samplers (uses unit 0). */
+    GlFramebuffer beamFramebuffer() {
+        if (beamFramebuffer == null) {
+            try {
+                beamColor = createHdrTexture("beam accumulation", screenWidth, screenHeight);
+                beamFramebuffer = new GlFramebuffer();
+                beamFramebuffer.addColorAttachment(0, beamColor);
+                beamFramebuffer.drawBuffers(new int[]{0});
+                if (beamFramebuffer.getStatus() != GL30.GL_FRAMEBUFFER_COMPLETE) {
+                    throw new IllegalStateException("Incomplete beam framebuffer");
+                }
+            } catch (RuntimeException failure) {
+                destroyBeamFramebuffer();
+                LOGGER.warn("光束浮点缓冲创建失败，回退到直接合成", failure);
+                return screenFramebuffer;
+            } finally {
+                GlStateManager._bindTexture(0);
+            }
+        }
+        return beamFramebuffer;
+    }
+
+    int beamColorTexture() {
+        return beamColor;
+    }
+
+    private void destroyBeamFramebuffer() {
+        if (beamFramebuffer != null) beamFramebuffer.destroy();
+        if (beamColor > 0) GlStateManager._deleteTexture(beamColor);
+        beamFramebuffer = null;
+        beamColor = -1;
+    }
+
     private void destroyScreenFramebuffer() {
+        destroyBeamFramebuffer();
         if (screenFramebuffer != null) {
             try {
                 // GlFramebuffer#destroy 只删除 FBO 对象；颜色纹理归 Minecraft，绝不能在这里释放。

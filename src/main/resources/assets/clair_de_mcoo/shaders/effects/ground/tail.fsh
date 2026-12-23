@@ -44,12 +44,12 @@ void main() {
     // 长曝光流光截面：纯白炽热纤芯 + 鲜亮原色霓虹外晕（兼容红尾灯与任意航天器离子色温）
     float s2 = side * side;
     float core = exp(-14.0 * s2);
-    float aura = exp(-3.2 * s2) * smoothstep(1.0, 0.18, abs(side));
+    float aura = exp(-3.2 * s2) * (1.0 - smoothstep(0.18, 1.0, abs(side)));
     float tailFade = pow(max(0.0, 1.0 - age), 1.45);
     float flow = 0.91 + 0.09 * sin(arcLen * 2.2 - uTime * 24.0);
     float nightBoost = mix(1.32, 0.80, uAmbient);
 
-    vec3 hotCore = mix(vColor, vec3(1.0), 0.62);
+    vec3 hotCore = mix(vColor, vec3(max(vColor.r, max(vColor.g, vColor.b))), 0.45);
     vec3 energy = (vColor * aura * 1.20 + hotCore * core * 1.12)
             * (intensity * tailFade * flow * nightBoost * depthSoft);
     vec3 outRgb = 1.0 - exp(-energy);

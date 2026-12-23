@@ -68,11 +68,23 @@ final class CompatibilityChecks {
                     FIREWORKS.enabled = no
                     fireworks.starburstEnabled = 1
                     flyme.skidMarksEnabled = false
+                    flyme.headlightSteering = true
+                    flyme.headlightSteeringAngle = 6.5
+                    flyme.underglowSpread = 0.42
+                    flyme.underglowIntensity = 0
                     beam.occlusionMode = CPU
                     beam.intensity = NaN
                     bloom.radius = 100
                     """);
             IrisAddonConfig.read(file);
+            if (!IrisAddonConfig.headlightSteering() || IrisAddonConfig.headlightSteeringAngle() != 6.5f)
+                throw new AssertionError("steering settings not loaded");
+            IrisAddonConfig.setHeadlightSteeringAngle(42f);
+            if (IrisAddonConfig.headlightSteeringAngle() != 20f) throw new AssertionError("excess swivel");
+            IrisAddonConfig.setHeadlightSteeringAngle(-1f);
+            if (IrisAddonConfig.headlightSteeringAngle() != 0f) throw new AssertionError("negative swivel");
+            if (IrisAddonConfig.underglowSpread() != .42f || IrisAddonConfig.underglowIntensity() != 0f)
+                throw new AssertionError("underglow settings not applied");
             if (IrisAddonConfig.fireworkHaloEnabled() || !IrisAddonConfig.fireworkStarsEnabled()
                     || IrisAddonConfig.flymeTireTracksEnabled() || IrisAddonConfig.beamOcclusionGpu()
                     || IrisAddonConfig.beamIntensity() != 1 || IrisAddonConfig.bloomRadius() != 8) {
@@ -80,6 +92,10 @@ final class CompatibilityChecks {
             }
             Files.writeString(file, "");
             IrisAddonConfig.read(file);
+            if (IrisAddonConfig.headlightSteering() || IrisAddonConfig.headlightSteeringAngle() != 8f)
+                throw new AssertionError("steering defaults not restored for legacy config");
+            if (IrisAddonConfig.underglowSpread() != .65f || IrisAddonConfig.underglowIntensity() != 1f)
+                throw new AssertionError("underglow defaults not restored for legacy config");
             if (!IrisAddonConfig.fireworkHaloEnabled() || !IrisAddonConfig.flymeTireTracksEnabled()
                     || !IrisAddonConfig.beamOcclusionGpu()) throw new AssertionError("stale config after reload");
         } finally {

@@ -82,11 +82,15 @@ public final class VolumetricBeamCollector {
                                Vector3f localOrigin, Vector3f direction, float range, float angleDeg,
                                float brightnessPercent, float modelScale) {
         submitted.add(pos.immutable());
-        double originX = entityX + localOrigin.x();
-        double originY = entityY + localOrigin.y();
-        double originZ = entityZ + localOrigin.z();
         Vector3f axis = new Vector3f(direction).normalize();
-        float startOffset = SearchlightGeometry.startOffset(modelScale);
+        // Lights reports the centre of a lens .0625 * scale blocks deep.
+        // Start all paths on its forward face and preserve the configured far plane.
+        float front = .03125f * modelScale;
+        double originX = entityX + localOrigin.x() + front * axis.x;
+        double originY = entityY + localOrigin.y() + front * axis.y;
+        double originZ = entityZ + localOrigin.z() + front * axis.z;
+        range -= front;
+        float startOffset = SearchlightGeometry.startOffset(modelScale, angleDeg);
         // GPU 滑窗内（已上传且留有 8 格内边距覆盖灯前染色玻璃）走 GPU 精确 VoxelShape DDA；
         // 超出 GPU 滑窗（例如 120~208 格远或高空俯视地面机场）或区块尚未上传完成时，
         // 自动交由 CPU ConeOcclusion2D 兜底，保证远近高低颜色与方块遮挡完全一致！
@@ -96,9 +100,10 @@ public final class VolumetricBeamCollector {
                 ? null
                 : ConeOcclusion2D.observe(pos, originX, originY, originZ,
                         axis, range, angleDeg, startOffset);
-        float brightness = brightnessPercent / 100.0f;
+        float brightness = SearchlightGeometry.brightness(modelScale, brightnessPercent);
         add(new VolumetricBeam(originX, originY, originZ, axis, range, angleDeg, startOffset,
-                1.0f, 1.0f, 1.0f, brightness, grid));
+                1.0f, 1.0f, 1.0f, brightness, grid, -1, false, null, 0f, range, 0f,
+                1f, null, null, false, SearchlightGeometry.apertureRadius(modelScale)));
     }
 
     public static List<VolumetricBeam> candidates() {

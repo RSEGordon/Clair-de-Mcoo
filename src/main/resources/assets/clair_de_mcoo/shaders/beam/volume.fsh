@@ -56,6 +56,7 @@ uniform vec3 uWorldOriginCamRel;
 uniform float uAxialPathOffset;
 uniform float uTotalRange;
 uniform float uNormOverride;
+uniform float uApertureRadius;
 uniform float uAspectY;
 
 const float INF = 1.0e6;
@@ -559,6 +560,18 @@ void main() {
     // Apply continuously along the chord, including beyond the footprint edge.
     float airScatter = (uMirrorPass != 0 || uBeamUnderwater != 0 || uGlassInterior != 0)
             ? 1.0 : 1.0 - 0.91 * smoothstep(0.03, 0.82, slope);
+    // The front disk is visible only along an unobstructed ray reaching the mouth.
+    // Leave the existing block-display bloom and soft-roll the emission with the beam.
+    float face = 0.0;
+    if (uApertureRadius > 0.0 && slope < -0.001 && uMirrorPass == 0) {
+        vec3 src = camOrigin - uWorldOriginCamRel;
+        float tFace = -dot(src, uAxis) / slope;
+        if (tFace > 0.0 && tFace <= tScene + 0.002 &&
+                (fullSky || tFace <= length(fullView.xyz / fullView.w) + 0.002)) {
+            float r = length(src + rayDir * tFace) / uApertureRadius;
+            face = (1.0 - smoothstep(0.96, 1.0, r)) * uBrightness;
+        }
+    }
     float start = dot(camOrigin - uApex, uAxis) + slope * tEnter;
     float end = start + slope * span;
     float ratio = sqrt((max(start, 0.0) + 1.0) / (max(end, 0.0) + 1.0));
@@ -642,13 +655,17 @@ void main() {
         }
         float rim = 1.0 - smoothstep(edgeStart, 1.0, rNorm);
         float core = 0.76 + 0.24 * (1.0 - rNorm * rNorm);
+        // Large moving head: concentrate the centre without widening the cutoff.
+        if (uApertureRadius > 0.15) {
+            core *= 0.82 + 1.28 * (1.0 - smoothstep(0.0, 0.62, rNorm));
+        }
         float radial = rim * core;
 
         // Seamless axial attenuation across refracted/reflected interfaces:
         // continue the ORIGINAL lamp's distance budget with zero brightness jump.
         float trueDist = uAxialPathOffset + distFromStart;
         float u = clamp(trueDist / max(uTotalRange, 1.0), 0.0, 1.0);
-        float muzzleFade = (uAxialPathOffset > 0.01) ? 1.0 : smoothstep(0.0, 0.025, u);
+        float muzzleFade = (uApertureRadius > 0.0 || uAxialPathOffset > 0.01) ? 1.0 : smoothstep(0.0, 0.025, u);
         float axialFalloff = muzzleFade * pow(1.0 - u, 1.55);
 
         // Sectional flux normalisation using the effective elliptical radius:
@@ -752,7 +769,7 @@ void main() {
     }
 
     if (uHdrCapture) {
-        vec3 light = radiance * beamOpacity + litDelta * 0.85;
+        vec3 light = radiance * beamOpacity + litDelta * 0.85 + vec3(face);
         if (uMirrorPass != 0) light *= mirror.a;
         fragColor = vec4(max(light, vec3(0.0)), 0.0);
         return;
@@ -760,6 +777,7 @@ void main() {
     // Screen-blend safe composition of the volumetric beam and the spot.
     litDelta = min(litDelta * 0.85, vec3(0.985));
     vec3 finalOut = beamOut + (1.0 - beamOut) * litDelta;
+    if (face > 0.0) finalOut += (1.0 - finalOut) * (1.0 - exp(-face));
     if (uMirrorPass != 0) finalOut *= mirror.a;
     if (max(max(finalOut.r, finalOut.g), finalOut.b) <= 0.0) {
         discard;

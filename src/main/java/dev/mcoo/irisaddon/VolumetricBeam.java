@@ -10,7 +10,7 @@ import org.joml.Vector4f;
  * <ul>
  *   <li>{@code originX/Y/Z}：灯口（lens mouth）世界坐标；</li>
  *   <li>{@code axis}：单位光轴方向；</li>
- *   <li>{@code startOffset}：锥顶相对灯口的轴向偏移。光束灯按模型比例计算，普通灯为 {@value #SEARCHLIGHT_START_OFFSET} 格；飞机灯按 {@code startRadius} 反算；</li>
+ *   <li>{@code startOffset}：锥顶相对灯口的轴向偏移。光束灯按出光半径和张角反算；飞机灯按 {@code startRadius} 反算；</li>
  *   <li>{@code range}：灯口到远端的轴向长度；锥顶到远端长度 {@code coneLength() = range - startOffset}；</li>
  *   <li>{@code angleDeg}：全张角；半角 {@code tanHalf = tan(angleDeg/2)}；</li>
  *   <li>{@code baseR/G/B}：光源基色（探照灯 1,1,1；飞机灯可自定义 RGB）；</li>
@@ -48,7 +48,20 @@ public record VolumetricBeam(double originX, double originY, double originZ,
                              boolean underwater, Vector4f clipPlane,
                              float axialPathOffset, float totalRange, float normOverride,
                              float aspectY, Vector3f sideHint,
-                             Vector4f clipPlane2, boolean glassInterior) {
+                             Vector4f clipPlane2, boolean glassInterior, float apertureRadius) {
+    // Preserve the previous constructor. Vehicle lights and optical children have no emitter face.
+    public VolumetricBeam(double originX, double originY, double originZ,
+                          Vector3f axis, float range, float angleDeg, float startOffset,
+                          float baseR, float baseG, float baseB, float brightness,
+                          ConeOcclusion2D.Grid occlusion, int ignoreRootEntityId,
+                          boolean underwater, Vector4f clipPlane,
+                          float axialPathOffset, float totalRange, float normOverride,
+                          float aspectY, Vector3f sideHint, Vector4f clipPlane2, boolean glassInterior) {
+        this(originX, originY, originZ, axis, range, angleDeg, startOffset, baseR, baseG, baseB,
+                brightness, occlusion, ignoreRootEntityId, underwater, clipPlane, axialPathOffset,
+                totalRange, normOverride, aspectY, sideHint, clipPlane2, glassInterior, 0f);
+    }
+
     /** 旧版普通光束灯的锥顶偏移。 */
     public static final float SEARCHLIGHT_START_OFFSET = -0.5f;
 

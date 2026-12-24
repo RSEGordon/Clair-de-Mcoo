@@ -70,16 +70,27 @@ public final class MicroVoxelRayChecks {
 
     public static void main(String[] args) throws java.io.IOException {
         float[] scales = {.5f, 1f, 1.3f};
-        float[] offsets = {-.25f, -.5f, -.416f};
+        float[] diameters = {.12f, .25f, .38f};
         for (int i = 0; i < scales.length; i++) {
             float width = .3125f * scales[i];
             float depth = .0625f * scales[i];
             if (!SearchlightGeometry.couldBeLens(width, width, depth)
                     || !SearchlightGeometry.couldBeLens(width + .009f, width, depth)
-                    || SearchlightGeometry.couldBeLens(width, width, depth + .011f)
-                    || Math.abs(SearchlightGeometry.startOffset(scales[i]) - offsets[i]) > 1e-6f)
+                    || SearchlightGeometry.couldBeLens(width, width, depth + .011f))
                 throw new AssertionError("Searchlight scale " + scales[i]);
+            for (float angle : new float[]{5, 15, 30, 45, 60, 80}) {
+                double slope = Math.tan(Math.toRadians(angle * .5));
+                float offset = SearchlightGeometry.startOffset(scales[i], angle);
+                if (Math.abs(-2 * offset * slope - diameters[i]) > 1e-6 || diameters[i] > width)
+                    throw new AssertionError("Aperture at " + scales[i] + " / " + angle);
+            }
         }
+        if (SearchlightGeometry.brightness(.5f, 100) != 1f
+                || SearchlightGeometry.brightness(1f, 150) != 1.5f
+                || SearchlightGeometry.brightness(1.3f, 0) != 0f
+                || SearchlightGeometry.brightness(1.3f, 50) != 1.125f
+                || SearchlightGeometry.brightness(1.3f, 100) != 2.25f)
+            throw new AssertionError("Moving-head gain or dimmer response");
         System.out.println("Small, standard and moving-head searchlight checks passed");
         CompatibilityChecks.run();
         checkWheelSlip();

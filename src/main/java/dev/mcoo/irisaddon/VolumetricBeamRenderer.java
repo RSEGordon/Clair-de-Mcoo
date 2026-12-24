@@ -186,6 +186,7 @@ public final class VolumetricBeamRenderer {
     private int uniformCamWorld = -1;
     private int uniformAxialPathOffset = -1;
     private int uniformTotalRange = -1;
+    private int uniformApertureRadius = -1;
     private int uniformNormOverride = -1;
     private int uniformAspectY = -1;
 
@@ -269,6 +270,7 @@ public final class VolumetricBeamRenderer {
             uniformCamWorld = GlStateManager._glGetUniformLocation(program, "uCamWorld");
             uniformAxialPathOffset = GlStateManager._glGetUniformLocation(program, "uAxialPathOffset");
             uniformTotalRange = GlStateManager._glGetUniformLocation(program, "uTotalRange");
+            uniformApertureRadius = GlStateManager._glGetUniformLocation(program, "uApertureRadius");
             uniformNormOverride = GlStateManager._glGetUniformLocation(program, "uNormOverride");
             uniformAspectY = GlStateManager._glGetUniformLocation(program, "uAspectY");
 
@@ -879,6 +881,7 @@ public final class VolumetricBeamRenderer {
         GL20.glUniform1f(uniformAxialPathOffset, beam.axialPathOffset());
         GL20.glUniform1f(uniformTotalRange, Math.max(1.0F, beam.totalRange()));
         GL20.glUniform1f(uniformNormOverride, beam.normOverride());
+        GL20.glUniform1f(uniformApertureRadius, beam.apertureRadius());
         GL20.glUniform1f(uniformAspectY, aspectY);
         GL20.glUniform1i(uniformBeamUnderwater, beam.underwater() ? 1 : 0);
         Vector4f clip = beam.clipPlane();
@@ -1183,6 +1186,7 @@ public final class VolumetricBeamRenderer {
         uniformCamWorld = -1;
         uniformAxialPathOffset = -1;
         uniformTotalRange = -1;
+        uniformApertureRadius = -1;
         uniformNormOverride = -1;
         uniformAspectY = -1;
         loggedFirstDraw = false;

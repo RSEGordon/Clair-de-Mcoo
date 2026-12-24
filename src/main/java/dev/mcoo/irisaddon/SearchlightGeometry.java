@@ -2,7 +2,15 @@ package dev.mcoo.irisaddon;
 
 /** Mcoo Lights model dimensions, independent of the optional client classes. */
 final class SearchlightGeometry {
+    private static final float MOVING_HEAD_GAIN = 2.25f;
+
     private SearchlightGeometry() {}
+
+    // Scale before the shader's highlight rolloff so the dimmer still reaches black.
+    static float brightness(float scale, float percent) {
+        float power = percent / 100f;
+        return scale == 1.3f ? power * MOVING_HEAD_GAIN : power;
+    }
 
     // Only a culling hint. SearchlightCone.extract checks the actual material and power.
     static boolean couldBeLens(float x, float y, float z) {
@@ -15,8 +23,13 @@ final class SearchlightGeometry {
                 && Math.abs(z - .0625f * scale) <= .01f;
     }
 
-    // The moving head has a deeper lens. Only the virtual apex moves, not the lens or range.
-    static float startOffset(float scale) {
-        return -(scale > 1f ? .32f : .50f) * scale;
+    static float apertureRadius(float scale) {
+        return scale > 1f ? .19f : scale < 1f ? .06f : .125f;
+    }
+
+    // r(z) = (z - offset) * tan(halfAngle). Keep the aperture fixed as focus changes.
+    static float startOffset(float scale, float angleDeg) {
+        double slope = Math.tan(Math.toRadians(angleDeg * .5));
+        return (float) (-apertureRadius(scale) / Math.max(1e-5, slope));
     }
 }

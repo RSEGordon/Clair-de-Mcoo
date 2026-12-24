@@ -19,7 +19,7 @@ Use **Java 25 or later**, **Fabric Loader 0.19.2 or later**, and builds of Iris 
 ## Choose your effects
 
 - **[Night scenes](docs/evidence/v4.0.3/distance.png) and [fireworks](docs/evidence/v4.0.2/fireworks.jpg)** work with the base setup. Lights fade with distance, and bloom follows the shape of block displays. Firework bloom and starbursts have separate switches. Voxy adds support for distant terrain.
-- **[Searchlights](docs/evidence/v4.0.1/glass.jpg) · Mcoo Lights**. Stained glass tints the beam and the spot it casts. Blocks and entities cast shadows, and the illuminated surface retains its texture.
+- **[Searchlights](docs/evidence/v4.0.1/glass.jpg) · Mcoo Lights**. Clair follows the lens size and aim of [small, standard and large moving-head lamps](docs/images/beam-lamps.jpg). Stained glass tints the beam and the spot it casts. Blocks and entities cast shadows, and the illuminated surface retains its texture.
 - **[Driving](docs/images/driving.jpg) · Fly Me to the Mcoo (FlyMe) + car pack**. See the beams through the windshield while the hood still blocks your view of the road directly ahead. Taillight trails and tire marks trace separate curves through a turn.
 - **[Flying](docs/evidence/v180-contrail/02_high_alt_volumetric_sunset.png) · FlyMe + aircraft pack**. Look for landing lights, navigation lights, exhaust flames and contrails. Colored airshow smoke requires a FlyMe build with the smoke API.
 

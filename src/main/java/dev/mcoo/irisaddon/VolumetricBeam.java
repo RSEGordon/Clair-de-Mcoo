@@ -10,8 +10,7 @@ import org.joml.Vector4f;
  * <ul>
  *   <li>{@code originX/Y/Z}：灯口（lens mouth）世界坐标；</li>
  *   <li>{@code axis}：单位光轴方向；</li>
- *   <li>{@code startOffset}：锥顶相对灯口的轴向偏移。探照灯为 {@value #SEARCHLIGHT_START_OFFSET}
- *       （锥顶在灯口后 0.5 格，锥面从灯口收敛到一点）；飞机灯按 {@code startRadius} 反算；</li>
+ *   <li>{@code startOffset}：锥顶相对灯口的轴向偏移。光束灯按模型比例计算，普通灯为 {@value #SEARCHLIGHT_START_OFFSET} 格；飞机灯按 {@code startRadius} 反算；</li>
  *   <li>{@code range}：灯口到远端的轴向长度；锥顶到远端长度 {@code coneLength() = range - startOffset}；</li>
  *   <li>{@code angleDeg}：全张角；半角 {@code tanHalf = tan(angleDeg/2)}；</li>
  *   <li>{@code baseR/G/B}：光源基色（探照灯 1,1,1；飞机灯可自定义 RGB）；</li>
@@ -50,7 +49,7 @@ public record VolumetricBeam(double originX, double originY, double originZ,
                              float axialPathOffset, float totalRange, float normOverride,
                              float aspectY, Vector3f sideHint,
                              Vector4f clipPlane2, boolean glassInterior) {
-    /** 官方探照灯的锥顶后缩量（{@code SearchlightCone.BEAM_START}，原版为 private）。 */
+    /** 旧版普通光束灯的锥顶偏移。 */
     public static final float SEARCHLIGHT_START_OFFSET = -0.5f;
 
     public VolumetricBeam {

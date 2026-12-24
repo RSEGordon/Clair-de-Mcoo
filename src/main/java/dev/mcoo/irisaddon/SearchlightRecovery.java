@@ -1,5 +1,9 @@
 package dev.mcoo.irisaddon;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+
 import dev.mcoo.lights.client.RenderSettings;
 import dev.mcoo.lights.client.SearchlightCone;
 import net.minecraft.client.Minecraft;
@@ -7,8 +11,37 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.phys.AABB;
 
-/** Loaded only after the optional searchlight integration has submitted actual lamps. */
-final class SearchlightRecovery {
+/** Shared by the optional Lights mixin and off-screen recovery. */
+public final class SearchlightRecovery {
+    private static final MethodHandle MODEL_SCALE = findModelScale();
+
+    private SearchlightRecovery() {}
+
+    private static MethodHandle findModelScale() {
+        try {
+            return MethodHandles.publicLookup().findVirtual(SearchlightCone.BeamState.class,
+                    "modelScale", MethodType.methodType(float.class));
+        } catch (NoSuchMethodException | IllegalAccessException legacy) {
+            // 26.12.22 only supports the original lamp.
+            return null;
+        }
+    }
+
+    public static void submit(SearchlightCone.BeamState state, double x, double y, double z) {
+        var config = SearchlightCone.configFor(state.pos());
+        if (config == null) return;
+        float scale = 1f;
+        if (MODEL_SCALE != null) {
+            try {
+                scale = (float) MODEL_SCALE.invokeExact(state);
+            } catch (Throwable error) {
+                throw new IllegalStateException("Cannot read Mcoo Lights model scale", error);
+            }
+        }
+        VolumetricBeamCollector.addSearchlight(state.pos(), x, y, z, state.origin(), state.direction(),
+                config.range(), config.angleDeg(), config.brightness(), scale);
+    }
+
     static void refresh(BlockPos pos) {
         var level = Minecraft.getInstance().level;
         if (level == null || !RenderSettings.isSearchlightEnabled() || !IrisCompat.shadersActive()) return;
@@ -16,11 +49,8 @@ final class SearchlightRecovery {
             if (lamp.isRemoved() || !pos.equals(lamp.blockPosition())) continue;
             var state = SearchlightCone.extract(lamp);
             if (state == null || !state.on()) continue;
-            var config = SearchlightCone.configFor(pos);
-            if (config == null) continue;
             var p = lamp.getPosition(BeamEntityOccluder.currentPartialTick());
-            VolumetricBeamCollector.addSearchlight(pos, p.x, p.y, p.z, state.origin(),
-                    state.direction(), config.range(), config.angleDeg(), config.brightness());
+            submit(state, p.x, p.y, p.z);
         }
     }
 }

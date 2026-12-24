@@ -5,7 +5,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import dev.mcoo.irisaddon.IrisAddonConfig;
 import dev.mcoo.irisaddon.IrisCompat;
 import dev.mcoo.irisaddon.VolumetricBeamCollector;
-import dev.mcoo.lights.client.BeamConfigStore;
+import dev.mcoo.irisaddon.SearchlightRecovery;
 import dev.mcoo.lights.client.RenderSettings;
 import dev.mcoo.lights.client.SearchlightCone;
 import net.minecraft.client.renderer.SubmitNodeCollector;
@@ -21,7 +21,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
  * 挂钩<b>官方原版未改动</b>的 {@code dev.mcoo.lights.client.SearchlightCone}
- * （{@code mcoo-lights-client-26.12.22+mc26.2.jar}）。
+ * （兼容旧版普通灯和新版三种尺寸）。
  *
  * <h2>1. 修掉 Iris 的 Missing program 报错</h2>
  * <p>官方 26.12.22 的 {@code registerPipeline()} 只把自建管线登记到 MC 的
@@ -109,14 +109,7 @@ public abstract class SearchlightConeIrisMixin {
                 callbackInfo.cancel();
                 return;
             }
-            BeamConfigStore.BeamConfig config = SearchlightCone.configFor(beam.pos());
-            if (config == null) {
-                callbackInfo.cancel();
-                return;
-            }
-            VolumetricBeamCollector.addSearchlight(beam.pos(), state.x, state.y, state.z,
-                    beam.origin(), beam.direction(), config.range(), config.angleDeg(),
-                    config.brightness());
+            SearchlightRecovery.submit(beam, state.x, state.y, state.z);
             if (!mcooIris$handoffAnnounced) {
                 mcooIris$handoffAnnounced = true;
                 LOGGER.info("探照灯光束：Iris 光影路径已接管官方 SearchlightCone#submit（2D 圆盘遮挡 + 锐边光锥），"

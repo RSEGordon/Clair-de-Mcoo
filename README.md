@@ -19,7 +19,7 @@ Clair de Mcoo 是 **Minecraft Java 26.2** 的客户端光影增强模组。开�
 ## 想看哪种效果？
 
 - **[夜景](docs/world-lights-4.0.3.md)与[烟花](docs/evidence/v4.0.2/fireworks.jpg) · 基础安装即可**。世界灯光随距离淡出，方块展示实体按模型轮廓发光。烟花的光晕和星芒可以分别开关。安装 Voxy 后还能显示远景区块里的灯光。
-- **[探照灯](docs/spotlight-color.md) · Mcoo Lights**。光束穿过染色玻璃会变色，照到墙面仍能看清纹理。方块和经过的人物会在光斑里投下阴影。
+- **[探照灯](docs/spotlight-color.md) · Mcoo Lights**。支持[小光束灯、普通光束灯和大摇头灯](docs/images/beam-lamps.jpg)，光锥随灯口尺寸和朝向变化。光束穿过染色玻璃会变色，照到墙面仍能看清纹理。方块和经过的人物会在光斑里投下阴影。
 - **[驾驶](docs/images/driving.jpg) · Fly Me to the Mcoo（FlyMe）和车包**。透过挡风玻璃能看见前灯，引擎盖仍会遮光。转弯时，尾灯流光和轮胎印沿各自的轨迹延伸。
 - **[飞行](docs/evidence/v180-contrail/02_high_alt_volumetric_sunset.png) · FlyMe 和机包**。从起飞到巡航，可以看到着陆灯、航行灯、喷口尾焰和凝结尾迹。表演时想拉出彩烟，还需要支持拉烟接口的 FlyMe 版本。
 

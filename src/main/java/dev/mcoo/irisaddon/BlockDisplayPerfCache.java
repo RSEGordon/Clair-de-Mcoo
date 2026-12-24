@@ -197,10 +197,7 @@ public final class BlockDisplayPerfCache {
             if (!Float.isFinite(maxScale) || maxScale > MAX_CULLABLE_SCALE) {
                 return false;
             }
-            // 匹配官方 SearchlightCone 的精确灯口尺寸（0.3125 × 0.3125 × 0.0625），绝不误剔探照灯！
-            searchlightScale = Math.abs(sx - 0.3125F) <= 0.02F
-                    && Math.abs(sy - 0.3125F) <= 0.02F
-                    && Math.abs(sz - 0.0625F) <= 0.02F;
+            searchlightScale = SearchlightGeometry.couldBeLens(sx, sy, sz);
             int packed = rs.brightnessOverride();
             if (packed >= 0) {
                 Brightness b = Brightness.unpack(packed);

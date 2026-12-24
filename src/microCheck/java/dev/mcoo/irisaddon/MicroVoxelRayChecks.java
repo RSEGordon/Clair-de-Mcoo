@@ -69,6 +69,18 @@ public final class MicroVoxelRayChecks {
     }
 
     public static void main(String[] args) throws java.io.IOException {
+        float[] scales = {.5f, 1f, 1.3f};
+        float[] offsets = {-.25f, -.5f, -.416f};
+        for (int i = 0; i < scales.length; i++) {
+            float width = .3125f * scales[i];
+            float depth = .0625f * scales[i];
+            if (!SearchlightGeometry.couldBeLens(width, width, depth)
+                    || !SearchlightGeometry.couldBeLens(width + .009f, width, depth)
+                    || SearchlightGeometry.couldBeLens(width, width, depth + .011f)
+                    || Math.abs(SearchlightGeometry.startOffset(scales[i]) - offsets[i]) > 1e-6f)
+                throw new AssertionError("Searchlight scale " + scales[i]);
+        }
+        System.out.println("Small, standard and moving-head searchlight checks passed");
         CompatibilityChecks.run();
         checkWheelSlip();
         SkidTrailChecks.run();

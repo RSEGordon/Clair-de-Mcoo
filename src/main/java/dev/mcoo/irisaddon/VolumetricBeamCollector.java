@@ -74,12 +74,19 @@ public final class VolumetricBeamCollector {
     public static void addSearchlight(BlockPos pos, double entityX, double entityY, double entityZ,
                                       Vector3f localOrigin, Vector3f direction,
                                       float range, float angleDeg, float brightnessPercent) {
+        addSearchlight(pos, entityX, entityY, entityZ, localOrigin, direction, range, angleDeg,
+                brightnessPercent, 1f);
+    }
+
+    static void addSearchlight(BlockPos pos, double entityX, double entityY, double entityZ,
+                               Vector3f localOrigin, Vector3f direction, float range, float angleDeg,
+                               float brightnessPercent, float modelScale) {
         submitted.add(pos.immutable());
         double originX = entityX + localOrigin.x();
         double originY = entityY + localOrigin.y();
         double originZ = entityZ + localOrigin.z();
         Vector3f axis = new Vector3f(direction).normalize();
-        float startOffset = VolumetricBeam.SEARCHLIGHT_START_OFFSET;
+        float startOffset = SearchlightGeometry.startOffset(modelScale);
         // GPU 滑窗内（已上传且留有 8 格内边距覆盖灯前染色玻璃）走 GPU 精确 VoxelShape DDA；
         // 超出 GPU 滑窗（例如 120~208 格远或高空俯视地面机场）或区块尚未上传完成时，
         // 自动交由 CPU ConeOcclusion2D 兜底，保证远近高低颜色与方块遮挡完全一致！

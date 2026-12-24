@@ -60,10 +60,8 @@ def resolveOptionalJar = { String prop, List<String> candidates, String glob ->
 
 def modsRoot = 'E:/RSEGordon/MC/.minecraft/versions/26.2-Fabric 0.19.3/mods'
 
-// Official, UNMODIFIED mcoo-lights-client 26.12.22 (the addon must work against it verbatim).
-def mcooLightsJar = resolveOptionalJar('mcoo_lights_jar', [
-        "${modsRoot}/mcoo-lights-client-26.12.22+mc26.2.jar",
-], 'mcoo-lights-client-26.12.22+mc26.2.jar')
+// Also accept player-prefixed filenames. The optional bridge supports legacy BeamState records.
+def mcooLightsJar = resolveOptionalJar('mcoo_lights_jar', [], '*mcoo-lights-client-*+mc26.2.jar')
 
 def irisJar = resolveOptionalJar('iris_jar', [
         "${modsRoot}/[基础] iris-fabric-1.11.2+mc26.2.jar",
@@ -141,6 +139,7 @@ loom {
 def devStageFiles = [:]
 if (devMods) {
     if (mcooLightsJar != null) {
+        // Keep the existing staging filename to replace earlier runs without duplicate mod IDs.
         devStageFiles['mcoo-lights-client-26.12.22+mc26.2.jar'] = mcooLightsJar
     }
     if (irisJar != null) {

@@ -128,6 +128,11 @@ public record VolumetricBeam(double originX, double originY, double originZ,
         return Math.max(0.01f, range - startOffset);
     }
 
+    /** A parallel beam starts at its aperture, with no virtual apex. */
+    public boolean isLaser() {
+        return angleDeg == 0f && startOffset == 0f && apertureRadius > 0f;
+    }
+
     /** 半角正切。 */
     public float tanHalf() {
         return (float) Math.tan(Math.toRadians(angleDeg * 0.5));

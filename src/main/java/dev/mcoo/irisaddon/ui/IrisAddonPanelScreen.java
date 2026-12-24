@@ -552,7 +552,7 @@ public final class IrisAddonPanelScreen extends Screen {
 
     private OreBox bloomPage(ComponentContext context) {
         OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
-        body.addChild(sectionHeader(context, "Block Display HDR 辉光"));
+        body.addChild(sectionHeader(context, "HDR 辉光与激光"));
         body.addChild(toggleRow(context, "Block Display 光晕开关",
                 IrisAddonConfig::bloomEnabled, IrisAddonConfig::setBloomEnabled));
         body.addChild(sliderRow(context, "最低触发亮度：", 0f, 15f,
@@ -568,8 +568,12 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::bloomGamma, IrisAddonConfig::setBloomGamma,
                 IrisAddonPanelScreen::decimal));
         body.addChild(resolutionRow(context));
-        body.addChild(sectionHeader(context, "世界、Voxy 与烟花光晕"));
-        body.addChild(toggleRow(context, "烟花光晕",
+        body.addChild(sliderRow(context, "激光光芯亮度：", 0.10f, 3.00f,
+                IrisAddonConfig::laserCoreIntensity, IrisAddonConfig::setLaserCoreIntensity,
+                IrisAddonPanelScreen::percent));
+        body.addChild(togglePair(context, "激光光晕",
+                IrisAddonConfig::bloomLaserHaloEnabled, IrisAddonConfig::setBloomLaserHaloEnabled,
+                "烟花光晕",
                 IrisAddonConfig::fireworkHaloEnabled, IrisAddonConfig::setFireworkHaloEnabled));
         body.addChild(toggleRow(context, "世界/Voxy 方块光晕",
                 IrisAddonConfig::bloomWorldBlockHaloEnabled, IrisAddonConfig::setBloomWorldBlockHaloEnabled));

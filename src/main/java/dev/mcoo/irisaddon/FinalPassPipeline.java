@@ -22,6 +22,7 @@ final class FinalPassPipeline {
         } catch (RuntimeException failure) {
             logFailure("searchlight recovery", failure);
         }
+        if (targets != null) targets.laserMaskReady = false;
         PassTimings.startFrame();
         // Keep the shared 3D voxel grid updated once per frame whenever beams, trails, OR bloom need
         // glass-vs-player depth disambiguation (players render in depthtex0 only).

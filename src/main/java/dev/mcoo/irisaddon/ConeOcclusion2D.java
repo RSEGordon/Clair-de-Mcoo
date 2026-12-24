@@ -118,6 +118,11 @@ public final class ConeOcclusion2D {
      */
     public static Grid observe(BlockPos pos, double originX, double originY, double originZ,
                                Vector3f axis, float range, float angleDeg, float startOffset) {
+        return observe(pos, originX, originY, originZ, axis, range, angleDeg, startOffset, 0f);
+    }
+
+    static Grid observe(BlockPos pos, double originX, double originY, double originZ,
+                        Vector3f axis, float range, float angleDeg, float startOffset, float parallelRadius) {
         if (!IrisCompat.shadersActive() || pos == null || axis == null) {
             return null;
         }
@@ -128,10 +133,10 @@ public final class ConeOcclusion2D {
             }
             long key = pos.asLong();
             Entry entry = CACHE.get(key);
-            if (entry == null || !entry.matches(originX, originY, originZ, axis, range, angleDeg,
+            if (entry == null || entry.parallelRadius != parallelRadius || !entry.matches(originX, originY, originZ, axis, range, angleDeg,
                     startOffset, gridSize)) {
                 entry = new Entry(originX, originY, originZ, new Vector3f(axis), range, angleDeg,
-                        startOffset, gridSize, tickCounter);
+                        startOffset, gridSize, tickCounter, parallelRadius);
                 CACHE.put(key, entry);
             }
             entry.lastSeenTick = tickCounter;
@@ -293,7 +298,7 @@ public final class ConeOcclusion2D {
                     continue;
                 }
                 valid[cell] = true;
-                castRay(level, origin, axis, side, side2, tanHalf, coneLen, axialOrigin, ux, uy,
+                castRay(level, origin, axis, side, side2, tanHalf, coneLen, axialOrigin, ux, uy, entry.parallelRadius,
                         entityOccluders);
                 grid.writeCell(cell, HIT[0], HIT[1], HIT[2],
                         HIT[3], HIT[4], HIT[5], HIT[6], HIT[7], HIT[8]);
@@ -367,7 +372,7 @@ public final class ConeOcclusion2D {
      * 结果写进 {@link #HIT}：{@code [cut, cross0, cross1, c1r, c1g, c1b, c2r, c2g, c2b]}。
      */
     private static void castRay(ClientLevel level, Vec3 origin, Vector3f axis, Vector3f side, Vector3f side2,
-                                float tanHalf, float coneLen, float axialOrigin, float ux, float uy,
+                                float tanHalf, float coneLen, float axialOrigin, float ux, float uy, float parallelRadius,
                                 List<AABB> entityOccluders) {
         HIT[0] = coneLen;
         HIT[1] = NO_CROSSING;
@@ -380,6 +385,9 @@ public final class ConeOcclusion2D {
         HIT[8] = 1.0f;
 
         Vector3f radial = new Vector3f(side).mul(ux).fma(uy, side2);
+        if (parallelRadius > 0f) {
+            origin = origin.add(radial.x * parallelRadius, radial.y * parallelRadius, radial.z * parallelRadius);
+        }
         Vector3f direction = new Vector3f(axis).fma(tanHalf, radial).normalize();
         double axisCos = direction.dot(axis);
         if (axisCos < MIN_AXIS_COS) {
@@ -664,7 +672,7 @@ public final class ConeOcclusion2D {
         private final Vector3f axis;
         private final float range;
         private final float angleDeg;
-        private final float startOffset;
+        private final float startOffset, parallelRadius;
         private final int gridSize;
 
         private Grid grid;
@@ -672,7 +680,8 @@ public final class ConeOcclusion2D {
         private int nextRefreshTick;
 
         private Entry(double originX, double originY, double originZ, Vector3f axis,
-                      float range, float angleDeg, float startOffset, int gridSize, int nowTick) {
+                      float range, float angleDeg, float startOffset, int gridSize, int nowTick, float parallelRadius) {
+            this.parallelRadius = parallelRadius;
             this.originX = originX;
             this.originY = originY;
             this.originZ = originZ;

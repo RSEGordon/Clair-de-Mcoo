@@ -13,16 +13,17 @@ import net.minecraft.world.phys.AABB;
 
 /** Shared by the optional Lights mixin and off-screen recovery. */
 public final class SearchlightRecovery {
-    private static final MethodHandle MODEL_SCALE = findModelScale();
+    private static final MethodHandle MODEL_SCALE = optionalField("modelScale", float.class);
+    private static final MethodHandle LASER = optionalField("laser", boolean.class);
 
     private SearchlightRecovery() {}
 
-    private static MethodHandle findModelScale() {
+    private static MethodHandle optionalField(String name, Class<?> type) {
         try {
             return MethodHandles.publicLookup().findVirtual(SearchlightCone.BeamState.class,
-                    "modelScale", MethodType.methodType(float.class));
+                    name, MethodType.methodType(type));
         } catch (NoSuchMethodException | IllegalAccessException legacy) {
-            // 26.12.22 only supports the original lamp.
+            // Older Lights builds predate multiple sizes or the laser flag.
             return null;
         }
     }
@@ -30,6 +31,23 @@ public final class SearchlightRecovery {
     public static void submit(SearchlightCone.BeamState state, double x, double y, double z) {
         var config = SearchlightCone.configFor(state.pos());
         if (config == null) return;
+        if (LASER != null) {
+            try {
+                if ((boolean) LASER.invokeExact(state)) {
+                    var origin = state.origin();
+                    var dir = state.direction();
+                    // LC reports the centre of the 1/16-block deep quartz aperture.
+                    float front = .03125f;
+                    VolumetricBeamCollector.addLaser(state.pos(), x + origin.x + front * dir.x,
+                            y + origin.y + front * dir.y, z + origin.z + front * dir.z, dir,
+                            config.range() - front, SearchlightGeometry.LASER_RADIUS,
+                            1f, 1f, 1f, config.brightness() / 100f);
+                    return;
+                }
+            } catch (Throwable error) {
+                throw new IllegalStateException("Cannot submit Mcoo Lights laser", error);
+            }
+        }
         float scale = 1f;
         if (MODEL_SCALE != null) {
             try {

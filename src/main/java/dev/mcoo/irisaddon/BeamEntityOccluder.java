@@ -206,7 +206,7 @@ public final class BeamEntityOccluder {
         double tanHalf = beam.tanHalf();
         double aspect = Math.max(beam.aspectY(), 0.25);
         double maxAxial = Math.max(axial + radius, 0.05);
-        double maxRadius = tanHalf * maxAxial * Math.max(1.0, aspect) + radius * Math.max(1.0, aspect);
+        double maxRadius = (beam.isLaser() ? beam.apertureRadius() : tanHalf * maxAxial) * Math.max(1.0, aspect) + radius * Math.max(1.0, aspect);
         return lateral <= maxRadius;
     }
 

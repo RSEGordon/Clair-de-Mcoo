@@ -63,6 +63,8 @@ public final class IrisRenderTargets {
     // ---------------------------------------------------------------------
     // Emission Mask：RGBA16F 颜色 + 本地 DEPTH_COMPONENT24
     // ---------------------------------------------------------------------
+    // Beams may seed the emission mask before the lens pass.
+    boolean laserMaskReady;
     private int emissionMaskFbo = -1;
     private int emissionMaskColor = -1;
     private int emissionMaskDepth = -1;
@@ -279,6 +281,7 @@ public final class IrisRenderTargets {
 
     /** 只释放 Bloom 资源；世界卸载 / resize 时调用。 */
     public void destroyBloomTargets() {
+        laserMaskReady = false;
         for (int level = 0; level < BLOOM_LEVELS; level++) {
             for (int ping = 0; ping < 2; ping++) {
                 if (bloomFbo[level][ping] > 0) {

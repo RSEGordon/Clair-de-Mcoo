@@ -6,6 +6,7 @@ uniform vec3 uAxis;
 uniform vec3 uSide;
 uniform vec3 uSide2;
 uniform float uTanHalf;
+uniform float uParallelRadius;
 uniform float uAspectY;
 uniform float uNear;
 uniform float uFar;
@@ -15,6 +16,12 @@ out float vAxial;
 void main() {
     vec3 q = aPos - uApex;
     float axial = dot(q, uAxis);
+    if (uParallelRadius > 0.0) {
+        vec2 xy = vec2(dot(q, uSide), dot(q, uSide2)) / uParallelRadius;
+        gl_Position = vec4(xy, 2.0 * (axial - uNear) / (uFar - uNear) - 1.0, 1.0);
+        vAxial = axial;
+        return;
+    }
     // Clip-space X/Y before perspective divide by W = axial:
     // ndcX = dot(q, side) / (tanHalf * axial), ndcY analogously.
     float x = dot(q, uSide) / max(uTanHalf, 1.0e-6);

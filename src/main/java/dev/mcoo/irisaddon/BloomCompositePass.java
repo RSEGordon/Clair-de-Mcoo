@@ -121,7 +121,7 @@ public final class BloomCompositePass {
             GlStateManager._glUniform1i(uniformBloom1, 1);
             GlStateManager._glUniform1i(uniformBloom2, 2);
             GlStateManager._glBindVertexArray(vao);
-            if (IrisAddonConfig.bloomEnabled()) GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
+            if (IrisAddonConfig.bloomEnabled() || targets.laserMaskReady) GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
             var bloom = HdrPhotoFrame.bloom();
             if (bloom != null) bloom.draw(uniformPhoto, 1, 3);
 

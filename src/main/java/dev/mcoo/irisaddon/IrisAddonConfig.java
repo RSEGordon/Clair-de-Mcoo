@@ -60,6 +60,9 @@ public final class IrisAddonConfig {
     private static final String KEY_STARBURST_MAX_SCREEN_PX = "starburst.maxScreenPx";
     private static final String KEY_STARBURST_WORLD_BLOCKS = "starburst.worldBlocksEnabled";
     private static final String KEY_BLOOM_ENABLED = "bloom.enabled";
+    private static final String KEY_LASER_CORE = "beam.laserCoreIntensity";
+    private static final float DEFAULT_LASER_CORE = 1.5f;
+    private static final String KEY_BLOOM_LASER_HALO = "bloom.laserHaloEnabled";
     private static final String KEY_BLOOM_WORLD_BLOCK_HALO = "bloom.worldBlockHaloEnabled";
     private static final String KEY_FIREWORK_HALO = "fireworks.haloEnabled";
     private static final String KEY_FIREWORK_STARS = "fireworks.starburstEnabled";
@@ -154,6 +157,8 @@ public final class IrisAddonConfig {
     // ---- Migrated Phase 3: Block Display HDR bloom ----
     private static volatile boolean bloomEnabled = true;
     /** 是否为世界发光方块与 Voxy 远景小灯启用独立柔和光学光晕（与星芒开关分离）。 */
+    private static volatile float laserCoreIntensity = DEFAULT_LASER_CORE;
+    private static volatile boolean bloomLaserHaloEnabled = true;
     private static volatile boolean bloomWorldBlockHaloEnabled = true;
     private static volatile boolean fireworkHaloEnabled = true;
     private static volatile boolean fireworkStarsEnabled = true;
@@ -425,6 +430,22 @@ public final class IrisAddonConfig {
     public static void setFireworkHaloEnabled(boolean value) { fireworkHaloEnabled = value; }
     public static void setFireworkStarsEnabled(boolean value) { fireworkStarsEnabled = value; }
     public static boolean fireworksEnabled() { return fireworkHaloEnabled || fireworkStarsEnabled; }
+
+    public static float laserCoreIntensity() {
+        return laserCoreIntensity;
+    }
+
+    public static void setLaserCoreIntensity(float value) {
+        laserCoreIntensity = clamp(value, 0.1f, 3f, DEFAULT_LASER_CORE);
+    }
+
+    public static boolean bloomLaserHaloEnabled() {
+        return bloomLaserHaloEnabled;
+    }
+
+    public static void setBloomLaserHaloEnabled(boolean value) {
+        bloomLaserHaloEnabled = value;
+    }
 
     public static boolean bloomWorldBlockHaloEnabled() {
         return bloomWorldBlockHaloEnabled;
@@ -1121,6 +1142,8 @@ public final class IrisAddonConfig {
 
     private static void readBloomAndFireworks(Map<String, String> values) {
         bloomEnabled = parseBoolean(values.get(KEY_BLOOM_ENABLED), true);
+        setLaserCoreIntensity(parseFloat(values.get(KEY_LASER_CORE), DEFAULT_LASER_CORE));
+        bloomLaserHaloEnabled = parseBoolean(values.get(KEY_BLOOM_LASER_HALO), true);
         bloomWorldBlockHaloEnabled = parseBoolean(values.get(KEY_BLOOM_WORLD_BLOCK_HALO), true);
         boolean legacyFireworks = parseBoolean(values.get("fireworks.enabled"), true);
         fireworkHaloEnabled = parseBoolean(values.get(KEY_FIREWORK_HALO), legacyFireworks);
@@ -1192,6 +1215,7 @@ public final class IrisAddonConfig {
         out.append(KEY_BEAM_ENABLED).append('=').append(beamEnabled).append('\n');
         out.append(KEY_BEAM_OCCLUSION_MODE).append('=').append(beamOcclusionGpu ? "gpu" : "cpu").append('\n');
         out.append(KEY_BEAM_GRID_SIZE).append('=').append(beamGridSize).append('\n');
+        out.append(KEY_LASER_CORE).append('=').append(laserCoreIntensity).append('\n');
         out.append(KEY_BEAM_INTENSITY).append('=').append(beamIntensity).append('\n');
         out.append(KEY_BEAM_EDGE_SHARPNESS).append('=').append(beamEdgeSharpness).append('\n');
         out.append(KEY_BEAM_MAX_OPACITY).append('=').append(beamMaxOpacity).append('\n');
@@ -1221,6 +1245,7 @@ public final class IrisAddonConfig {
         out.append(KEY_STARBURST_MAX_SCREEN_PX).append('=').append(starburstMaxScreenPx).append('\n');
         out.append(KEY_STARBURST_WORLD_BLOCKS).append('=').append(starburstWorldBlocksEnabled).append('\n');
         out.append(KEY_BLOOM_ENABLED).append('=').append(bloomEnabled).append('\n');
+        out.append(KEY_BLOOM_LASER_HALO).append('=').append(bloomLaserHaloEnabled).append('\n');
         out.append(KEY_BLOOM_WORLD_BLOCK_HALO).append('=').append(bloomWorldBlockHaloEnabled).append('\n');
         out.append(KEY_FIREWORK_HALO).append('=').append(fireworkHaloEnabled).append('\n');
         out.append(KEY_FIREWORK_STARS).append('=').append(fireworkStarsEnabled).append('\n');

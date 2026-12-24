@@ -6,7 +6,7 @@ final class PbrOptics {
     private static final int[] METALS = {0x8F9294,0xFFD657,0xE9EAE9,0x8C8E8E,
             0xF3A389,0xA7A6A4,0xF9F6E9,0xA9A6A0};
 
-    record Sample(float energy, float red, float green, float blue, double nx, double ny, double nz) {}
+    record Sample(float energy, float red, float green, float blue, double nx, double ny, double nz, float roughness) {}
 
     static double schlick(double f0, double cosine) {
         double x = 1 - Math.clamp(cosine,0,1);
@@ -39,8 +39,9 @@ final class PbrOptics {
         double peak = Math.max(r,Math.max(green,b));
         double f0 = metal ? peak : (g == 0 ? 0.04 : g / 255.0);
         boolean roughness = IrisAddonConfig.roughness();
+        float scatter = roughness ? (float)(1 - smooth) : 0f;
         double lobe = roughness ? coherentFraction(smooth) : (metal ? 1 : smooth*smooth);
-        if (ao*lobe < .012) return new Sample(0,1,1,1,nx,ny,nz);
+        if (ao*lobe < .012) return new Sample(0,1,1,1,nx,ny,nz,scatter);
         // A normal-map texel describes sub-beam relief. Soft-limit the slope
         // so neighbouring samples stay within one reflected beam.
         double x = ((normal >>> 16 & 255) - 128) / 127.0;
@@ -55,14 +56,14 @@ final class PbrOptics {
         double pz = (nz + sx*tz + sy*(nx*ty-ny*tx))*inv;
         double cos = -(px*dx+py*dy+pz*dz);
         double outward = dx*nx+dy*ny+dz*nz + 2*cos*(px*nx+py*ny+pz*nz);
-        if (cos <= 0 || outward <= 1e-5) return new Sample(0,1,1,1,nx,ny,nz);
+        if (cos <= 0 || outward <= 1e-5) return new Sample(0,1,1,1,nx,ny,nz,scatter);
         double f = IrisAddonConfig.fresnel() ? schlick(f0,cos) : f0;
         float energy = (float)(ao*lobe*f);
         if (energy < .012f) energy = 0;
         if (!metal || !IrisAddonConfig.metalTint() || peak < .001)
-            return new Sample(energy,1,1,1,px,py,pz);
+            return new Sample(energy,1,1,1,px,py,pz,scatter);
         double factor = IrisAddonConfig.fresnel() ? schlick(0,cos) : 0;
         return new Sample(energy,(float)(factor+(1-factor)*r/peak),
-                (float)(factor+(1-factor)*green/peak),(float)(factor+(1-factor)*b/peak),px,py,pz);
+                (float)(factor+(1-factor)*green/peak),(float)(factor+(1-factor)*b/peak),px,py,pz,scatter);
     }
 }

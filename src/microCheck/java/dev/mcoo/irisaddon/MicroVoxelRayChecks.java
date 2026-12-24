@@ -1,5 +1,7 @@
 package dev.mcoo.irisaddon;
 
+import dev.mcoo.irisaddon.optics.RayMath;
+
 /** Run via the microRayTest task. No client, graphics context or test framework required. */
 public final class MicroVoxelRayChecks {
     private static final short[] rows = new short[21 * 256];
@@ -15,6 +17,21 @@ public final class MicroVoxelRayChecks {
             throw new AssertionError("case " + checks + " expected " + distance + " got "
                     + (found ? java.util.Arrays.toString(hit) : "miss"));
         }
+    }
+
+    private static void checkLaser() {
+        if (SearchlightGeometry.LASER_RADIUS * 2 != .0625f
+                || !SearchlightGeometry.couldBeLens(.125f,.125f,.0625f)
+                || SearchlightGeometry.couldBeLens(.125f,.125f,.125f))
+            throw new AssertionError("LC quartz aperture");
+        for (double n : new double[]{1.333, 1.5}) {
+            double critical = Math.asin(1/n);
+            if (RayMath.transmittedCosSquared(n, 1, Math.cos(critical - .0001)) <= 0
+                    || RayMath.transmittedCosSquared(n, 1, Math.cos(critical + .0001)) >= 0
+                    || RayMath.transmittedCosSquared(1, n, 0) <= 0)
+                throw new AssertionError("Critical angle " + n);
+        }
+        System.out.println("Laser aperture and critical angles passed");
     }
 
     private static void checkReheat() {
@@ -95,6 +112,7 @@ public final class MicroVoxelRayChecks {
         CompatibilityChecks.run();
         checkWheelSlip();
         SkidTrailChecks.run();
+        checkLaser();
         checkReheat();
         checkOpticalSampling();
         for (int y=0; y<16; y++) for (int z=0; z<16; z++)

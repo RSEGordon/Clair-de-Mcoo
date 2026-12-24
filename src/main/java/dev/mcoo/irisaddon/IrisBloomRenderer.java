@@ -57,23 +57,19 @@ public final class IrisBloomRenderer {
     }
 
     void renderCandidates(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets, GpuVoxelGrid voxelGrid) {
-        if (!IrisAddonConfig.bloomEnabled() && HdrPhotoFrame.bloom() == null) {
-            // Round 4: BlockDisplays may still be collected for starbursts with bloom off;
-            // never run the mask/blur/composite chain in that case.
-            return;
-        }
-        boolean hasBlockDisplay = !IrisBloomCollector.candidates().isEmpty()
+        if (pipeline == null || renderTargets == null) return;
+        boolean hasLaser = renderTargets.laserMaskReady;
+        boolean includeDisplays = IrisAddonConfig.bloomEnabled() || (!hasLaser && HdrPhotoFrame.bloom() != null);
+        if (!includeDisplays && !hasLaser) return;
+        boolean hasBlockDisplay = includeDisplays && !IrisBloomCollector.candidates().isEmpty()
                 && IrisBloomCollector.hasGeometry();
-        boolean hasLampFaces = IrisAddonConfig.flymeEnabled() && IrisLampFaceCollector.hasGeometry();
-        if (!hasBlockDisplay && !hasLampFaces) {
+        boolean hasLampFaces = includeDisplays && IrisAddonConfig.flymeEnabled() && IrisLampFaceCollector.hasGeometry();
+        if (!hasLaser && !hasBlockDisplay && !hasLampFaces) {
             if (lastHadCandidates) {
                 lastHadCandidates = false;
                 LOGGER.info("[clair_de_mcoo] Bloom Pass 已跳过：本帧无 Block Display / 飞机灯罩候选"
                         + "（Mask/Blur/Composite 全部零 GPU 调用）");
             }
-            return;
-        }
-        if (pipeline == null || renderTargets == null) {
             return;
         }
         lastHadCandidates = true;
@@ -156,7 +152,7 @@ public final class IrisBloomRenderer {
         }
 
         try {
-            if (!maskRenderer.render(renderTargets, IrisBloomCollector.mesh(), meshFloatCount, vertexCount,
+            if ((hasBlockDisplay || hasLampFaces) && !maskRenderer.render(renderTargets, IrisBloomCollector.mesh(), meshFloatCount, vertexCount,
                     IrisLampFaceCollector.mesh(), IrisLampFaceCollector.meshFloatCount(),
                     IrisLampFaceCollector.vertexCount(),
                     viewProjection, inverseProjection, inverseView, camera.position(),

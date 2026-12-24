@@ -156,6 +156,14 @@ public final class VolumetricBeamRenderer {
     private int uniformSurfaceLightEnabled = -1;
     private int uniformSurfaceLightIntensity = -1;
     private int uniformWorldOriginCamRel = -1;
+    private static final int LASER_VERTICES = 36;
+    // Narrow shafts cover very few mask texels before the three blur levels.
+    private static final float LASER_BLOOM_GAIN = 5f;
+    private final LaserOptics laserOptics = new LaserOptics();
+    private final java.util.ArrayList<VolumetricBeam> laserSources = new java.util.ArrayList<>();
+    private int uniformLaserStartRadius;
+    private int uniformLaserCoreIntensity;
+    private int uniformLaserBloomGain;
     private int uniformResolution = -1;
     private int uniformReverseZ = -1;
     private int uniformInvProj = -1;
@@ -222,6 +230,9 @@ public final class VolumetricBeamRenderer {
 
             uniformSceneDepth = GlStateManager._glGetUniformLocation(program, "uSceneDepth");
             uniformMirrorPass = GlStateManager._glGetUniformLocation(program, "uMirrorPass");
+            uniformLaserStartRadius = GlStateManager._glGetUniformLocation(program, "uLaserStartRadius");
+            uniformLaserCoreIntensity = GlStateManager._glGetUniformLocation(program, "uLaserCoreIntensity");
+            uniformLaserBloomGain = GlStateManager._glGetUniformLocation(program, "uLaserBloomGain");
             uniformHdrCapture = GlStateManager._glGetUniformLocation(program, "uHdrCapture");
             uniformMirrorData = GlStateManager._glGetUniformLocation(program, "uMirrorData");
             uniformMirrorTiles = GlStateManager._glGetUniformLocation(program, "uMirrorTiles");
@@ -283,9 +294,9 @@ public final class VolumetricBeamRenderer {
                     || uniformHasVoxelGrid < 0 || uniformCamMinusVoxelMin < 0
                     || uniformVoxelSize < 0 || uniformTexelBase < 0
                     || uniformOccCutTex < 0 || uniformOccCol1Tex < 0
-                    || uniformOccCol2Tex < 0 || uniformResolution < 0 || uniformReverseZ < 0
+                    || uniformOccCol2Tex < 0 || uniformLaserBloomGain < 0 || uniformResolution < 0 || uniformReverseZ < 0
                     || uniformInvProj < 0 || uniformFogColor < 0 || uniformSoftDepth < 0
-                    || uniformIntensity < 0 || uniformMaxOpacity < 0 || uniformEdgeSharpness < 0
+                    || uniformLaserStartRadius < 0 || uniformLaserCoreIntensity < 0 || uniformIntensity < 0 || uniformMaxOpacity < 0 || uniformEdgeSharpness < 0
                     || uniformHasOcclusion < 0 || uniformAxis < 0 || uniformSide < 0
                     || uniformSide2 < 0 || uniformCosHalf < 0 || uniformTanHalf < 0
                     || uniformConeLen < 0 || uniformAxialStart < 0 || uniformAxialOrigin < 0
@@ -531,6 +542,9 @@ public final class VolumetricBeamRenderer {
         if (screenTarget == null) {
             return;
         }
+        boolean laserBloom = IrisAddonConfig.bloomLaserHaloEnabled()
+                && candidates.stream().anyMatch(b -> b != null && b.isLaser())
+                && renderTargets.ensureBloomTargets(width, height, IrisAddonConfig.bloomResolutionScale());
         int drawnBeams = 0;
         int mirror = 0;
         int tileCount = 0;
@@ -652,6 +666,7 @@ public final class VolumetricBeamRenderer {
             GL20.glUniform1i(uniformReverseZ, reverseZ ? 1 : 0);
             GL20.glUniform3f(uniformFogColor, fogColor.x, fogColor.y, fogColor.z);
             GL20.glUniform1f(uniformSoftDepth, SOFT_DEPTH);
+            GL20.glUniform1f(uniformLaserCoreIntensity, IrisAddonConfig.laserCoreIntensity());
             GL20.glUniform1f(uniformIntensity, INTENSITY_BASE * IrisAddonConfig.beamIntensity());
             GL20.glUniform1f(uniformMaxOpacity, IrisAddonConfig.beamMaxOpacity());
             GL20.glUniform1f(uniformEdgeSharpness, IrisAddonConfig.beamEdgeSharpness());
@@ -667,15 +682,38 @@ public final class VolumetricBeamRenderer {
             // Entity shadow capture may re-enter renderer callbacks. Freeze the batch
             // for both passes so nested submissions cannot invalidate iteration.
             batch.clear();
-            batch.addAll(candidates);
+            laserOptics.beginFrame();
+            LabMaterials.beginFrame();
+            boolean traceLasers = IrisAddonConfig.beamRefractionEnabled() || IrisAddonConfig.reflection();
+            laserSources.clear();
+            for (VolumetricBeam source : candidates) {
+                if (source != null && source.isLaser() && traceLasers) laserSources.add(source);
+                else batch.add(source);
+            }
+            // Keep parallel paths out of the cone tracer's sampling budget.
             int primaryCount = batch.size();
-            for (int i = 0; i < primaryCount; i++) {
+            for (VolumetricBeam source : laserSources) {
+                int first = batch.size();
+                try {
+                    laserOptics.trace(source, minecraft.level, voxelGrid, entityShadowPass, batch);
+                } catch (RuntimeException failure) {
+                    batch.subList(first, batch.size()).clear();
+                    batch.add(source);
+                    long now = System.nanoTime();
+                    if (lastOpticalError == 0 || now - lastOpticalError > 5_000_000_000L) {
+                        lastOpticalError = now;
+                        LOGGER.warn("激光追踪失败，回退到直线遮挡", failure);
+                    }
+                }
+            }
+            int drawCount = batch.size();
+            for (int i = 0; i < drawCount; i++) {
                 VolumetricBeam beam = batch.get(i);
                 if (beam == null) {
                     continue;
                 }
                 boolean gpuBaked = false;
-                if (gpuMode && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
+                if (gpuMode && laserOptics.startRadius(beam) == 0 && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
                     int entityShadowStatus = EntityModelShadowPass.SHADOW_NONE;
                     if (IrisAddonConfig.beamEntityOcclusionEnabled()) {
                         entityShadowStatus = entityShadowPass.bakeForBeam(beam, minecraft.level);
@@ -707,6 +745,9 @@ public final class VolumetricBeamRenderer {
                 }
                 if (drawBeam(beam, eye, farPlane, gpuBaked)) {
                     drawnBeams++;
+                    if (laserBloom && beam.isLaser()) {
+                        seedLaserBloom(renderTargets, beamTarget, width, height);
+                    }
                     if (mirror > 0) {
                         GL20.glUniform1i(uniformMirrorPass, tileCount > 0 ? 2 : 1);
                         try {
@@ -725,14 +766,14 @@ public final class VolumetricBeamRenderer {
             // No secondary probe, material lookup or trace may interrupt primary draws.
             dynamicOptics.beginFrame(primaryCount);
             dynamicOptics.mapStats = gpuOcclusion;
-            LabMaterials.beginFrame();
+
             if (IrisAddonConfig.beamRefractionEnabled() || IrisAddonConfig.reflection()) {
                 // Submission order can change with camera orientation. At saturation
                 // a stationary light must not randomly lose its share to a different lamp.
-                if (primaryCount > 1) batch.sort(SECONDARY_ORDER);
+                if (primaryCount > 1) batch.subList(0, primaryCount).sort(SECONDARY_ORDER);
                 for (int i = 0; i < primaryCount && !dynamicOptics.segmentBudgetFull(); i++) {
                     VolumetricBeam beam = batch.get(i);
-                    if (beam == null) continue;
+                    if (beam == null || beam.isLaser()) continue;
                     try {
                         dynamicOptics.traceSecondary(beam, minecraft.level, voxelGrid, entityShadowPass, eye);
                     } catch (RuntimeException failure) {
@@ -819,6 +860,31 @@ public final class VolumetricBeamRenderer {
      * @param gpuOcclusionBound {@code true} 表示调用方刚刚用 GPU DDA 烘焙好这盏灯的
      *                          {@code color0/1/2} 并已绑定到 unit 1..3，这里不再上传 CPU 圆盘数据
      */
+    // Replay while this emitter's shadow maps and depth textures are bound.
+    private void seedLaserBloom(IrisRenderTargets targets, GlFramebuffer beamTarget, int width, int height) {
+        int w = targets.emissionMaskWidth(), h = targets.emissionMaskHeight();
+        try {
+            GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, targets.emissionMaskFbo());
+            GlStateManager._viewport(0, 0, w, h);
+            if (!targets.laserMaskReady) {
+                GlStateManager._colorMask(0, 0xF);
+                GL30.glClearBufferfv(GL11.GL_COLOR, 0, CLEAR_BEAMS);
+                GlStateManager._colorMask(0, 0x7);
+            }
+            GL20.glUniform2f(uniformResolution, w, h);
+            GL20.glUniform1f(uniformLaserBloomGain, LASER_BLOOM_GAIN * IrisAddonConfig.bloomStrength());
+            GlStateManager._blendFuncSeparate(GL11.GL_ONE, GL11.GL_ONE, GL11.GL_ZERO, GL11.GL_ONE);
+            GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, LASER_VERTICES);
+            targets.laserMaskReady = true;
+        } finally {
+            GL20.glUniform1f(uniformLaserBloomGain, 0f);
+            GL20.glUniform2f(uniformResolution, width, height);
+            IrisPipelineAccess.forceBindFramebuffer(beamTarget);
+            GlStateManager._viewport(0, 0, width, height);
+            beginBeamState();
+        }
+    }
+
     private boolean drawBeam(VolumetricBeam beam, Vec3 eye, float farPlane, boolean gpuOcclusionBound) {
         float brightness = beam.brightness();
         if (!(brightness > 0.0F) || Float.isNaN(brightness)) {
@@ -831,7 +897,7 @@ public final class VolumetricBeamRenderer {
         float aspectY = Math.max(0.25F, beam.aspectY());
 
         float tanHalf = beam.tanHalf();
-        if (!(tanHalf > 0.0F) || !Float.isFinite(tanHalf)) {
+        if (!Float.isFinite(tanHalf) || (tanHalf <= 0.0F && !beam.isLaser())) {
             return false;
         }
         float cosHalf = (float) (1.0 / Math.sqrt(1.0 + (double) tanHalf * tanHalf));
@@ -846,7 +912,7 @@ public final class VolumetricBeamRenderer {
                 .fma(beam.startOffset(), axis);
         Vector3f originCamRel = new Vector3f(apex).fma(-beam.startOffset(), axis);
 
-        float radiusScale = tanHalf * renderLength;
+        float radiusScale = beam.isLaser() ? beam.apertureRadius() : tanHalf * renderLength;
         Vector3f sideScaled = new Vector3f(side).mul(radiusScale);
         Vector3f side2Scaled = new Vector3f(side2).mul(radiusScale * aspectY);
         Vector3f axisScaled = new Vector3f(axis).mul(renderLength);
@@ -881,6 +947,7 @@ public final class VolumetricBeamRenderer {
         GL20.glUniform1f(uniformAxialPathOffset, beam.axialPathOffset());
         GL20.glUniform1f(uniformTotalRange, Math.max(1.0F, beam.totalRange()));
         GL20.glUniform1f(uniformNormOverride, beam.normOverride());
+        GL20.glUniform1f(uniformLaserStartRadius, laserOptics.startRadius(beam));
         GL20.glUniform1f(uniformApertureRadius, beam.apertureRadius());
         GL20.glUniform1f(uniformAspectY, aspectY);
         GL20.glUniform1i(uniformBeamUnderwater, beam.underwater() ? 1 : 0);
@@ -917,8 +984,9 @@ public final class VolumetricBeamRenderer {
             }
         }
 
-        GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, CONE_VERTEX_COUNT);
-        HdrLightCapture.replay(uniformHdrCapture, CONE_VERTEX_COUNT);
+        int vertices = beam.isLaser() ? LASER_VERTICES : CONE_VERTEX_COUNT;
+        GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, vertices);
+        HdrLightCapture.replay(uniformHdrCapture, vertices);
         return true;
     }
 

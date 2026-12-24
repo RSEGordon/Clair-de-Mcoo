@@ -4,6 +4,9 @@
 in vec3 vCamRelPos;
 out vec4 fragColor;
 uniform bool uHdrCapture;
+uniform float uLaserBloomGain;
+uniform float uLaserCoreIntensity;
+uniform float uLaserStartRadius;
 
 uniform sampler2D uSceneDepth;
 uniform sampler2D uFullDepth;
@@ -210,12 +213,23 @@ void sampleOccBilinear(vec2 occUv, float axial, float penumbra,
     tint = c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11;
 }
 
+// The soft contact fade of a wide spotlight would erase a thin beam near its target.
+float contactDepth() {
+    return uTanHalf == 0.0 ? min(uSoftDepth, 0.25 * uApertureRadius) : uSoftDepth;
+}
+
+float beamRadius(float axial) {
+    if (uTanHalf != 0.0) return max(uTanHalf * axial, 1.0e-4);
+    if (uLaserStartRadius <= 0.0) return uApertureRadius;
+    return mix(uLaserStartRadius, uApertureRadius, clamp(axial / uConeLen, 0.0, 1.0));
+}
+
 // Premultiply tint by visibility before integrating a shadow or glass edge.
 vec4 beamVisibility(vec3 rel, float remaining, bool refine) {
     float a = max(dot(rel, uAxis), 1.0e-4);
     vec2 disk = vec2(dot(rel, uSide), dot(rel, uSide2) / max(uAspectY, 0.25));
-    vec2 uv = 0.5 + 0.5 * disk / max(uTanHalf * a, 1.0e-4);
-    float penumbra = 0.30 + 0.035 * a;
+    vec2 uv = 0.5 + 0.5 * disk / beamRadius(a);
+    float penumbra = uTanHalf == 0.0 ? 0.025 : 0.30 + 0.035 * a;
     float vis;
     vec3 tint;
     if (refine) {
@@ -226,7 +240,7 @@ vec4 beamVisibility(vec3 rel, float remaining, bool refine) {
     } else {
         sampleOccBilinear(uv, a, penumbra, vis, tint);
     }
-    vis *= smoothstep(0.0, uSoftDepth, remaining);
+    vis *= smoothstep(0.0, contactDepth(), remaining);
     return vec4(tint * vis, vis);
 }
 
@@ -244,7 +258,7 @@ vec4 intervalVisibility(vec3 origin, vec3 dir, float sceneDist, float lo, float 
     for (int j = 0; j < 3; ++j) {
         // At the scene surface both endpoints can be dark even though
         // the penumbra and the contact fade overlap inside the interval.
-        if (contrast(left, right) < 0.06 && (j > 0 || sceneDist - hi > uSoftDepth)) break;
+        if (contrast(left, right) < 0.06 && (j > 0 || sceneDist - hi > contactDepth())) break;
         float mid = 0.5 * (lo + hi);
         vec4 center = beamVisibility(origin + mid * dir, sceneDist - mid, true);
         weight *= 0.5;
@@ -304,6 +318,35 @@ void sampleOccSmoothSurface(vec2 occUv, float axial, float shadowBias,
     }
     vis = sumVis;
     tint = sumTint;
+}
+
+// Work in the radial plane to avoid subtracting two large squared distances.
+bool intersectLaser(vec3 ro, vec3 rd, out float t0, out float t1) {
+    vec3 q = ro - uApex;
+    float z = dot(q, uAxis);
+    float dz = dot(rd, uAxis);
+    t0 = 0.0;
+    t1 = 1e9;
+    if (abs(dz) < 1e-7) {
+        if (z < 0.0 || z > uConeLen) return false;
+    } else {
+        float a = -z / dz, b = (uConeLen - z) / dz;
+        t0 = max(t0, min(a, b));
+        t1 = max(a, b);
+    }
+    vec2 o = vec2(dot(q, uSide), dot(q, uSide2));
+    vec2 d = vec2(dot(rd, uSide), dot(rd, uSide2));
+    float dd = dot(d,d);
+    float r2 = uApertureRadius * uApertureRadius;
+    if (dd < 1e-14) return dot(o,o) < r2 && t1 > t0;
+    float mid = -dot(o,d) / dd;
+    vec2 closest = o + mid * d;
+    float h2 = r2 - dot(closest, closest);
+    if (h2 <= 0.0) return false;
+    float halfSpan = sqrt(h2 / dd);
+    t0 = max(t0, mid - halfSpan);
+    t1 = min(t1, mid + halfSpan);
+    return t1 > t0;
 }
 
 /**
@@ -497,7 +540,10 @@ void main() {
     }
     float tEnter;
     float tExit;
-    if (!intersectCone(camOrigin, rayDir, axialMin, tEnter, tExit)) {
+    bool laser = uTanHalf == 0.0;
+    if (laser) {
+        if (!intersectLaser(camOrigin, rayDir, tEnter, tExit)) discard;
+    } else if (!intersectCone(camOrigin, rayDir, axialMin, tEnter, tExit)) {
         discard;
     }
     tEnter = max(tEnter, 0.0);
@@ -560,10 +606,12 @@ void main() {
     // Apply continuously along the chord, including beyond the footprint edge.
     float airScatter = (uMirrorPass != 0 || uBeamUnderwater != 0 || uGlassInterior != 0)
             ? 1.0 : 1.0 - 0.91 * smoothstep(0.03, 0.82, slope);
+    // Retain a bright core even looking down a parallel shaft.
+    if (laser) airScatter = max(airScatter, 0.58);
     // The front disk is visible only along an unobstructed ray reaching the mouth.
     // Leave the existing block-display bloom and soft-roll the emission with the beam.
     float face = 0.0;
-    if (uApertureRadius > 0.0 && slope < -0.001 && uMirrorPass == 0) {
+    if ((!laser || uAxialPathOffset == 0.0) && uApertureRadius > 0.0 && slope < -0.001 && uMirrorPass == 0) {
         vec3 src = camOrigin - uWorldOriginCamRel;
         float tFace = -dot(src, uAxis) / slope;
         if (tFace > 0.0 && tFace <= tScene + 0.002 &&
@@ -585,6 +633,7 @@ void main() {
     vec4 left = vec4(1.0);
     if (uHasOcclusion != 0) left = beamVisibility(origin + tEnter * rayDir, tScene - tEnter, false);
     vec3 accum = vec3(0.0);
+    float tintedEnergy = 0.0;
 
     // Cluster near both ends when looking along the axis. A continuous
     // warp avoids a visible ring where a discrete sample mode would switch.
@@ -597,7 +646,7 @@ void main() {
         float dt = next - prev;
         float t = prev + 0.5 * dt;
         vec3 tint = vec3(1.0);
-        float occMask = smoothstep(0.0, uSoftDepth, tScene - t);
+        float occMask = smoothstep(0.0, contactDepth(), tScene - t);
         if (uHasOcclusion != 0) {
             vec4 right = beamVisibility(origin + next * rayDir, tScene - next, false);
             vec4 integrated = intervalVisibility(origin, rayDir, tScene, prev, next, left, right);
@@ -614,7 +663,7 @@ void main() {
             continue;
         }
         vec3 perp = rel - uAxis * axial;
-        float maxR = max(uTanHalf * axial, 1.0e-4);
+        float maxR = beamRadius(axial);
         float ux = dot(perp, uSide) / maxR;
         float uy = dot(perp, uSide2) / (maxR * max(uAspectY, 0.25));
         float rNorm = length(vec2(ux, uy));
@@ -656,24 +705,31 @@ void main() {
         float rim = 1.0 - smoothstep(edgeStart, 1.0, rNorm);
         float core = 0.76 + 0.24 * (1.0 - rNorm * rNorm);
         // Large moving head: concentrate the centre without widening the cutoff.
-        if (uApertureRadius > 0.15) {
+        if (!laser && uApertureRadius > 0.15) {
             core *= 0.82 + 1.28 * (1.0 - smoothstep(0.0, 0.62, rNorm));
         }
         float radial = rim * core;
+        if (laser) {
+            // Only the shared bloom pass supplies the halo.
+            radial = 1.0 - smoothstep(0.78, 1.0, rNorm);
+        }
 
         // Seamless axial attenuation across refracted/reflected interfaces:
         // continue the ORIGINAL lamp's distance budget with zero brightness jump.
         float trueDist = uAxialPathOffset + distFromStart;
         float u = clamp(trueDist / max(uTotalRange, 1.0), 0.0, 1.0);
         float muzzleFade = (uApertureRadius > 0.0 || uAxialPathOffset > 0.01) ? 1.0 : smoothstep(0.0, 0.025, u);
-        float axialFalloff = muzzleFade * pow(1.0 - u, 1.55);
+        float axialFalloff = laser ? 1.0 - smoothstep(0.98, 1.0, u) : muzzleFade * pow(1.0 - u, 1.55);
 
         // Sectional flux normalisation using the effective elliptical radius:
         // a grazing stretched cone must not boost its own brightness.
         float effR = maxR * sqrt(max(uAspectY, 0.25));
         float spreadNorm = 1.0 / max(0.85, 0.55 + effR * 0.55);
 
-        accum += tint * radial * axialFalloff * occMask * dt * spreadNorm * scatter;
+        vec3 sampleLight = tint * radial * axialFalloff * occMask * dt * spreadNorm * scatter;
+        accum += sampleLight;
+        // Weight glass by its visible contribution when a ray crosses a tint boundary.
+        tintedEnergy += dot(sampleLight, vec3(1.0)) * smoothstep(0.02, 0.16, tintSat);
     }
 
     float norm = (uNormOverride > 0.01) ? uNormOverride : max(0.45, uTanHalf * 2.5 + 0.35);
@@ -697,7 +753,26 @@ void main() {
     }
     // A shared highlight rolloff keeps a bright coloured beam from bleaching to white.
     vec3 huePreserved = radiance * ((1.0 - exp(-peak)) / max(peak, 1e-6));
-    vec3 beamOut = mix(1.0 - exp(-radiance), huePreserved, coloredLamp) * beamOpacity;
+    float glassShare = clamp(tintedEnergy / max(dot(accum, vec3(1.0)), 1e-6), 0.0, 1.0);
+    if (laser) beamOpacity = 1.0 - pow(1.0 - beamOpacity, 2.0);
+    vec3 beamOut = mix(1.0 - exp(-radiance), huePreserved, max(coloredLamp, glassShare)) * beamOpacity;
+
+    if (uLaserBloomGain > 0.0) {
+        fragColor = vec4(beamOut * uLaserBloomGain, 0.0);
+        return;
+    }
+
+    // Apply the slider after the bloom tap. Keep the original shaft at unity and
+    // compress the remaining display headroom with one gain for all channels.
+    if (laser && uLaserCoreIntensity != 1.0) {
+        radiance *= uLaserCoreIntensity;
+        float level = max(beamOut.r, max(beamOut.g, beamOut.b));
+        float gain = uLaserCoreIntensity;
+        if (gain > 1.0 && level > 1e-5) {
+            gain = (1.0 - pow(max(1.0 - level, 0.0), gain)) / level;
+        }
+        beamOut *= gain;
+    }
 
     // ---- deferred spotlight surface illumination ----
     // Reuses the exact same G x G occlusion / stained-glass map that was
@@ -710,9 +785,9 @@ void main() {
                 || dot(pSurf, uClipPlane2.xyz) + uClipPlane2.w >= -0.22)) {
         vec3 relSurf = pSurf - uApex;
         float axialSurf = dot(relSurf, uAxis);
-        if (axialSurf > axialMin + 0.08 && axialSurf < uConeLen) {
+        if (axialSurf > axialMin + 0.08 && axialSurf < uConeLen + (uLaserStartRadius > 0.0 ? 0.02 : 0.0)) {
             vec3 perpSurf = relSurf - uAxis * axialSurf;
-            float maxRSurf = max(uTanHalf * axialSurf, 1.0e-4);
+            float maxRSurf = beamRadius(axialSurf);
             float uxSurf = dot(perpSurf, uSide) / maxRSurf;
             float uySurf = dot(perpSurf, uSide2)
                     / (maxRSurf * max(uAspectY, 0.25));
@@ -726,7 +801,7 @@ void main() {
                     // axialSurf ~= occ.r, so bias the shadow test outward;
                     // 4x4 Cubic B-Spline smooths both stained-glass colors and
                     // cast shadows without any NO_CROSSING = 1e6 stair-stepping.
-                    float shadowBias = 0.85;
+                    float shadowBias = laser ? 0.04 : 0.85;
                     vec3 rawTint;
                     sampleOccSmoothSurface(occUv, axialSurf, shadowBias, shadowVis, rawTint);
                     spotTint = rawTint * uBaseColor;
@@ -753,6 +828,7 @@ void main() {
                 float distAtten = (1.0 - smoothstep(0.0, 1.0, uSurf))
                         / (1.0 + 0.0016 * trueSurfDist * trueSurfDist);
                 float spotEnergy = ndotl * rimSpot * distAtten * shadowVis * uBrightness;
+                if (laser) spotEnergy = ndotl * rimSpot * shadowVis * uBrightness * 2.0;
                 // ---- animated underwater caustics on riverbeds / sea floors ----
                 bool surfInWater = (uBeamUnderwater != 0)
                         || (sampleWorldVoxel(pSurf + nSurf * 0.15) == 19);
@@ -768,8 +844,9 @@ void main() {
         }
     }
 
+    vec3 emission = laser ? face * uBaseColor : vec3(face);
     if (uHdrCapture) {
-        vec3 light = radiance * beamOpacity + litDelta * 0.85 + vec3(face);
+        vec3 light = radiance * beamOpacity + litDelta * 0.85 + emission;
         if (uMirrorPass != 0) light *= mirror.a;
         fragColor = vec4(max(light, vec3(0.0)), 0.0);
         return;
@@ -777,7 +854,7 @@ void main() {
     // Screen-blend safe composition of the volumetric beam and the spot.
     litDelta = min(litDelta * 0.85, vec3(0.985));
     vec3 finalOut = beamOut + (1.0 - beamOut) * litDelta;
-    if (face > 0.0) finalOut += (1.0 - finalOut) * (1.0 - exp(-face));
+    if (face > 0.0) finalOut += (1.0 - finalOut) * (1.0 - exp(-emission));
     if (uMirrorPass != 0) finalOut *= mirror.a;
     if (max(max(finalOut.r, finalOut.g), finalOut.b) <= 0.0) {
         discard;

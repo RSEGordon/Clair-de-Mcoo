@@ -2,6 +2,7 @@ package dev.mcoo.irisaddon;
 
 /** Mcoo Lights model dimensions, independent of the optional client classes. */
 final class SearchlightGeometry {
+    static final float LASER_RADIUS = 1f / 32f;
     private static final float MOVING_HEAD_GAIN = 2.25f;
 
     private SearchlightGeometry() {}
@@ -14,6 +15,8 @@ final class SearchlightGeometry {
 
     // Only a culling hint. SearchlightCone.extract checks the actual material and power.
     static boolean couldBeLens(float x, float y, float z) {
+        if (Math.abs(x - .125f) <= .01f && Math.abs(y - .125f) <= .01f
+                && Math.abs(z - .0625f) <= .01f) return true;
         return matches(x, y, z, 1f) || matches(x, y, z, .5f) || matches(x, y, z, 1.3f);
     }
 

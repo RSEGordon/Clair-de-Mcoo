@@ -61,10 +61,10 @@ public final class GpuBeamOcclusionPass {
     private int framebuffer = -1;
     // Store world-space maps only. Never use camera direction or lamp visibility for admission.
     private record Key(double x, double y, double z, Vector3f axis, float range, float angle,
-                       float offset, float aspect, Vector3f side, Vector4f clip, boolean refraction) {
+                       float offset, float parallelRadius, float aspect, Vector3f side, Vector4f clip, boolean refraction) {
         Key(VolumetricBeam b) {
             this(b.originX(), b.originY(), b.originZ(), new Vector3f(b.axis()), b.range(),
-                    b.angleDeg(), b.startOffset(), b.aspectY(),
+                    b.angleDeg(), b.startOffset(), b.isLaser() ? b.apertureRadius() : 0f, b.aspectY(),
                     b.sideHint() == null ? null : new Vector3f(b.sideHint()),
                     b.clipPlane() == null ? null : new Vector4f(b.clipPlane()),
                     IrisAddonConfig.beamRefractionEnabled());
@@ -147,6 +147,7 @@ public final class GpuBeamOcclusionPass {
     private int uniformSide = -1;
     private int uniformSide2 = -1;
     private int uniformAspectY = -1;
+    private int uniformParallelRadius = -1;
     private int uniformTanHalf = -1;
     private int uniformConeLen = -1;
     private int uniformAxialOrigin = -1;
@@ -187,7 +188,8 @@ public final class GpuBeamOcclusionPass {
                 uniformSide = GlStateManager._glGetUniformLocation(program, "uSide");
                 uniformSide2 = GlStateManager._glGetUniformLocation(program, "uSide2");
                 uniformAspectY = GlStateManager._glGetUniformLocation(program, "uAspectY");
-                uniformTanHalf = GlStateManager._glGetUniformLocation(program, "uTanHalf");
+                uniformParallelRadius = GlStateManager._glGetUniformLocation(program, "uParallelRadius");
+            uniformTanHalf = GlStateManager._glGetUniformLocation(program, "uTanHalf");
                 uniformConeLen = GlStateManager._glGetUniformLocation(program, "uConeLen");
                 uniformAxialOrigin = GlStateManager._glGetUniformLocation(program, "uAxialOrigin");
                 uniformRefractionEnabled = GlStateManager._glGetUniformLocation(program, "uRefractionEnabled");
@@ -204,7 +206,7 @@ public final class GpuBeamOcclusionPass {
                 }
                 if (program <= 0 || uniformVoxelTex < 0 || uniformShapePalette < 0 || uniformTexelBase < 0 || uniformBoxMin < 0
                         || uniformBoxMax < 0 || uniformWorldOrigin < 0 || uniformAxis < 0
-                        || uniformSide < 0 || uniformSide2 < 0 || uniformAspectY < 0 || uniformTanHalf < 0
+                        || uniformSide < 0 || uniformSide2 < 0 || uniformAspectY < 0 || uniformParallelRadius < 0 || uniformTanHalf < 0
                         || uniformConeLen < 0 || uniformAxialOrigin < 0 || uniformRefractionEnabled < 0
                         || uniformHasClipPlane < 0
                         || uniformClipPlaneWorld < 0 || uniformEntityCount < 0
@@ -319,7 +321,7 @@ public final class GpuBeamOcclusionPass {
             Vector3f side2 = basis[1];
             float aspectY = Math.max(0.25F, beam.aspectY());
             float tanHalf = beam.tanHalf();
-            if (!(tanHalf > 0.0F) || !Float.isFinite(tanHalf)) {
+            if (!Float.isFinite(tanHalf) || (tanHalf <= 0.0F && !beam.isLaser())) {
                 return false;
             }
             float coneLen = beam.coneLength();
@@ -364,10 +366,11 @@ public final class GpuBeamOcclusionPass {
                 GL20.glUniform3f(uniformSide2, side2.x, side2.y, side2.z);
                 GL20.glUniform1f(uniformAspectY, aspectY);
                 GL20.glUniform1f(uniformTanHalf, tanHalf);
+                GL20.glUniform1f(uniformParallelRadius, beam.isLaser() ? beam.apertureRadius() : 0f);
                 GL20.glUniform1f(uniformConeLen, coneLen);
                 GL20.glUniform1f(uniformAxialOrigin, axialOrigin);
                 GL20.glUniform1i(uniformRefractionEnabled,
-                        IrisAddonConfig.beamRefractionEnabled() ? 1 : 0);
+                        !beam.isLaser() && IrisAddonConfig.beamRefractionEnabled() ? 1 : 0);
                 Vector4f clipPlane = beam.clipPlane();
                 if (clipPlane != null) {
                     // Shader ray coordinates are relative to the voxel window's min corner;

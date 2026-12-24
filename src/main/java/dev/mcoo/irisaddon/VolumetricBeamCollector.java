@@ -106,6 +106,23 @@ public final class VolumetricBeamCollector {
                 1f, null, null, false, SearchlightGeometry.apertureRadius(modelScale)));
     }
 
+    /** Render-thread entry for parallel emitters. World-space front face, radius in blocks, RGB in [0,1]. */
+    public static void addLaser(BlockPos pos, double x, double y, double z, Vector3f direction,
+                                float range, float radius, float red, float green, float blue, float brightness) {
+        if (pos == null || direction == null || !direction.isFinite() || !(direction.lengthSquared() > 1e-10f)
+                || !Float.isFinite(direction.lengthSquared()) || !Double.isFinite(x) || !Double.isFinite(y)
+                || !Double.isFinite(z) || !(range > 0f && radius > 0f && brightness > 0f)
+                || !Float.isFinite(range + radius + brightness)
+                || !(red >= 0 && red <= 1 && green >= 0 && green <= 1 && blue >= 0 && blue <= 1)) return;
+        Vector3f axis = new Vector3f(direction).normalize();
+        submitted.add(pos.immutable());
+        boolean gpu = IrisAddonConfig.beamOcclusionGpu() && GpuVoxelGrid.activeCoversForBake(x, y, z);
+        ConeOcclusion2D.Grid grid = gpu ? null :
+                ConeOcclusion2D.observe(pos, x, y, z, axis, range, 0f, 0f, radius);
+        add(new VolumetricBeam(x, y, z, axis, range, 0f, 0f, red, green, blue, brightness,
+                grid, -1, false, null, 0f, range, radius, 1f, null, null, false, radius));
+    }
+
     public static List<VolumetricBeam> candidates() {
         return CANDIDATES;
     }

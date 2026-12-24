@@ -16,6 +16,7 @@ uniform vec3 uSide;
 uniform vec3 uSide2;
 uniform float uAspectY;
 uniform float uTanHalf;
+uniform float uParallelRadius;
 uniform float uConeLen;
 uniform float uAxialOrigin;
 uniform int uRefractionEnabled;
@@ -180,7 +181,7 @@ void main() {
     }
 
     vec3 mouthVec = disk.x * uSide + (disk.y * max(uAspectY, 0.25)) * uSide2;
-    vec3 rayOriginWorld = uWorldOrigin + (uTanHalf * uAxialOrigin) * mouthVec;
+    vec3 rayOriginWorld = uWorldOrigin + (uParallelRadius + uTanHalf * uAxialOrigin) * mouthVec;
     vec3 initialDir = normalize(uAxis + uTanHalf * mouthVec);
     vec3 dir = initialDir;
     float initialAxisCos = max(dot(initialDir, uAxis), 1.0e-4);

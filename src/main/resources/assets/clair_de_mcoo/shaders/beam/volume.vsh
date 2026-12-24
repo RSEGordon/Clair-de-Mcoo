@@ -3,6 +3,13 @@ layout(location = 0) in vec3 aPos;
 
 uniform mat4 uViewProj;
 uniform vec3 uApex;
+uniform float uTanHalf;
+
+// A closed box bounds the parallel beam. The fragment shader clips to the exact cylinder.
+const int boxIndices[36] = int[36](
+    0,2,3, 0,3,1, 4,5,7, 4,7,6,
+    0,1,5, 0,5,4, 2,6,7, 2,7,3,
+    0,4,6, 0,6,2, 1,3,7, 1,7,5);
 uniform vec3 uSideScaled;
 uniform vec3 uSide2Scaled;
 uniform vec3 uAxisScaled;
@@ -34,7 +41,12 @@ void main() {
     }
     // Unit cone (apex at origin, base z=1 radius 1) transformed into
     // camera-relative world space, once per beam.
-    vec3 p = uApex + uSideScaled * aPos.x + uSide2Scaled * aPos.y + uAxisScaled * aPos.z;
+    vec3 local = aPos;
+    if (uTanHalf == 0.0) {
+        int i = boxIndices[gl_VertexID];
+        local = vec3((i & 1) * 2 - 1, (i & 2) - 1, i >> 2);
+    }
+    vec3 p = uApex + uSideScaled * local.x + uSide2Scaled * local.y + uAxisScaled * local.z;
     vCamRelPos = p;
     gl_Position = uViewProj * vec4(p, 1.0);
 }

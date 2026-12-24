@@ -112,6 +112,7 @@ public final class EntityModelShadowPass {
     private int uniformAxis = -1;
     private int uniformSide = -1;
     private int uniformSide2 = -1;
+    private int uniformParallelRadius = -1;
     private int uniformTanHalf = -1;
     private int uniformAspectY = -1;
     private int uniformNear = -1;
@@ -960,12 +961,13 @@ public final class EntityModelShadowPass {
             uniformAxis = GlStateManager._glGetUniformLocation(program, "uAxis");
             uniformSide = GlStateManager._glGetUniformLocation(program, "uSide");
             uniformSide2 = GlStateManager._glGetUniformLocation(program, "uSide2");
+            uniformParallelRadius = GlStateManager._glGetUniformLocation(program, "uParallelRadius");
             uniformTanHalf = GlStateManager._glGetUniformLocation(program, "uTanHalf");
             uniformAspectY = GlStateManager._glGetUniformLocation(program, "uAspectY");
             uniformNear = GlStateManager._glGetUniformLocation(program, "uNear");
             uniformFar = GlStateManager._glGetUniformLocation(program, "uFar");
             if (program <= 0 || uniformApex < 0 || uniformAxis < 0 || uniformSide < 0
-                    || uniformSide2 < 0 || uniformTanHalf < 0 || uniformAspectY < 0
+                    || uniformSide2 < 0 || uniformParallelRadius < 0 || uniformTanHalf < 0 || uniformAspectY < 0
                     || uniformNear < 0 || uniformFar < 0) {
                 throw new IllegalStateException("entity shadow program/uniforms missing");
             }
@@ -1090,6 +1092,7 @@ public final class EntityModelShadowPass {
             GL20.glUniform3f(uniformSide, side.x, side.y, side.z);
             GL20.glUniform3f(uniformSide2, side2.x, side2.y, side2.z);
             GL20.glUniform1f(uniformTanHalf, tanHalf);
+            GL20.glUniform1f(uniformParallelRadius, beam.isLaser() ? beam.apertureRadius() : 0f);
             GL20.glUniform1f(uniformAspectY, aspectY);
             GL20.glUniform1f(uniformNear, near);
             GL20.glUniform1f(uniformFar, far);

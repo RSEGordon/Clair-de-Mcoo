@@ -255,7 +255,7 @@ public final class EmissionMaskRenderer {
 
             GL11.glClearColor(0.0F, 0.0F, 0.0F, 0.0F);
             GL11.glClearDepth(1.0);
-            GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
+            GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT | (targets.laserMaskReady ? 0 : GL11.GL_COLOR_BUFFER_BIT));
 
             // 场景深度 -> unit 0（先绑 0 再绑目标，绕开 GlStateManager 绑定缓存）
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);

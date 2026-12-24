@@ -51,6 +51,12 @@ public final class RayMath {
         return new double[]{tx, ty, tz};
     }
 
+    /** Negative means total internal reflection. Do not clamp before testing the sign. */
+    public static double transmittedCosSquared(double n1, double n2, double cosI) {
+        double eta = n1 / n2;
+        return 1 - eta * eta * (1 - cosI * cosI);
+    }
+
     public static double fresnel(double n1, double n2, double cosI, double cosT) {
         double rsDenom = n1 * cosI + n2 * cosT;
         double rpDenom = n2 * cosI + n1 * cosT;

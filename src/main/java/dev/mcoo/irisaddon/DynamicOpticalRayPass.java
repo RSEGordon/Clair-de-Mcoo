@@ -178,6 +178,11 @@ public final class DynamicOpticalRayPass {
         tracer.traceSecondary(beam, level, grid, shadows, eye);
     }
 
+    boolean traceEditor(EditorOptics.Emitter light, ClientLevel level, GpuVoxelGrid grid,
+                        EntityModelShadowPass shadows, Vec3 eye) {
+        return tracer.traceEditor(light, level, grid, shadows, eye);
+    }
+
     public boolean hasGeometry() { return tracer.hasGeometry(); }
     public int segmentCount() { return tracer.segmentCount(); }
     public int splatCount() { return tracer.splatCount(); }
@@ -479,12 +484,16 @@ public final class DynamicOpticalRayPass {
      * Render all dynamic capsules + surface splats traced this frame and composite them
      * ONCE onto {@code mainRenderTarget} with a single unified Beer-Lambert tone-map.
      */
+    private boolean composited;
+    boolean composited() { return composited; }
+
     public void renderAndComposite(int width, int height,
                                    int depthId, int fullDepthId, int sceneColorTextureId,
                                    Matrix4f viewProjection, Matrix4f inverseProjection,
                                    Matrix4f invView, boolean reverseZ,
                                    GpuVoxelGrid voxelGrid, Vec3 eye, Vector3f fogColor,
                                    GlFramebuffer screenTarget, boolean sceneColorAvailable) {
+        composited = false;
         if (!hasGeometry() || screenTarget == null || width <= 0 || height <= 0) {
             return;
         }
@@ -700,6 +709,7 @@ public final class DynamicOpticalRayPass {
             GlStateManager._glBindVertexArray(vaoEmpty);
             GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
             HdrLightCapture.replay(uCompHdrCapture, 3);
+            composited = true;
         } catch (Throwable throwable) {
             HdrLightCapture.invalidate();
             LOGGER.error("DynamicOpticalRayPass 渲染失败（已捕获，不影响其他光束）", throwable);

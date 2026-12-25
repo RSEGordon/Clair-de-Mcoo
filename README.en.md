@@ -33,6 +33,10 @@ With Mcoo Lights Client 26.12.30 and the [26.46.0 data pack](https://github.com/
 
 For camera mods, [HDR API v2](docs/hdr-photography-v2.md) provides linear light layers for the scene, bloom and diffraction, plus light sources and visibility. The camera handles exposure and Log encoding.
 
+## Lighting a Flashback replay
+
+Open **Window → Clair 光线追踪** and enable **接管 Vector3 灯光渲染**. Animate point, area and spot lights on the Vector3 timeline. Clair handles shadows, reflections, refraction and approximate indirect light when enabled. This integration is opt-in and supports Flashback 0.43.6 with Vector3 1.4.1+mc26.2.r2 or 1.5.0+mc26.2.r1.
+
 ## Adjust the look
 
 Install **HiOre 26.52.57 or later** for live controls. Open the **☰** menu in Mcoo Lights or FlyMe and select **Clair de Mcoo**. You can also assign a shortcut under **Options → Controls → Key Binds → Open Clair de Mcoo Panel**. The shortcut is unbound by default.

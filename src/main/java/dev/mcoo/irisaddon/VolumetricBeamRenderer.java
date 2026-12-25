@@ -172,6 +172,7 @@ public final class VolumetricBeamRenderer {
     private int uniformSoftDepth = -1;
     private int uniformIntensity = -1;
     private int uniformMaxOpacity = -1;
+    private int uniformProfile = -1;
     private int uniformEdgeSharpness = -1;
     private int uniformHasOcclusion = -1;
     private int uniformAxis = -1;
@@ -263,6 +264,7 @@ public final class VolumetricBeamRenderer {
             uniformSoftDepth = GlStateManager._glGetUniformLocation(program, "uSoftDepth");
             uniformIntensity = GlStateManager._glGetUniformLocation(program, "uIntensity");
             uniformMaxOpacity = GlStateManager._glGetUniformLocation(program, "uMaxOpacity");
+            uniformProfile = GlStateManager._glGetUniformLocation(program, "uProfile");
             uniformEdgeSharpness = GlStateManager._glGetUniformLocation(program, "uEdgeSharpness");
             uniformHasOcclusion = GlStateManager._glGetUniformLocation(program, "uHasOcclusion");
             uniformAxis = GlStateManager._glGetUniformLocation(program, "uAxis");
@@ -302,7 +304,7 @@ public final class VolumetricBeamRenderer {
                     || uniformOccCol2Tex < 0 || uniformLaserBloomGain < 0 || uniformResolution < 0 || uniformReverseZ < 0
                     || uniformInvProj < 0 || uniformFogColor < 0 || uniformSoftDepth < 0
                     || startSurface < 0 || startDivider < 0 || endSurface < 0 || endDivider < 0
-                    || uniformLaserStartRadius < 0 || uniformLaserCoreIntensity < 0 || uniformIntensity < 0 || uniformMaxOpacity < 0 || uniformEdgeSharpness < 0
+                    || uniformLaserStartRadius < 0 || uniformLaserCoreIntensity < 0 || uniformIntensity < 0 || uniformMaxOpacity < 0 || uniformProfile < 0 || uniformEdgeSharpness < 0
                     || uniformHasOcclusion < 0 || uniformAxis < 0 || uniformSide < 0
                     || uniformSide2 < 0 || uniformCosHalf < 0 || uniformTanHalf < 0
                     || uniformConeLen < 0 || uniformAxialStart < 0 || uniformAxialOrigin < 0
@@ -471,7 +473,11 @@ public final class VolumetricBeamRenderer {
 
     void renderCandidates(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets,
                           List<VolumetricBeam> candidates) {
-        if (candidates.isEmpty()) return;
+        var editorLights = EditorOptics.collect();
+        if (candidates.isEmpty() && editorLights.isEmpty()) return;
+        if (!editorLights.isEmpty() && !FrameContext.needsVoxelGrid()) {
+            voxelGrid.sync(Minecraft.getInstance());
+        }
         if (!IrisAddonConfig.beamEnabled()) {
             return;
         }
@@ -770,7 +776,7 @@ public final class VolumetricBeamRenderer {
                 }
             }
             // No secondary probe, material lookup or trace may interrupt primary draws.
-            dynamicOptics.beginFrame(primaryCount);
+            dynamicOptics.beginFrame(primaryCount + editorLights.size());
             dynamicOptics.mapStats = gpuOcclusion;
 
             if (IrisAddonConfig.beamRefractionEnabled() || IrisAddonConfig.reflection()) {
@@ -791,6 +797,21 @@ public final class VolumetricBeamRenderer {
                     }
                 }
             }
+            // Vector3 already owns direct lighting. Only add secondary paths.
+            for (var light : editorLights) {
+                if (dynamicOptics.segmentBudgetFull() || !voxelGrid.isReady()) break;
+                try {
+                    if (dynamicOptics.traceEditor(light, minecraft.level, voxelGrid, entityShadowPass, eye)) {
+                        EditorOptics.accept(light);
+                    }
+                } catch (RuntimeException failure) {
+                    long now = System.nanoTime();
+                    if (now - lastOpticalError > 5_000_000_000L) {
+                        lastOpticalError = now;
+                        LOGGER.warn("Vector3 secondary light skipped", failure);
+                    }
+                }
+            }
             if (dynamicOptics.hasGeometry()) {
                 // Secondary rays share the same light layer as the primary cones.
                 dynamicOptics.renderAndComposite(width, height, depthId,
@@ -798,6 +819,7 @@ public final class VolumetricBeamRenderer {
                         sceneCopied ? renderTargets.sceneColorCopyTexture() : 0,
                         viewProjection, inverseProjection, invView, reverseZ,
                         voxelGrid, eye, fogColor, beamTarget, sceneCopied);
+                if (!dynamicOptics.composited()) EditorOptics.clear();
             }
             if (beamTarget != screenTarget) {
                 IrisPipelineAccess.forceBindFramebuffer(screenTarget);
@@ -821,6 +843,7 @@ public final class VolumetricBeamRenderer {
                         IrisAddonConfig.beamEdgeSharpness(), IrisAddonConfig.beamMaxOpacity());
             }
         } catch (Throwable throwable) {
+            EditorOptics.clear();
             HdrLightCapture.invalidate();
             LOGGER.error("Iris 光束 Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
         } finally {
@@ -974,6 +997,8 @@ public final class VolumetricBeamRenderer {
             uploadJoint(shaft.start, eye, startSurface, startDivider);
             uploadJoint(shaft.end, eye, endSurface, endDivider);
         }
+        BeamProfile profile = IrisAddonConfig.beamProfile(beam.apertureRadius());
+        GL20.glUniform4f(uniformProfile, profile.inner(), profile.focus(), profile.gain(), profile.head());
         GL20.glUniform1f(uniformApertureRadius, beam.apertureRadius());
         GL20.glUniform1f(uniformAspectY, aspectY);
         GL20.glUniform1i(uniformBeamUnderwater, beam.underwater() ? 1 : 0);
@@ -1257,6 +1282,7 @@ public final class VolumetricBeamRenderer {
         uniformSoftDepth = -1;
         uniformIntensity = -1;
         uniformMaxOpacity = -1;
+        uniformProfile = -1;
         uniformEdgeSharpness = -1;
         uniformHasOcclusion = -1;
         uniformAxis = -1;

@@ -33,6 +33,10 @@ Clair de Mcoo 是 **Minecraft Java 26.2** 的客户端光影增强模组。开�
 
 摄影模组可以通过 [HDR 摄影接口 v2](docs/hdr-photography-v2.md) 分别获取场景灯光、光晕和星芒的线性光照层，以及光源和可见度数据。曝光和 Log 编码由摄影端处理。
 
+## 在 Flashback 里布光
+
+打开回放，在「窗口 → Clair 光线追踪」勾选「接管 Vector3 灯光渲染」。继续用 Vector3 时间轴调整点光源、面光源和聚光灯。Clair 可单独调整阴影、反射、折射和间接光，默认关闭接管。[支持版本和拍摄设置](docs/vector3.md)
+
 ## 调整画面
 
 安装可选的 **HiOre 26.52.57 或更高版本**，即可边看画面边调参数。从 Mcoo Lights 或 FlyMe 面板左上角的 **☰** 选择 **Clair de Mcoo**，也可以在「选项 → 控制 → 按键绑定」中搜索「打开 Clair de Mcoo 面板」并分配按键。默认未绑定。

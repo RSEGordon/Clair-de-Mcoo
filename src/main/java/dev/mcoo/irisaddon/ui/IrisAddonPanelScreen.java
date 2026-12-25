@@ -431,7 +431,7 @@ public final class IrisAddonPanelScreen extends Screen {
 
     private OreBox beamPage(ComponentContext context) {
         OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
-        body.addChild(sectionHeader(context, "体积光束与遮挡"));
+
         body.addChild(togglePair(context, "Iris 体积光束", IrisAddonConfig::beamEnabled,
                 IrisAddonConfig::setBeamEnabled, "实体 3D 模型遮挡",
                 IrisAddonConfig::beamEntityOcclusionEnabled, IrisAddonConfig::setBeamEntityOcclusionEnabled));
@@ -443,10 +443,14 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(sliderRow(context, "光锥边缘锐度：", 0.30f, 0.92f,
                 IrisAddonConfig::beamEdgeSharpness, IrisAddonConfig::setBeamEdgeSharpness,
                 IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "边缘柔化：", 0f, 1f,
+                IrisAddonConfig::beamSoftness, IrisAddonConfig::setBeamSoftness, IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "中心聚光：", 0f, 2f,
+                IrisAddonConfig::beamFocus, IrisAddonConfig::setBeamFocus, IrisAddonPanelScreen::percent));
         body.addChild(sliderRow(context, "最大透光上限：", 0.20f, 0.90f,
                 IrisAddonConfig::beamMaxOpacity, IrisAddonConfig::setBeamMaxOpacity,
                 IrisAddonPanelScreen::percent));
-        body.addChild(sectionHeader(context, "地面光斑与水下散射"));
+
         body.addChild(toggleRow(context, "延迟光斑伪照亮",
                 IrisAddonConfig::beamSurfaceLightEnabled, IrisAddonConfig::setBeamSurfaceLightEnabled));
         body.addChild(sliderRow(context, "光斑照亮强度：", 0.00f, 3.00f,

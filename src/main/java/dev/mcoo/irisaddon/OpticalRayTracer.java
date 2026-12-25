@@ -110,6 +110,7 @@ final class OpticalRayTracer {
         long entityHash;
         int lastTracedFrame;
         int lastUsedFrame;
+        boolean crossed;
         int segCount;
         int splatCount;
         Vec3 origin;
@@ -205,6 +206,31 @@ final class OpticalRayTracer {
 
     boolean segmentBudgetFull() {
         return segmentCount >= MAX_SEGMENTS;
+    }
+
+    private boolean crossedBoundary;
+
+    boolean traceEditor(EditorOptics.Emitter light, ClientLevel level, GpuVoxelGrid grid,
+                        EntityModelShadowPass shadows, Vec3 eye) {
+        int before = segmentCount, marks = splatCount;
+        crossedBoundary = false;
+        try {
+            traceBeam(light.beam(), level, grid, shadows, eye, light);
+            // Never replace transmission with a truncated sample set.
+            if (segmentCount >= MAX_SEGMENTS || splatCount >= MAX_SPLATS) {
+                segmentCount = before;
+                splatCount = marks;
+                return false;
+            }
+            if (segmentCount > before) contributingLights++;
+            return crossedBoundary && (segmentCount > before || splatCount > marks);
+        } catch (RuntimeException error) {
+            segmentCount = before;
+            splatCount = marks;
+            throw error;
+        } finally {
+            ctx.editor = null;
+        }
     }
 
     void traceSecondary(VolumetricBeam beam, ClientLevel level, GpuVoxelGrid grid,
@@ -525,6 +551,11 @@ final class OpticalRayTracer {
      */
     public void traceBeam(VolumetricBeam beam, ClientLevel level, GpuVoxelGrid voxelGrid,
                           EntityModelShadowPass entityShadowPass, Vec3 eye) {
+        traceBeam(beam, level, voxelGrid, entityShadowPass, eye, null);
+    }
+
+    private void traceBeam(VolumetricBeam beam, ClientLevel level, GpuVoxelGrid voxelGrid,
+                           EntityModelShadowPass entityShadowPass, Vec3 eye, EditorOptics.Emitter editor) {
         if (beam == null || level == null || eye == null || voxelGrid == null) {
             return;
         }
@@ -540,18 +571,21 @@ final class OpticalRayTracer {
             beamCache.clear();
             cachedLevel = level;
         }
-        int baseRays = IrisAddonConfig.beamOpticalRays();
+        int baseRays = editor == null ? IrisAddonConfig.beamOpticalRays() : editor.rays();
         // Reserve before looking up the trace so cache hits and refreshes get identical
         // layouts. Leave headroom for later lights and long reflection chains.
         int available = Math.min(extraRaysRemaining,
                 Math.min((MAX_SEGMENTS - segmentCount) / 8, (MAX_SPLATS - splatCount) / 4));
-        int rayCount = OpticalRaySampling.count(baseRays, beam.range(), beam.startOffset(),
+        int rayCount = editor != null ? baseRays : OpticalRaySampling.count(baseRays, beam.range(), beam.startOffset(),
                 beam.tanHalf(), available);
         extraRaysRemaining -= rayCount - baseRays;
-        float edgeSharpCfg = Math.max(0.30f, Math.min(0.92f, IrisAddonConfig.beamEdgeSharpness()));
+        float edgeSharpCfg = editor != null ? editor.edge() : Math.max(0.30f, Math.min(0.92f, IrisAddonConfig.beamEdgeSharpness()));
         boolean surfEnabledCfg = IrisAddonConfig.beamSurfaceLightEnabled();
         long voxelGen = voxelGrid.modificationGeneration();
-        AABB entityBounds = BeamEntityOccluder.coneBounds(beam).inflate(8.0);
+        AABB entityBounds = editor == null ? BeamEntityOccluder.coneBounds(beam).inflate(8.0)
+                : new AABB(beam.originX(), beam.originY(), beam.originZ(), beam.originX(), beam.originY(),
+                        beam.originZ()).inflate(Math.min(160, beam.range() * (1 + beam.tanHalf()))
+                        + Math.hypot(editor.width(), editor.height()) * 0.5);
         Vec3 origin = new Vec3(beam.originX(), beam.originY(), beam.originZ());
         float tick = BeamEntityOccluder.currentPartialTick();
         List<Entity> occluders = IrisAddonConfig.beamEntityOcclusionEnabled()
@@ -560,6 +594,21 @@ final class OpticalRayTracer {
                 : List.of();
         long entityHash = computeEntityPoseHash(occluders);
         long beamKey = mixHash(computeBeamKey(beam, baseRays, edgeSharpCfg, surfEnabledCfg), rayCount);
+        if (editor == null) {
+            beamKey = mixHash(beamKey, Float.floatToIntBits(IrisAddonConfig.beamSoftness()));
+            beamKey = mixHash(beamKey, Float.floatToIntBits(IrisAddonConfig.beamFocus()));
+            beamKey = mixHash(beamKey, Float.floatToIntBits(beam.apertureRadius()));
+        }
+        if (editor != null) {
+            beamKey = mixHash(beamKey, 0x56335350L + editor.kind().ordinal());
+            beamKey = mixHash(beamKey, Float.floatToIntBits(IrisAddonConfig.beamMaxOpacity()));
+            beamKey = mixHash(beamKey, Float.floatToIntBits(editor.width()));
+            beamKey = mixHash(beamKey, Float.floatToIntBits(editor.height()));
+            beamKey = mixHash(beamKey, Float.floatToIntBits(editor.reflection()));
+            beamKey = mixHash(beamKey, Float.floatToIntBits(editor.volume()));
+            beamKey = mixHash(beamKey, Float.floatToIntBits(editor.diffuse()));
+            beamKey = mixHash(beamKey, editor.bounces()*2L + (editor.refract() ? 1 : 0));
+        }
         CachedBeamTrace cached = beamCache.get(beamKey);
         if (cached != null
                 && voxelGrid.unchanged(cached.voxelGen, cached.dependencies)
@@ -567,6 +616,7 @@ final class OpticalRayTracer {
                 && (frameCounter - cached.lastTracedFrame) < CACHE_REFRESH_INTERVAL - (OpticalRaySampling.refreshPhase(beamKey) & 7)) {
             cached.voxelGen = voxelGen;
             cached.lastUsedFrame = frameCounter;
+            crossedBoundary = cached.crossed;
             replayCached(cached);
             traceHits++;
             return;
@@ -587,7 +637,14 @@ final class OpticalRayTracer {
         c.side2 = basis[1];
         c.tanHalf = beam.tanHalf();
         c.startOffset = beam.startOffset();
-        c.edgeSharpness = Math.max(0.30f, Math.min(0.92f, IrisAddonConfig.beamEdgeSharpness()));
+        c.edgeSharpness = edgeSharpCfg;
+        c.editor = editor;
+        if (editor != null && editor.kind() == EditorOptics.Kind.AREA) {
+            c.side = new Vector3f(c.axis).cross(0, 1, 0);
+            if (c.side.lengthSquared() < 1e-6f) c.side.set(1, 0, 0);
+            c.side.normalize();
+            c.side2 = new Vector3f(c.side).cross(c.axis).normalize();
+        }
         c.aspectY = Math.max(0.25f, beam.aspectY());
         c.totalRange = Math.max(1.0f, beam.totalRange());
         c.norm = beam.normOverride() > 0.01f
@@ -599,6 +656,9 @@ final class OpticalRayTracer {
         c.ignoreRoot = beam.ignoreRootEntityId();
         float intensity = INTENSITY_BASE * IrisAddonConfig.beamIntensity();
         c.globalScale = intensity * brightness / c.norm;
+        // Match the editor volume integral instead of inheriting the stage lamp gain.
+        if (editor != null) c.globalScale = .10f * brightness * editor.volume()
+                / Math.max(.2f, IrisAddonConfig.beamMaxOpacity());
         c.beamBrightness = brightness;
         c.surfaceLightIntensity = IrisAddonConfig.beamSurfaceLightIntensity();
         c.surfaceLightEnabled = IrisAddonConfig.beamSurfaceLightEnabled();
@@ -633,6 +693,7 @@ final class OpticalRayTracer {
         store.entityHash = entityHash;
         store.lastTracedFrame = frameCounter;
         store.lastUsedFrame = frameCounter;
+        store.crossed = editor != null && crossedBoundary;
         store.segCount = segmentCount - segStartIdx;
         store.splatCount = splatCount - splatStartIdx;
         store.origin = eye;
@@ -649,6 +710,22 @@ final class OpticalRayTracer {
         beamCache.put(beamKey, store);
     }
 
+    private static double radicalInverse(int n, int base) {
+        double x = 0, step = 1.0/base;
+        while (n > 0) {
+            x += (n % base) * step;
+            n /= base;
+            step /= base;
+        }
+        return x;
+    }
+
+    private static int sceneCode(TraceContext c, int x, int y, int z) {
+        if (c.editor == null) return blockCode(c.level, c.grid, x, y, z);
+        int value = c.grid.blockCodeAt(c.level, x, y, z);
+        return !c.editor.refract() && value >= 2 && value <= 19 ? 0 : value;
+    }
+
     private void traceDisk(TraceContext c, int baseRays, int rayCount) {
         c.rayCount = rayCount;
         c.invSqrtRays = (float) (1.0 / Math.sqrt(rayCount));
@@ -659,6 +736,7 @@ final class OpticalRayTracer {
         Vector3f side = c.side;
         Vector3f side2 = c.side2;
         float tanHalf = c.tanHalf;
+        BeamProfile profile = IrisAddonConfig.beamProfile(beam.apertureRadius());
         double mouthR = Math.max(0.0, -c.startOffset) * tanHalf;
         for (int i = 0; i < rayCount; i++) {
             if (segmentCount >= MAX_SEGMENTS) {
@@ -670,17 +748,32 @@ final class OpticalRayTracer {
             double rim = 1.0 - smoothstep01(c.edgeSharpness, 1.0, rr);
             double core = 0.76 + 0.24 * (1.0 - rr * rr);
             // Each kernel's area already scales as 1/K via its radius.
-            float weight = (float) (rim * core);
+            float weight = (float) (c.editor == null ? profile.weight(rr) : rim * core);
             double ox = beam.originX() + mouthR * (ux * side.x + uy * side2.x);
             double oy = beam.originY() + mouthR * (ux * side.y + uy * side2.y);
             double oz = beam.originZ() + mouthR * (ux * side.z + uy * side2.z);
             double dx = axis.x + tanHalf * (ux * side.x + uy * side2.x);
             double dy = axis.y + tanHalf * (ux * side.y + uy * side2.y);
             double dz = axis.z + tanHalf * (ux * side.z + uy * side2.z);
-            double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (!(len > 1.0e-9)) {
-                continue;
+            boolean point = c.editor != null && c.editor.kind() == EditorOptics.Kind.POINT;
+            if (point) {
+                double y = 1 - 2 * (i + 0.5) / rayCount;
+                double ring = Math.sqrt(1 - y*y);
+                dx = ring * DISK_X[i];
+                dy = y;
+                dz = ring * DISK_Y[i];
+                weight = 1f;
+            } else if (c.editor != null && c.editor.kind() == EditorOptics.Kind.AREA) {
+                // Independent low-discrepancy face coordinates and direction disk.
+                double x = (radicalInverse(i+1, 2) - .5) * c.editor.width();
+                double y = (radicalInverse(i+1, 3) - .5) * c.editor.height();
+                ox += side.x*x + side2.x*y;
+                oy += side.y*x + side2.y*y;
+                oz += side.z*x + side2.z*y;
+                weight = (float)(1 - smoothstep01(0, 1, rr));
             }
+            double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (!(len > 1.0e-9)) continue;
             dx /= len;
             dy /= len;
             dz /= len;
@@ -694,7 +787,7 @@ final class OpticalRayTracer {
             st.dz = dz;
             st.pathDist = 0.0;
             double axisDot = Math.max(1.0e-4, dx * axis.x + dy * axis.y + dz * axis.z);
-            st.remainingRange = beam.range() / axisDot;
+            st.remainingRange = point ? beam.range() : beam.range() / axisDot;
             st.r = c.baseR;
             st.g = c.baseG;
             st.b = c.baseB;
@@ -710,7 +803,9 @@ final class OpticalRayTracer {
             st.rayIndex = i;
             st.weight = weight;
             st.freeStart = true;
-            int startCode = blockCode(c.level, c.grid,
+            st.primaryShare = 0;
+            st.diffuse = false;
+            int startCode = sceneCode(c,
                     floorInt(ox + dx * 1.0e-6), floorInt(oy + dy * 1.0e-6),
                     floorInt(oz + dz * 1.0e-6));
             if (startCode == 19) {
@@ -719,9 +814,9 @@ final class OpticalRayTracer {
                 st.inGlass = true;
                 if (startCode >= 3 && startCode <= 18) {
                     float[] dye = GLASS_DYES[startCode - 3];
-                    st.r = dye[0];
-                    st.g = dye[1];
-                    st.b = dye[2];
+                    st.r = c.editor == null ? dye[0] : st.r * dye[0];
+                    st.g = c.editor == null ? dye[1] : st.g * dye[1];
+                    st.b = c.editor == null ? dye[2] : st.b * dye[2];
                     st.glassTinted = true;
                 }
             }
@@ -748,6 +843,8 @@ final class OpticalRayTracer {
         float tanHalf;
         float startOffset;
         float edgeSharpness;
+        EditorOptics.Emitter editor;
+        boolean diffusePath;
         float aspectY;
         float totalRange;
         float norm;
@@ -783,6 +880,7 @@ final class OpticalRayTracer {
         float weight;
         float primaryShare;
         boolean freeStart;
+        boolean diffuse;
     }
 
     private void traceInitialState(TraceContext c, RayState initial) {
@@ -801,6 +899,7 @@ final class OpticalRayTracer {
     private void traceSingleState(TraceContext c, RayState s, ArrayDeque<RayState> stack) {
         // Only the shared, straight portion is also drawn by the primary cone.
         // Reflections, prism exits and TIR start independent paths at full weight.
+        c.diffusePath = s.diffuse;
         c.transmissionWeight = 1.0f - s.primaryShare;
         double ox = s.ox;
         double oy = s.oy;
@@ -828,7 +927,7 @@ final class OpticalRayTracer {
         int cellX = floorInt(ox + dx * 1.0e-6);
         int cellY = floorInt(oy + dy * 1.0e-6);
         int cellZ = floorInt(oz + dz * 1.0e-6);
-        int code = blockCode(c.level, c.grid, cellX, cellY, cellZ);
+        int code = sceneCode(c, cellX, cellY, cellZ);
         int stepX = dx > 0.0 ? 1 : (dx < 0.0 ? -1 : 0);
         int stepY = dy > 0.0 ? 1 : (dy < 0.0 ? -1 : 0);
         int stepZ = dz > 0.0 ? 1 : (dz < 0.0 ? -1 : 0);
@@ -929,7 +1028,7 @@ final class OpticalRayTracer {
             double hx = ox + dx * tNext;
             double hy = oy + dy * tNext;
             double hz = oz + dz * tNext;
-            int nextCode = blockCode(c.level, c.grid, cellX, cellY, cellZ);
+            int nextCode = sceneCode(c, cellX, cellY, cellZ);
             boolean nextWater = nextCode == 19;
             boolean nextGlass = nextCode >= 2 && nextCode <= 18;
             if (!nextWater && !nextGlass && nextCode != 0 && nextCode < 20) {
@@ -985,6 +1084,13 @@ final class OpticalRayTracer {
                     c.currentRaySegments++;
                 }
                 if (bounce >= MAX_BOUNCES) {
+                    return;
+                }
+                if (c.editor != null) {
+                    if (!s.diffuse && bounce < c.editor.bounces()) {
+                        editorBoundary(c, s, stack, nx, ny, nz, pHx, pHy, pHz, pathNext,
+                                rem - rDist, nextCode, cr, cg, cb);
+                    }
                     return;
                 }
                 // Match beam/occlusion.fsh. Only the fully straight core skips secondary emission.
@@ -1086,7 +1192,9 @@ final class OpticalRayTracer {
         double pHz = oz + dz * hitT;
         SpecularInfo spec = SpecularInfo.NONE;
         double surfaceX=nx, surfaceY=ny, surfaceZ=nz;
-        if (IrisAddonConfig.reflection() && energy > .03f && bounce < MAX_BOUNCES) {
+        boolean mirrors = c.editor == null ? IrisAddonConfig.reflection()
+                : !s.diffuse && c.editor.reflection() > 0 && bounce < c.editor.bounces();
+        if (mirrors && energy > .03f && bounce < MAX_BOUNCES) {
             BlockState state = c.level.getBlockState(tracePosSet(cellX,cellY,cellZ));
             if (!IrisAddonConfig.pbr() || IrisAddonConfig.fallback())
                 spec = specularInfo(BeamRefractionHelper.specularProps(state.getBlock()));
@@ -1100,6 +1208,10 @@ final class OpticalRayTracer {
         }
         boolean canReflect = spec.reflectivity > 0.0f && bounce < MAX_BOUNCES && energy > 0.03f;
         double pathEnd = pathBase + hitT;
+        if (c.editor != null && bounce == 0 && c.editor.diffuse() > 0) {
+            emitDiffuse(c, stack, s, cellX, cellY, cellZ, pHx, pHy, pHz, surfaceX, surfaceY, surfaceZ,
+                    pathEnd, cr, cg, cb, energy * (1 - clamp01(spec.reflectivity)));
+        }
         if (bounce > 0) {
             emitSegment(c, ox, oy, oz, pHx, pHy, pHz, pathBase, pathEnd,
                     cr, cg, cb, energy, s.weight,
@@ -1151,7 +1263,65 @@ final class OpticalRayTracer {
                 inWater, inGlass, inGlass ? glassNx : 0, inGlass ? glassNy : 0,
                 inGlass ? glassNz : 0, inGlass && hadGlassTir, glassTinted,
                 s.rayIndex, s.weight, false);
+        if (c.editor != null && bounce == 0) ns.energy *= c.editor.reflection();
         stack.addLast(ns);
+    }
+
+    // One cosine-weighted bounce. Deposit radiance on the next surface only,
+    // so the room gets colour bleed without a cloud of visible random beams.
+    private void emitDiffuse(TraceContext c, ArrayDeque<RayState> stack, RayState s,
+                             int bx, int by, int bz, double x, double y, double z,
+                             double nx, double ny, double nz, double path, float r, float g, float b, float energy) {
+        double remaining = Math.min(12, s.remainingRange - path);
+        double cosine = -(s.dx*nx + s.dy*ny + s.dz*nz);
+        if (remaining <= .05 || cosine <= 0 || energy <= .01) return;
+        BlockPos pos = tracePosSet(bx, by, bz);
+        int rgb = c.level.getBlockState(pos).getMapColor(c.level, pos).col;
+        if (rgb == 0) rgb = 0x909090;
+        double u = radicalInverse(s.rayIndex+1, 5);
+        double phi = Math.PI * 2 * radicalInverse(s.rayIndex+1, 7);
+        Vec3 n = new Vec3(nx, ny, nz);
+        Vec3 t = n.cross(Math.abs(ny) < .95 ? new Vec3(0,1,0) : new Vec3(1,0,0)).normalize();
+        Vec3 d = n.scale(Math.sqrt(1-u)).add(t.scale(Math.sqrt(u)*Math.cos(phi)))
+                .add(n.cross(t).scale(Math.sqrt(u)*Math.sin(phi)));
+        RayState ray = makeState(x + nx*.003, y + ny*.003, z + nz*.003, d.x, d.y, d.z,
+                path, remaining, r*((rgb>>16)&255)/255f, g*((rgb>>8)&255)/255f, b*(rgb&255)/255f,
+                energy * c.editor.diffuse() * (float)cosine, 1, s.inWater, s.inGlass,
+                0,0,0,false,false,s.rayIndex,s.weight,false);
+        ray.diffuse = true;
+        stack.addLast(ray);
+    }
+
+    private void editorBoundary(TraceContext c, RayState s, ArrayDeque<RayState> stack,
+                                double nx, double ny, double nz, double x, double y, double z,
+                                double path, double remaining, int code, float r, float g, float b) {
+        if (remaining <= .004) return;
+        boolean water = code == 19, glass = code >= 2 && code <= 18;
+        double from = s.inWater ? IOR_WATER : s.inGlass ? IOR_GLASS : IOR_AIR;
+        double to = water ? IOR_WATER : glass ? IOR_GLASS : IOR_AIR;
+        double cos = clamp(-(s.dx*nx + s.dy*ny + s.dz*nz), 0, 1);
+        double k = transmittedCosSquared(from, to, cos);
+        boolean tir = k <= 0 && from > to;
+        double ct = Math.sqrt(Math.max(0, k));
+        double reflected = tir ? 1 : clamp(fresnel(from, to, cos, ct) * c.editor.reflection(), 0, 1);
+        if (s.bounce == 0) crossedBoundary = true;
+        // Keep total internal reflection even with ordinary mirror reflections disabled.
+        if (s.energy*reflected > .025) {
+            stack.addLast(makeState(x+nx*.002,y+ny*.002,z+nz*.002,
+                    s.dx+2*cos*nx,s.dy+2*cos*ny,s.dz+2*cos*nz,path,remaining-.002,
+                    r,g,b,(float)(s.energy*reflected),s.bounce+1,s.inWater,s.inGlass,
+                    0,0,0,tir,s.glassTinted,s.rayIndex,s.weight,false));
+        }
+        if (tir || s.energy*(1-reflected) < .008) return;
+        double[] d = refract(s.dx,s.dy,s.dz,nx,ny,nz,from/to,cos,ct);
+        if (d == null) return;
+        if (glass && code >= 3) {
+            float[] dye = GLASS_DYES[code-3];
+            r *= dye[0]; g *= dye[1]; b *= dye[2];
+        }
+        stack.addLast(makeState(x-nx*.002,y-ny*.002,z-nz*.002,d[0],d[1],d[2],path,remaining-.002,
+                r,g,b,(float)(s.energy*(1-reflected)),s.bounce+1,water,glass,
+                0,0,0,false,glass && code >= 3,s.rayIndex,s.weight,false));
     }
 
     /**
@@ -1479,14 +1649,12 @@ final class OpticalRayTracer {
                              float cr, float cg, float cb, float energy, float weight,
                              boolean inWater, boolean inGlass,
                              boolean freeStart, boolean freeEnd) {
-        if (segmentCount >= MAX_SEGMENTS) {
-            return;
-        }
+        if (segmentCount >= MAX_SEGMENTS || c.diffusePath || c.globalScale <= 0) return;
         double lenSq = (bx - ax) * (bx - ax) + (by - ay) * (by - ay) + (bz - az) * (bz - az);
         if (!(lenSq > 1.0e-10)) {
             return;
         }
-        float spreadNorm = spreadNorm(c, 0.5 * (pathStart + pathEnd),
+        float spreadNorm = c.editor != null ? 1.0f : spreadNorm(c, 0.5 * (pathStart + pathEnd),
                 c.tanHalf, c.startOffset);
         float rCap0 = capsuleRadius(c, pathStart);
         float rCap1 = capsuleRadius(c, pathEnd);
@@ -1511,7 +1679,7 @@ final class OpticalRayTracer {
         segments[o + 13] = clamp01((float) (pathEnd / c.totalRange));
         int flags = (inWater ? 1 : 0) | (inGlass ? 2 : 0)
                 | (freeStart ? 4 : 0) | (freeEnd ? 8 : 0);
-        segments[o + 14] = (float) flags;
+        segments[o + 14] = (float) (c.editor != null ? flags | 16 : flags);
         segments[o + 15] = (float) pathStart;
         segmentCount++;
     }
@@ -1531,6 +1699,7 @@ final class OpticalRayTracer {
         double atten = (1.0 - uSurf) / (1.0 + 0.0016 * pathEnd * pathEnd);
         float coneR = Math.max(0.16f, c.tanHalf * (float) (pathEnd - c.startOffset));
         float splatRadius = Math.max(0.14f * c.radiusScale, 2.35f * coneR * c.invSqrtRays);
+        if (c.diffusePath) splatRadius = Math.max(splatRadius, Math.min(3f, (float)pathEnd * .18f));
         float scale = energy * weight * c.transmissionWeight * c.beamBrightness
                 * ndotl * (float) atten / SPLAT_NORM;
         if (scale <= 0.0f) {

@@ -32,6 +32,7 @@ uniform float uSoftDepth;
 uniform float uIntensity;
 uniform float uMaxOpacity;
 uniform float uEdgeSharpness;
+uniform vec4 uProfile; // inner/outer slope ratio, focus, flux compensation, moving head
 uniform int uHasOcclusion;
 uniform int uSurfaceLightEnabled;
 uniform float uSurfaceLightIntensity;
@@ -718,20 +719,13 @@ void main() {
             scatter = mix(scatter, waterTint * boost, water);
         }
 
-        // ---- crisp spotlight rim: full core, clean feathered edge ----
-        float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
-        if (uGlassInterior != 0) {
-            // Optical glass interior: slightly tighter, cool-crystal clarity.
-            tint = mix(tint, tint * vec3(0.88, 0.97, 1.05), 0.35);
-            edgeStart = clamp(edgeStart + 0.08, 0.30, 0.94);
-        }
-        float rim = 1.0 - smoothstep(edgeStart, 1.0, rNorm);
-        float core = 0.76 + 0.24 * (1.0 - rNorm * rNorm);
-        // Large moving head: concentrate the centre without widening the cutoff.
-        if (!laser && uApertureRadius > 0.15) {
-            core *= 0.82 + 1.28 * (1.0 - smoothstep(0.0, 0.62, rNorm));
-        }
-        float radial = rim * core;
+        // See BeamProfile.weight. The emitting face and the angular envelope
+        // are independent, so softening the edge never widens the lamp mouth.
+        if (uGlassInterior != 0) tint = mix(tint, tint * vec3(0.88, 0.97, 1.05), 0.35);
+        float rim = 1.0 - smoothstep(uProfile.x, 1.0, rNorm);
+        float hotspot = 1.0 - smoothstep(0.0, 0.62, rNorm);
+        float lens = 1.0 + uProfile.y * mix(0.36 * hotspot - 0.08, 1.28 * hotspot - 0.18, uProfile.w);
+        float radial = uProfile.z * rim * (1.0 - 0.24 * rNorm * rNorm) * lens;
         if (laser) {
             // Only the shared bloom pass supplies the halo.
             radial = 1.0 - smoothstep(0.78, 1.0, rNorm);
@@ -846,6 +840,13 @@ void main() {
                 float focus = exp(-rNormSurf * rNormSurf * mix(4.5, 2.8, edgeStart));
                 float rimSpot = (0.42 + 0.78 * focus)
                         * (1.0 - smoothstep(0.24 * edgeStart, 1.0, rNormSurf));
+                if (!laser) {
+                    // A wide spill keeps the texture readable under a tighter center.
+                    float r = rNormSurf;
+                    float hot = exp(-r*r * (2.0 + 2.2*uProfile.y));
+                    float outer = 1.0 - smoothstep(0.46*uProfile.x, 1.0, r);
+                    rimSpot = (0.46 + (0.49 + 0.25*uProfile.y) * hot) * outer;
+                }
                 float trueSurfDist = uAxialPathOffset + max(axialSurf - axialOrigin, 0.0);
                 float uSurf = clamp(trueSurfDist / max(uTotalRange, 1.0), 0.0, 1.0);
                 float distAtten = (1.0 - smoothstep(0.0, 1.0, uSurf))

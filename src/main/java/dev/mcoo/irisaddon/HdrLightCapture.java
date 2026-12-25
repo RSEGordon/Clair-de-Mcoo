@@ -43,6 +43,7 @@ final class HdrLightCapture {
 
     static boolean active() { return current != null; }
 
+    int framebuffer() { return failed ? 0 : framebuffer; }
     int texture() { return failed ? 0 : texture; }
 
     void allocate() {

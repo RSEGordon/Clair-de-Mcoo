@@ -115,6 +115,8 @@ public final class IrisAddonConfig {
     private static volatile boolean beamOcclusionGpu = true;
     private static volatile int beamGridSize = DEFAULT_GRID_SIZE;
     private static volatile float beamIntensity = 1.0f;
+    private static volatile float beamSoftness = .38f;
+    private static volatile float beamFocus = 1f;
     private static volatile float beamEdgeSharpness = 0.72f;
     private static volatile float beamMaxOpacity = 0.68f;
 
@@ -366,6 +368,14 @@ public final class IrisAddonConfig {
 
     public static float beamIntensity() {
         return beamIntensity;
+    }
+
+    public static float beamSoftness() { return beamSoftness; }
+    public static void setBeamSoftness(float value) { beamSoftness = clamp(value, 0f, 1f, .38f); }
+    public static float beamFocus() { return beamFocus; }
+    public static void setBeamFocus(float value) { beamFocus = clamp(value, 0f, 2f, 1f); }
+    static BeamProfile beamProfile(float aperture) {
+        return BeamProfile.of(beamEdgeSharpness, beamSoftness, beamFocus, aperture);
     }
 
     public static float beamEdgeSharpness() {
@@ -1117,6 +1127,8 @@ public final class IrisAddonConfig {
         beamOcclusionGpu = parseOcclusionMode(values.get(KEY_BEAM_OCCLUSION_MODE), true);
         beamGridSize = sanitizeGridSize((int) parseFloat(values.get(KEY_BEAM_GRID_SIZE), DEFAULT_GRID_SIZE));
         beamIntensity = clamp(parseFloat(values.get(KEY_BEAM_INTENSITY), 1.0f), 0.1f, 3.0f, 1.0f);
+        setBeamSoftness(parseFloat(values.get("beam.softness"), .38f));
+        setBeamFocus(parseFloat(values.get("beam.focus"), 1f));
         beamEdgeSharpness = clamp(parseFloat(values.get(KEY_BEAM_EDGE_SHARPNESS), 0.72f), 0.30f, 0.92f, 0.72f);
         beamMaxOpacity = clamp(parseFloat(values.get(KEY_BEAM_MAX_OPACITY), 0.68f), 0.20f, 0.90f, 0.68f);
         beamSurfaceLightEnabled = parseBoolean(values.get(KEY_BEAM_SURFACE_LIGHT_ENABLED), true);
@@ -1219,6 +1231,8 @@ public final class IrisAddonConfig {
                 .append("# beam.occlusionMode: gpu (3D voxel DDA, default) | cpu (legacy 2D disk rays)\n")
                 .append("# beam.gridSize: disk ray grid per cone (16 / 32 / 64 / 128; 64 = default, 128 = 16384 rays)\n")
                 .append("# beam.intensity: beam radiance multiplier (0.1 .. 3.0)\n")
+                .append("# beam.softness: added feather inside beam boundary (0 .. 1)\n")
+                .append("# beam.focus: center hotspot strength (0 .. 2); does not affect lasers\n")
                 .append("# beam.edgeSharpness: rim start of the spotlight falloff (0.30 .. 0.92)\n")
                 .append("# beam.maxOpacity: Beer-Lambert transmission cap (0.20 .. 0.90)\n")
                 .append("# beam.surfaceLightEnabled: deferred spotlight pseudo-illumination on walls/ground\n")
@@ -1244,6 +1258,8 @@ public final class IrisAddonConfig {
         out.append("laser.haloStrength=").append(laserHaloStrength).append('\n');
         out.append(KEY_LASER_CORE).append('=').append(laserCoreIntensity).append('\n');
         out.append(KEY_BEAM_INTENSITY).append('=').append(beamIntensity).append('\n');
+        out.append("beam.softness=").append(beamSoftness).append('\n');
+        out.append("beam.focus=").append(beamFocus).append('\n');
         out.append(KEY_BEAM_EDGE_SHARPNESS).append('=').append(beamEdgeSharpness).append('\n');
         out.append(KEY_BEAM_MAX_OPACITY).append('=').append(beamMaxOpacity).append('\n');
         out.append(KEY_BEAM_SURFACE_LIGHT_ENABLED).append('=').append(beamSurfaceLightEnabled).append('\n');

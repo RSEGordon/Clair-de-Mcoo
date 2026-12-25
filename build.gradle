@@ -58,6 +58,21 @@ def resolveOptionalJar = { String prop, List<String> candidates, String glob ->
     return findInMods(glob)
 }
 
+def flashbackJar = resolveOptionalJar('flashback_jar', [], '*Flashback-0.43.6*.jar')
+def vectorJar = resolveOptionalJar('vector3_jar', [], '*vector3-*+mc26.2*.jar')
+def withEditor = flashbackJar != null && vectorJar != null
+if (!withEditor) {
+    sourceSets.main.java.exclude '**/irisaddon/vector/**', '**/irisaddon/mixin/vector/**'
+    sourceSets.main.resources.exclude 'clair_de_mcoo.vector.mixins.json'
+    logger.lifecycle('[clair_de_mcoo] Building without optional Vector3 editor support')
+}
+processResources {
+    inputs.property 'withEditor', withEditor
+    if (!withEditor) filesMatching('fabric.mod.json') {
+        filter { line -> line.contains('clair_de_mcoo.vector.mixins.json') ? null : line }
+    }
+}
+
 def modsRoot = 'E:/RSEGordon/MC/.minecraft/versions/26.2-Fabric 0.19.3/mods'
 
 // Also accept player-prefixed filenames. The optional bridge supports legacy BeamState records.
@@ -90,6 +105,7 @@ def fabricApiJar = resolveOptionalJar('fabric_api_jar', [
 def devMods = !'false'.equalsIgnoreCase(findProperty('dev_mods')?.toString())
 
 dependencies {
+    if (withEditor) compileOnly files(flashbackJar, vectorJar)
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
@@ -228,3 +244,16 @@ tasks.register('microRayTest', JavaExec) {
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
 }
 check.dependsOn microRayTest
+
+if (withEditor) {
+    tasks.register('editorShaderTest', JavaExec) {
+        dependsOn microCheckClasses
+        classpath = sourceSets.microCheck.runtimeClasspath
+        mainClass = 'dev.mcoo.irisaddon.vector.EditorShaderChecks'
+        args vectorJar.absolutePath
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    }
+    check.dependsOn editorShaderTest
+} else {
+    sourceSets.microCheck.java.exclude '**/vector/**'
+}

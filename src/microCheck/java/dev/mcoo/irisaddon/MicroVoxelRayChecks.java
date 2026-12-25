@@ -19,6 +19,29 @@ public final class MicroVoxelRayChecks {
         }
     }
 
+    private static void checkBeamProfile() {
+        for (float sharp : new float[]{.3f, .92f})
+            for (float soft : new float[]{0, .38f, 1})
+                for (float focus : new float[]{0, 1, 2})
+                    for (float aperture : new float[]{0, .15f, .2f}) {
+                        var p = BeamProfile.of(sharp, soft, focus, aperture);
+                        double previous = p.weight(0);
+                        if (!(previous >= 1 && p.gain() <= 1.32f && p.weight(1) == 0))
+                            throw new AssertionError("Beam center or cutoff " + p);
+                        for (int i = 1; i <= 256; i++) {
+                            double value = p.weight(i / 256.0);
+                            if (!(value >= 0 && value <= previous))
+                                throw new AssertionError("Non-monotone beam " + p);
+                            previous = value;
+                        }
+                    }
+        var soft = BeamProfile.of(.92f, .38f, 1, .2f);
+        var hard = BeamProfile.of(.92f, 0, 1, .2f);
+        if (soft.weight(0) < hard.weight(0) || soft.weight(.9) >= hard.weight(.9))
+            throw new AssertionError("Moving head focus or feather");
+        System.out.println("Beam profile center, falloff and cutoff passed");
+    }
+
     private static void checkLaser() {
         if (SearchlightGeometry.LASER_RADIUS * 2 != .0625f
                 || !SearchlightGeometry.couldBeLens(.125f,.125f,.0625f)
@@ -112,6 +135,7 @@ public final class MicroVoxelRayChecks {
         CompatibilityChecks.run();
         checkWheelSlip();
         SkidTrailChecks.run();
+        checkBeamProfile();
         checkLaser();
         checkReheat();
         checkOpticalSampling();

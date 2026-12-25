@@ -183,6 +183,8 @@ void main() {
         float axial = clamp(mix(axialStart, axialEnd, s), 0.0, 1.0);
         float axialFalloff = pow(max(0.0, 1.0 - axial), 1.55)
                 * smoothstep(0.0, 0.025, axial);
+        if ((flags & 16) != 0)
+            axialFalloff = (1.0 - smoothstep(0.72, 1.0, axial)) / (1.0 + 3.0*axial*axial);
         float depthSoft = smoothstep(0.0, 0.35, tScene - t);
         float contribution = kernel * feather * axialFalloff * depthSoft;
         if (inWater) {

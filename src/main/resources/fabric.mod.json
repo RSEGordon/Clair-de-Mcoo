@@ -21,6 +21,7 @@
     ]
   },
   "mixins": [
+    "clair_de_mcoo.vector.mixins.json",
     "clair_de_mcoo.client.mixins.json",
     "clair_de_mcoo.iris.mixins.json",
     "clair_de_mcoo.mcoo_lights.mixins.json",

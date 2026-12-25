@@ -1,0 +1,9 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.mcoo.irisaddon.mixin.vector",
+  "plugin": "dev.mcoo.irisaddon.mixin.vector.EditorPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["MenuMixin", "OverlayMixin", "LightMixin", "WaterMixin", "EditorShaderMixin"],
+  "injectors": {"defaultRequire": 0}
+}

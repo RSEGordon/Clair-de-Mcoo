@@ -162,6 +162,7 @@ public final class VolumetricBeamRenderer {
     private final LaserOptics laserOptics = new LaserOptics();
     private final java.util.ArrayList<VolumetricBeam> laserSources = new java.util.ArrayList<>();
     private int uniformLaserStartRadius;
+    private int startSurface, startDivider, endSurface, endDivider;
     private int uniformLaserCoreIntensity;
     private int uniformLaserBloomGain;
     private int uniformResolution = -1;
@@ -230,6 +231,10 @@ public final class VolumetricBeamRenderer {
 
             uniformSceneDepth = GlStateManager._glGetUniformLocation(program, "uSceneDepth");
             uniformMirrorPass = GlStateManager._glGetUniformLocation(program, "uMirrorPass");
+            startSurface = GlStateManager._glGetUniformLocation(program, "uStartSurface");
+            startDivider = GlStateManager._glGetUniformLocation(program, "uStartDivider");
+            endSurface = GlStateManager._glGetUniformLocation(program, "uEndSurface");
+            endDivider = GlStateManager._glGetUniformLocation(program, "uEndDivider");
             uniformLaserStartRadius = GlStateManager._glGetUniformLocation(program, "uLaserStartRadius");
             uniformLaserCoreIntensity = GlStateManager._glGetUniformLocation(program, "uLaserCoreIntensity");
             uniformLaserBloomGain = GlStateManager._glGetUniformLocation(program, "uLaserBloomGain");
@@ -296,6 +301,7 @@ public final class VolumetricBeamRenderer {
                     || uniformOccCutTex < 0 || uniformOccCol1Tex < 0
                     || uniformOccCol2Tex < 0 || uniformLaserBloomGain < 0 || uniformResolution < 0 || uniformReverseZ < 0
                     || uniformInvProj < 0 || uniformFogColor < 0 || uniformSoftDepth < 0
+                    || startSurface < 0 || startDivider < 0 || endSurface < 0 || endDivider < 0
                     || uniformLaserStartRadius < 0 || uniformLaserCoreIntensity < 0 || uniformIntensity < 0 || uniformMaxOpacity < 0 || uniformEdgeSharpness < 0
                     || uniformHasOcclusion < 0 || uniformAxis < 0 || uniformSide < 0
                     || uniformSide2 < 0 || uniformCosHalf < 0 || uniformTanHalf < 0
@@ -684,7 +690,7 @@ public final class VolumetricBeamRenderer {
             batch.clear();
             laserOptics.beginFrame();
             LabMaterials.beginFrame();
-            boolean traceLasers = IrisAddonConfig.beamRefractionEnabled() || IrisAddonConfig.reflection();
+            boolean traceLasers = IrisAddonConfig.laserRefraction() || IrisAddonConfig.laserReflection();
             laserSources.clear();
             for (VolumetricBeam source : candidates) {
                 if (source != null && source.isLaser() && traceLasers) laserSources.add(source);
@@ -713,7 +719,7 @@ public final class VolumetricBeamRenderer {
                     continue;
                 }
                 boolean gpuBaked = false;
-                if (gpuMode && laserOptics.startRadius(beam) == 0 && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
+                if (gpuMode && laserOptics.shaft(beam) == null && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
                     int entityShadowStatus = EntityModelShadowPass.SHADOW_NONE;
                     if (IrisAddonConfig.beamEntityOcclusionEnabled()) {
                         entityShadowStatus = entityShadowPass.bakeForBeam(beam, minecraft.level);
@@ -872,7 +878,8 @@ public final class VolumetricBeamRenderer {
                 GlStateManager._colorMask(0, 0x7);
             }
             GL20.glUniform2f(uniformResolution, w, h);
-            GL20.glUniform1f(uniformLaserBloomGain, LASER_BLOOM_GAIN * IrisAddonConfig.bloomStrength());
+            GL20.glUniform1f(uniformLaserBloomGain, LASER_BLOOM_GAIN * IrisAddonConfig.bloomStrength()
+                    * IrisAddonConfig.laserHaloStrength());
             GlStateManager._blendFuncSeparate(GL11.GL_ONE, GL11.GL_ONE, GL11.GL_ZERO, GL11.GL_ONE);
             GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, LASER_VERTICES);
             targets.laserMaskReady = true;
@@ -883,6 +890,20 @@ public final class VolumetricBeamRenderer {
             GlStateManager._viewport(0, 0, width, height);
             beginBeamState();
         }
+    }
+
+    private static void uploadJoint(LaserOptics.Joint joint, Vec3 eye, int surface, int divider) {
+        if (joint == null) {
+            GL20.glUniform4f(surface, 0, 0, 0, 0);
+            return;
+        }
+        Vec3 offset = eye.subtract(joint.point());
+        uploadPlane(surface, joint.inward(), offset);
+        uploadPlane(divider, joint.tangent(), offset);
+    }
+
+    private static void uploadPlane(int uniform, Vec3 normal, Vec3 offset) {
+        GL20.glUniform4f(uniform, (float)normal.x, (float)normal.y, (float)normal.z, (float)normal.dot(offset));
     }
 
     private boolean drawBeam(VolumetricBeam beam, Vec3 eye, float farPlane, boolean gpuOcclusionBound) {
@@ -947,7 +968,12 @@ public final class VolumetricBeamRenderer {
         GL20.glUniform1f(uniformAxialPathOffset, beam.axialPathOffset());
         GL20.glUniform1f(uniformTotalRange, Math.max(1.0F, beam.totalRange()));
         GL20.glUniform1f(uniformNormOverride, beam.normOverride());
-        GL20.glUniform1f(uniformLaserStartRadius, laserOptics.startRadius(beam));
+        LaserOptics.Shaft shaft = laserOptics.shaft(beam);
+        GL20.glUniform1f(uniformLaserStartRadius, shaft == null ? 0f : shaft.radius);
+        if (shaft != null) {
+            uploadJoint(shaft.start, eye, startSurface, startDivider);
+            uploadJoint(shaft.end, eye, endSurface, endDivider);
+        }
         GL20.glUniform1f(uniformApertureRadius, beam.apertureRadius());
         GL20.glUniform1f(uniformAspectY, aspectY);
         GL20.glUniform1i(uniformBeamUnderwater, beam.underwater() ? 1 : 0);

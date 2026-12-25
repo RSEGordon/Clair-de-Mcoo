@@ -157,6 +157,11 @@ public final class IrisAddonConfig {
     // ---- Migrated Phase 3: Block Display HDR bloom ----
     private static volatile boolean bloomEnabled = true;
     /** 是否为世界发光方块与 Voxy 远景小灯启用独立柔和光学光晕（与星芒开关分离）。 */
+    private static volatile boolean laserReflection = true;
+    private static volatile boolean laserRefraction = true;
+    private static volatile int laserMaxReflections = 12;
+    private static volatile float laserSpread = 1f;
+    private static volatile float laserHaloStrength = 1f;
     private static volatile float laserCoreIntensity = DEFAULT_LASER_CORE;
     private static volatile boolean bloomLaserHaloEnabled = true;
     private static volatile boolean bloomWorldBlockHaloEnabled = true;
@@ -430,6 +435,17 @@ public final class IrisAddonConfig {
     public static void setFireworkHaloEnabled(boolean value) { fireworkHaloEnabled = value; }
     public static void setFireworkStarsEnabled(boolean value) { fireworkStarsEnabled = value; }
     public static boolean fireworksEnabled() { return fireworkHaloEnabled || fireworkStarsEnabled; }
+
+    public static boolean laserReflection() { return laserReflection; }
+    public static void setLaserReflection(boolean value) { laserReflection = value; }
+    public static boolean laserRefraction() { return laserRefraction; }
+    public static void setLaserRefraction(boolean value) { laserRefraction = value; }
+    public static int laserMaxReflections() { return laserMaxReflections; }
+    public static void setLaserMaxReflections(int value) { laserMaxReflections = Math.clamp(value, 0, 64); }
+    public static float laserSpread() { return laserSpread; }
+    public static void setLaserSpread(float value) { laserSpread = clamp(value, 0f, 3f, 1f); }
+    public static float laserHaloStrength() { return laserHaloStrength; }
+    public static void setLaserHaloStrength(float value) { laserHaloStrength = clamp(value, .1f, 3f, 1f); }
 
     public static float laserCoreIntensity() {
         return laserCoreIntensity;
@@ -1142,6 +1158,12 @@ public final class IrisAddonConfig {
 
     private static void readBloomAndFireworks(Map<String, String> values) {
         bloomEnabled = parseBoolean(values.get(KEY_BLOOM_ENABLED), true);
+        // Inherit the previous shared optics switches when upgrading a 4.0.10 config.
+        setLaserReflection(parseBoolean(values.get("laser.reflection"), reflection));
+        setLaserRefraction(parseBoolean(values.get("laser.refraction"), beamRefractionEnabled));
+        setLaserMaxReflections(Math.round(clamp(parseFloat(values.get("laser.maxReflections"), 12f), 0f, 64f, 12f)));
+        setLaserSpread(parseFloat(values.get("laser.spread"), 1f));
+        setLaserHaloStrength(parseFloat(values.get("laser.haloStrength"), 1f));
         setLaserCoreIntensity(parseFloat(values.get(KEY_LASER_CORE), DEFAULT_LASER_CORE));
         bloomLaserHaloEnabled = parseBoolean(values.get(KEY_BLOOM_LASER_HALO), true);
         bloomWorldBlockHaloEnabled = parseBoolean(values.get(KEY_BLOOM_WORLD_BLOCK_HALO), true);
@@ -1215,6 +1237,11 @@ public final class IrisAddonConfig {
         out.append(KEY_BEAM_ENABLED).append('=').append(beamEnabled).append('\n');
         out.append(KEY_BEAM_OCCLUSION_MODE).append('=').append(beamOcclusionGpu ? "gpu" : "cpu").append('\n');
         out.append(KEY_BEAM_GRID_SIZE).append('=').append(beamGridSize).append('\n');
+        out.append("laser.reflection=").append(laserReflection).append('\n');
+        out.append("laser.refraction=").append(laserRefraction).append('\n');
+        out.append("laser.maxReflections=").append(laserMaxReflections).append('\n');
+        out.append("laser.spread=").append(laserSpread).append('\n');
+        out.append("laser.haloStrength=").append(laserHaloStrength).append('\n');
         out.append(KEY_LASER_CORE).append('=').append(laserCoreIntensity).append('\n');
         out.append(KEY_BEAM_INTENSITY).append('=').append(beamIntensity).append('\n');
         out.append(KEY_BEAM_EDGE_SHARPNESS).append('=').append(beamEdgeSharpness).append('\n');

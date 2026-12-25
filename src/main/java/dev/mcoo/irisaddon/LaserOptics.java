@@ -12,16 +12,24 @@ import java.util.List;
 /** Trace the axis of a narrow shaft. Each branch spends the original range and power budget. */
 final class LaserOptics {
     private static final double EPS = 1e-5;
-    private static final int MAX_SEGMENTS = 32;
+    // Bound the whole tree separately from reflections along an individual path.
+    private static final int MAX_SEGMENTS = 128;
     private static final float MIN_POWER = .008f;
-    private final IdentityHashMap<VolumetricBeam, Float> starts = new IdentityHashMap<>();
+    // Both halves share exactly the same point and tangent, including at large world coordinates.
+    record Joint(Vec3 point, Vec3 inward, Vec3 tangent) {}
+    static final class Shaft {
+        final float radius;
+        Joint start, end;
+        Shaft(float radius) { this.radius = radius; }
+    }
+    private final IdentityHashMap<VolumetricBeam, Shaft> shafts = new IdentityHashMap<>();
     private final double[] micro = new double[4];
     private int remaining;
 
-    void beginFrame() { starts.clear(); }
+    void beginFrame() { shafts.clear(); }
 
     // A traced segment uses a conservative cylinder for rasterization, then narrows it in the shader.
-    float startRadius(VolumetricBeam beam) { return starts.getOrDefault(beam, 0f); }
+    Shaft shaft(VolumetricBeam beam) { return shafts.get(beam); }
 
     void trace(VolumetricBeam source, ClientLevel level, GpuVoxelGrid grid,
                EntityModelShadowPass entities, List<VolumetricBeam> result) {
@@ -87,7 +95,7 @@ final class LaserOptics {
 
     private void follow(VolumetricBeam src, ClientLevel level, GpuVoxelGrid grid,
                         EntityModelShadowPass entities, List<VolumetricBeam> out,
-                        Vec3 p, Vec3 d, int medium, int depth, double path, float power,
+                        Vec3 p, Vec3 d, int medium, int reflections, double path, float power,
                         Vector3f rgb, float radius, float spread) {
         double range = src.range() - path;
         if (range < EPS || power < MIN_POWER || remaining <= 0) return;
@@ -110,14 +118,16 @@ final class LaserOptics {
                 hit = null;
             }
         }
-        starts.put(segment, radius);
+        Shaft shaft = new Shaft(radius);
+        shafts.put(segment, shaft);
         out.add(segment);
         remaining--;
-        if (hit == null || depth >= DynamicOpticalRayPass.MAX_BOUNCES || remaining == 0) return;
+        if (hit == null || remaining == 0) return;
+        boolean canBounce = reflections < IrisAddonConfig.laserMaxReflections();
 
         Vec3 n = hit.normal;
         if (hit.code == 1) {
-            if (!IrisAddonConfig.reflection()) return;
+            if (!canBounce || !IrisAddonConfig.laserReflection()) return;
             var state = level.getBlockState(hit.cell);
             var spec = BeamRefractionHelper.specularProps(state.getBlock());
             float energy = !IrisAddonConfig.pbr() || IrisAddonConfig.fallback() ? spec.reflectivity() : 0;
@@ -133,20 +143,20 @@ final class LaserOptics {
                 roughness = mat.roughness();
             }
             if (energy <= 0) return;
-            float slope = Math.min(.004f, spread + .012f * roughness);
+            float slope = Math.min(.004f, spread + .012f * roughness * IrisAddonConfig.laserSpread());
             follow(src,level,grid,entities,out,end,d.subtract(n.scale(2*d.dot(n))).normalize(),medium,
-                    depth+1,travelled,power*energy,new Vector3f(rgb).mul(tint),endRadius,slope);
+                    reflections+1,travelled,power*energy,new Vector3f(rgb).mul(tint),endRadius,slope);
             return;
         }
 
-        boolean bend = IrisAddonConfig.beamRefractionEnabled();
+        boolean bend = IrisAddonConfig.laserRefraction();
         double n1 = index(medium), n2 = index(hit.code);
         double cos = Math.clamp(-d.dot(n),0,1);
         double eta = n1/n2;
         double k = RayMath.transmittedCosSquared(n1, n2, cos);
         boolean tir = bend && n1 > n2 && k <= 0;
         double cosT = Math.sqrt(Math.max(0,k));
-        double reflected = tir ? 1 : IrisAddonConfig.reflection() && n1 != n2
+        double reflected = tir ? 1 : IrisAddonConfig.laserReflection() && n1 != n2
                 ? RayMath.fresnel(n1,n2,cos,cosT) : 0;
         if (!tir && reflected < 1) {
             Vec3 transmitted = bend && n1 != n2
@@ -156,12 +166,20 @@ final class LaserOptics {
                 float[] dye = BeamRefractionHelper.dyeRgb(hit.code);
                 color.mul(dye[0],dye[1],dye[2]);
             }
-            follow(src,level,grid,entities,out,end,transmitted,hit.code,depth+1,travelled,
+            follow(src,level,grid,entities,out,end,transmitted,hit.code,reflections,travelled,
                     power*(float)(1-reflected),color,endRadius,spread);
         }
-        if (reflected > 0) {
-            follow(src,level,grid,entities,out,end,d.add(n.scale(2*cos)).normalize(),medium,depth+1,
+        // TIR retains full power. At the limit terminate it, never transmit through the surface.
+        if (canBounce && reflected > 0) {
+            int child = out.size();
+            follow(src,level,grid,entities,out,end,d.add(n.scale(2*cos)).normalize(),medium,reflections+1,
                     travelled,power*(float)reflected,rgb,endRadius,spread);
+            // Only join a real TIR pair. A split Fresnel branch must not trim the transmitted shaft.
+            if (tir && out.size() > child) {
+                Joint joint = new Joint(end, n, d.add(n.scale(cos)).normalize());
+                shaft.end = joint;
+                shafts.get(out.get(child)).start = joint;
+            }
         }
     }
 }

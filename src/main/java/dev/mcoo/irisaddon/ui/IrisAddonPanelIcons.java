@@ -11,6 +11,7 @@ final class IrisAddonPanelIcons {
     static final IconKey ADVANCED = IconKey.of("clair_de_mcoo:advanced");
     static final IconKey GROUND = IconKey.of("clair_de_mcoo:ground");
     static final IconKey RADIANCE = IconKey.of("clair_de_mcoo:radiance");
+    static final IconKey LASER = IconKey.of("clair_de_mcoo:laser");
     static final IconKey BEAM = IconKey.of("clair_de_mcoo:beam");
     static final IconKey BLOOM = IconKey.of("clair_de_mcoo:bloom");
     static final IconKey STARBURST = IconKey.of("clair_de_mcoo:starburst");
@@ -26,6 +27,15 @@ final class IrisAddonPanelIcons {
         if (registered) {
             return;
         }
+        IconRegistry.register(LASER, IconSpec.ofStrings(
+                ".....#..",
+                "....###.",
+                ".....#..",
+                "....#...",
+                ".#.#....",
+                "..#.....",
+                ".###....",
+                "##......"));
         IconRegistry.register(ADVANCED, IconSpec.ofStrings(
                 "..##....",
                 "########",

@@ -7,6 +7,7 @@ uniform bool uHdrCapture;
 uniform float uLaserBloomGain;
 uniform float uLaserCoreIntensity;
 uniform float uLaserStartRadius;
+uniform vec4 uStartSurface, uStartDivider, uEndSurface, uEndDivider;
 
 uniform sampler2D uSceneDepth;
 uniform sampler2D uFullDepth;
@@ -321,6 +322,18 @@ void sampleOccSmoothSurface(vec2 occUv, float axial, float shadowBias,
 }
 
 // Work in the radial plane to avoid subtracting two large squared distances.
+// At total reflection both cylinders stay inside the medium. The tangent plane
+// normal bisects their directions, assigning each half of the overlap to one leg.
+bool clipLaserHalfSpace(vec4 plane, vec3 ro, vec3 rd, bool exclusive, inout float lo, inout float hi) {
+    float origin = dot(plane.xyz, ro) + plane.w;
+    float slope = dot(plane.xyz, rd);
+    if (abs(slope) < 1e-8) return exclusive ? origin > 0.0 : origin >= 0.0;
+    float t = -origin / slope;
+    if (slope > 0.0) lo = max(lo, t);
+    else hi = min(hi, t);
+    return hi > lo;
+}
+
 bool intersectLaser(vec3 ro, vec3 rd, out float t0, out float t1) {
     vec3 q = ro - uApex;
     float z = dot(q, uAxis);
@@ -333,6 +346,16 @@ bool intersectLaser(vec3 ro, vec3 rd, out float t0, out float t1) {
         float a = -z / dz, b = (uConeLen - z) / dz;
         t0 = max(t0, min(a, b));
         t1 = max(a, b);
+    }
+    if (uLaserStartRadius > 0.0) {
+        if (dot(uStartSurface.xyz, uStartSurface.xyz) > 0.0) {
+            if (!clipLaserHalfSpace(uStartSurface, ro, rd, false, t0, t1)) return false;
+            if (!clipLaserHalfSpace(uStartDivider, ro, rd, false, t0, t1)) return false;
+        }
+        if (dot(uEndSurface.xyz, uEndSurface.xyz) > 0.0) {
+            if (!clipLaserHalfSpace(uEndSurface, ro, rd, false, t0, t1)) return false;
+            if (!clipLaserHalfSpace(-uEndDivider, ro, rd, true, t0, t1)) return false;
+        }
     }
     vec2 o = vec2(dot(q, uSide), dot(q, uSide2));
     vec2 d = vec2(dot(rd, uSide), dot(rd, uSide2));
@@ -659,7 +682,7 @@ void main() {
         vec3 p = camOrigin + t * rayDir;
         vec3 rel = p - uApex;
         float axial = dot(rel, uAxis);
-        if (axial < axialMin + 1.0e-4) {
+        if (!laser && axial < axialMin + 1.0e-4) {
             continue;
         }
         vec3 perp = rel - uAxis * axial;

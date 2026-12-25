@@ -80,7 +80,8 @@ public final class IrisAddonPanelScreen extends Screen {
     private static final int PAGE_STARBURST = 3;
     private static final int PAGE_FLYME = 4;
     private static final int PAGE_GROUND = 5;
-    private static final int PAGE_ABOUT = 6;
+    private static final int PAGE_LASER = 6;
+    private static final int PAGE_ABOUT = 7;
 
     private static final float[] RESOLUTION_VALUES = {0.25f, 0.50f, 0.75f, 1.00f};
 
@@ -95,6 +96,7 @@ public final class IrisAddonPanelScreen extends Screen {
     private OreBox starburstPage;
     private OreBox flymePage;
     private OreBox groundPage;
+    private OreBox laserPage;
     private OreBox aboutPage;
     private OreBox currentPage;
     private OreLabel statusLabel;
@@ -308,6 +310,7 @@ public final class IrisAddonPanelScreen extends Screen {
         this.starburstPage = starburstPage(context);
         this.flymePage = flymePage(context);
         this.groundPage = groundPage(context);
+        this.laserPage = laserPage(context);
         this.aboutPage = aboutPage(context);
         this.currentPage = pageFor(this.page);
         this.root.addChild(this.currentPage);
@@ -372,6 +375,7 @@ public final class IrisAddonPanelScreen extends Screen {
                 OreTabs.Tab.of(new LiteralText("星芒"), IrisAddonPanelIcons.STARBURST),
                 OreTabs.Tab.of(new LiteralText("飞机"), IrisAddonPanelIcons.PLANE),
                 OreTabs.Tab.of(new LiteralText("地面"), IrisAddonPanelIcons.GROUND),
+                OreTabs.Tab.of(new LiteralText("激光"), IrisAddonPanelIcons.LASER),
                 OreTabs.Tab.of(new LiteralText("关于"), IrisAddonPanelIcons.INFO));
         this.tabs = new OreTabs(context, OreTabs.TabPlacement.TOP, items);
         this.tabs.setSizing(OreTabs.TabSizing.EQUAL);
@@ -415,6 +419,7 @@ public final class IrisAddonPanelScreen extends Screen {
             case PAGE_STARBURST -> this.starburstPage;
             case PAGE_FLYME -> this.flymePage;
             case PAGE_GROUND -> this.groundPage;
+            case PAGE_LASER -> this.laserPage;
             case PAGE_ABOUT -> this.aboutPage;
             default -> this.beamPage;
         };
@@ -550,9 +555,31 @@ public final class IrisAddonPanelScreen extends Screen {
     // 2. 光晕
     // ------------------------------------------------------------------
 
+    private OreBox laserPage(ComponentContext context) {
+        OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
+        body.addChild(sectionHeader(context, "激光亮芯与光晕"));
+        body.addChild(sliderRow(context, "光芯亮度：", .1f, 3f,
+                IrisAddonConfig::laserCoreIntensity, IrisAddonConfig::setLaserCoreIntensity, IrisAddonPanelScreen::percent));
+        body.addChild(toggleRow(context, "激光光晕",
+                IrisAddonConfig::bloomLaserHaloEnabled, IrisAddonConfig::setBloomLaserHaloEnabled));
+        body.addChild(sliderRow(context, "光晕强度倍率：", .1f, 3f,
+                IrisAddonConfig::laserHaloStrength, IrisAddonConfig::setLaserHaloStrength, IrisAddonPanelScreen::percent));
+        body.addChild(sectionHeader(context, "激光光路"));
+        body.addChild(togglePair(context, "镜面反射", IrisAddonConfig::laserReflection, IrisAddonConfig::setLaserReflection,
+                "折射与全反射", IrisAddonConfig::laserRefraction, IrisAddonConfig::setLaserRefraction));
+        body.addChild(sliderRow(context, "最大反射次数：", 0f, 64f,
+                () -> (float) IrisAddonConfig.laserMaxReflections(),
+                value -> IrisAddonConfig.setLaserMaxReflections(Math.round(value)), IrisAddonPanelScreen::integer));
+        body.addChild(sliderRow(context, "镜面反射展宽：", 0f, 3f,
+                IrisAddonConfig::laserSpread, IrisAddonConfig::setLaserSpread, IrisAddonPanelScreen::percent));
+        body.addChild(noteRow(context, "每条光路单独计次。全反射计入上限，透射不计次。"));
+        body.addChild(noteRow(context, "射程由灯具控制。展宽设为 0% 时，反射光束保持等宽。"));
+        return pageWithFooter(context, body);
+    }
+
     private OreBox bloomPage(ComponentContext context) {
         OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
-        body.addChild(sectionHeader(context, "HDR 辉光与激光"));
+        body.addChild(sectionHeader(context, "HDR 辉光"));
         body.addChild(toggleRow(context, "Block Display 光晕开关",
                 IrisAddonConfig::bloomEnabled, IrisAddonConfig::setBloomEnabled));
         body.addChild(sliderRow(context, "最低触发亮度：", 0f, 15f,
@@ -568,12 +595,7 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::bloomGamma, IrisAddonConfig::setBloomGamma,
                 IrisAddonPanelScreen::decimal));
         body.addChild(resolutionRow(context));
-        body.addChild(sliderRow(context, "激光光芯亮度：", 0.10f, 3.00f,
-                IrisAddonConfig::laserCoreIntensity, IrisAddonConfig::setLaserCoreIntensity,
-                IrisAddonPanelScreen::percent));
-        body.addChild(togglePair(context, "激光光晕",
-                IrisAddonConfig::bloomLaserHaloEnabled, IrisAddonConfig::setBloomLaserHaloEnabled,
-                "烟花光晕",
+        body.addChild(toggleRow(context, "烟花光晕",
                 IrisAddonConfig::fireworkHaloEnabled, IrisAddonConfig::setFireworkHaloEnabled));
         body.addChild(toggleRow(context, "世界/Voxy 方块光晕",
                 IrisAddonConfig::bloomWorldBlockHaloEnabled, IrisAddonConfig::setBloomWorldBlockHaloEnabled));

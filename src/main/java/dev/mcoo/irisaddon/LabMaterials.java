@@ -56,7 +56,8 @@ final class LabMaterials {
     }
 
     static void beginFrame() {
-        if (!IrisAddonConfig.pbr() || !IrisAddonConfig.reflection()) {
+        if (!IrisAddonConfig.pbr()
+                || (!IrisAddonConfig.reflection() && !IrisAddonConfig.laserReflection())) {
             if (models != null) reset();
             return;
         }

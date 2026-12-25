@@ -31,6 +31,22 @@ flyme.headlightSteeringAngle=8.0
 | `optics.pbr` | `true` | LabPBR material decoding |
 | `optics.beamMirror` | `true` | PBR beam reflections on supported packs |
 
+## Lasers
+
+For a sharper line, lower the halo strength before increasing the core. To narrow reflected beams without dimming the source, set spread to zero.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `beam.laserCoreIntensity` | 1.5 | Core brightness, 0.1–3 |
+| `bloom.laserHaloEnabled` | true | Toggle the halo independently of display bloom |
+| `laser.haloStrength` | 1 | Multiplier on global bloom strength, 0.1–3 |
+| `laser.reflection` | `optics.reflection` | Mirror and Fresnel reflections |
+| `laser.refraction` | `beam.refractionEnabled` | Bending and total internal reflection in glass or water |
+| `laser.maxReflections` | 12 | 0–64 per path, including total internal reflection. Transmission costs no bounce. |
+| `laser.spread` | 1 | Extra divergence after surface reflection, 0–3 |
+
+Missing reflection and refraction keys inherit the corresponding beam settings on load. Explicit values are independent. Range, remaining energy and a 128-segment budget shared by all branches of each laser can end a path early.
+
 ## Bloom and starbursts
 
 | Key | Default | Effect |

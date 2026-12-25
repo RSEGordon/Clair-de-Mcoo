@@ -90,6 +90,11 @@ public final class BloomCompositePass {
      * @param height mainRenderTarget 高度
      */
     public boolean render(IrisRenderTargets targets, int width, int height) {
+        return targets != null && render(targets, width, height,
+                IrisAddonConfig.bloomEnabled() || targets.laserMaskReady, HdrPhotoFrame.bloom() != null);
+    }
+
+    boolean render(IrisRenderTargets targets, int width, int height, boolean screen, boolean photo) {
         if (targets == null || width <= 0 || height <= 0 || !targets.isBloomAllocated()
                 || !ensureInitialized()) {
             return false;
@@ -121,8 +126,8 @@ public final class BloomCompositePass {
             GlStateManager._glUniform1i(uniformBloom1, 1);
             GlStateManager._glUniform1i(uniformBloom2, 2);
             GlStateManager._glBindVertexArray(vao);
-            if (IrisAddonConfig.bloomEnabled() || targets.laserMaskReady) GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
-            var bloom = HdrPhotoFrame.bloom();
+            if (screen) GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
+            var bloom = photo ? HdrPhotoFrame.bloom() : null;
             if (bloom != null) bloom.draw(uniformPhoto, 1, 3);
 
             if (!loggedFirstDraw) {

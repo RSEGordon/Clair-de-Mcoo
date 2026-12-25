@@ -45,7 +45,7 @@ def resolveOptionalJar = { String prop, List<String> candidates, String glob ->
     if (override != null && !override.toString().isBlank()) {
         def f = file(override)
         if (!f.isFile()) {
-            throw new GradleException("[mcoo-radiance] -P${prop}=${override} does not exist")
+            throw new GradleException("[clair_de_mcoo] -P${prop}=${override} does not exist")
         }
         return f
     }
@@ -95,27 +95,27 @@ dependencies {
 
     if (irisJar != null) {
         compileOnly files(irisJar)
-        logger.lifecycle("[mcoo-radiance] Iris compileOnly: ${irisJar}")
+        logger.lifecycle("[clair_de_mcoo] Iris compileOnly: ${irisJar}")
     } else {
-        logger.warn("[mcoo-radiance] Iris jar not found (-Piris_jar=<path> to override)")
+        logger.warn("[clair_de_mcoo] Iris jar not found (-Piris_jar=<path> to override)")
     }
     if (mcooLightsJar != null) {
         compileOnly files(mcooLightsJar)
-        logger.lifecycle("[mcoo-radiance] mcoo-lights-client compileOnly: ${mcooLightsJar}")
+        logger.lifecycle("[clair_de_mcoo] mcoo-lights-client compileOnly: ${mcooLightsJar}")
     } else {
-        logger.warn("[mcoo-radiance] mcoo-lights-client jar not found (-Pmcoo_lights_jar=<path>)")
+        logger.warn("[clair_de_mcoo] mcoo-lights-client jar not found (-Pmcoo_lights_jar=<path>)")
     }
     if (flymeJar != null) {
         compileOnly files(flymeJar)
-        logger.lifecycle("[mcoo-radiance] flymetothemcoo compileOnly: ${flymeJar}")
+        logger.lifecycle("[clair_de_mcoo] flymetothemcoo compileOnly: ${flymeJar}")
     } else {
-        logger.warn("[mcoo-radiance] flymetothemcoo jar not found (-Pflymetothemcoo_jar=<path>)")
+        logger.warn("[clair_de_mcoo] flymetothemcoo jar not found (-Pflymetothemcoo_jar=<path>)")
     }
     if (hioreJar != null) {
         compileOnly files(hioreJar)
-        logger.lifecycle("[mcoo-radiance] HiOre compileOnly: ${hioreJar}")
+        logger.lifecycle("[clair_de_mcoo] HiOre compileOnly: ${hioreJar}")
     } else {
-        logger.warn("[mcoo-radiance] HiOre jar not found (-Phiore_jar=<path>)")
+        logger.warn("[clair_de_mcoo] HiOre jar not found (-Phiore_jar=<path>)")
     }
 }
 
@@ -171,7 +171,7 @@ tasks.register('stageDevMods') {
                 into modsDir
                 rename { name }
             }
-            logger.lifecycle("[mcoo-radiance] run/mods <- ${name} (${jar})")
+            logger.lifecycle("[clair_de_mcoo] run/mods <- ${name} (${jar})")
         }
     }
 }

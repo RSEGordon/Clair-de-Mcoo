@@ -31,6 +31,22 @@ flyme.headlightSteeringAngle=8.0
 | `optics.pbr` | `true` | LabPBR 材质解码 |
 | `optics.beamMirror` | `true` | 兼容光影上的 PBR 光束倒影 |
 
+## 激光
+
+想让亮芯更清晰，先调低光晕强度，再酌情提高亮芯亮度。如果只有镜面反射后的光线太宽，可以把扩散倍率调到 0。
+
+| 配置键 | 默认值 | 作用 |
+| --- | --- | --- |
+| `beam.laserCoreIntensity` | 1.5 | 亮芯亮度，0.1–3 |
+| `bloom.laserHaloEnabled` | true | 单独开关激光光晕，独立于展示实体光晕 |
+| `laser.haloStrength` | 1 | 在全局光晕强度上再乘以这个倍率，0.1–3 |
+| `laser.reflection` | `optics.reflection` | 镜面反射与介质边界的菲涅耳反射 |
+| `laser.refraction` | `beam.refractionEnabled` | 水和玻璃中的折射与全反射 |
+| `laser.maxReflections` | 12 | 每条光路允许反射 0–64 次，全反射计次，透射不计次 |
+| `laser.spread` | 1 | 镜面反射后的额外扩散倍率，0–3 |
+
+加载配置时，缺少的激光反射、折射开关分别沿用对应的普通光束设置。写入后可以独立调整。每盏激光灯的所有分支共用 128 段光路，达到射程、能量过低或用完段数时都会提前结束。
+
 ## 光晕与星芒
 
 | 配置键 | 默认值 | 作用 |

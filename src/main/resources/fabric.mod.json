@@ -4,14 +4,14 @@
   "version": "${version}",
   "name": "Clair de Mcoo",
   "icon": "assets/clair_de_mcoo/icon.png",
-  "description": "Client-only Iris rendering add-on for mcoo-lights-client and flymetothemcoo: volumetric searchlight & aircraft landing-light cones with GPU 3D VoxelShape DDA shadows, Beacon multi-layer stained-glass mixing, deferred spotlight surface light, Block Display HDR bloom, camera aperture starbursts, and 3D ray-marched volumetric aircraft contrails, and PBR beam reflections on supported shaderpacks. Only active while an Iris shaderpack is in use.",
+  "description": "Client-side lighting for Iris shader packs. Adds volumetric beams, laser reflection and refraction, bloom, vehicle and aircraft effects, and HDR light layers for photography mods.",
   "authors": [
     "RSEGordon"
   ],
   "contact": {
-    "homepage": "https://github.com/RSEGordon/Mcoo-Radiance",
-    "sources": "https://github.com/RSEGordon/Mcoo-Radiance",
-    "issues": "https://github.com/RSEGordon/Mcoo-Radiance/issues"
+    "homepage": "https://github.com/RSEGordon/Clair-de-Mcoo",
+    "sources": "https://github.com/RSEGordon/Clair-de-Mcoo",
+    "issues": "https://github.com/RSEGordon/Clair-de-Mcoo/issues"
   },
   "license": "GPL-3.0-only",
   "environment": "client",

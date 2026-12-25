@@ -25,6 +25,14 @@ Clair de Mcoo 是 **Minecraft Java 26.2** 的客户端光影增强模组。开�
 
 **光影兼容性**　S15 夜间驾驶实测使用 Iris 1.11.2、Sodium 0.9.1、Complementary Unbound r5.10.1 和 Euphoria Patches 1.11.6。其他光影的测试范围见[实机记录](docs/verification-4.0.0.md)。PBR 光束倒影需要光影包提供法线和反射数据。
 
+## 激光与摄影
+
+![实机光路，从左至右为镜面反射、穿过玻璃时的折射、玻璃内的全反射](docs/images/laser-optics.jpg)
+
+上图使用 Mcoo Lights Client 26.12.30 和 [26.46.0 数据包](https://github.com/RSDPolarbear/Mcoo-Lights-Addition/releases/tag/v26.46.0)。让激光斜穿玻璃，能看到光线在进出玻璃时各拐一次。想拍右图的折返光路，就让光线从玻璃内部出发，贴着表面斜射。[调整亮芯、光晕和反射次数](docs/settings.md#激光)
+
+摄影模组可以通过 [HDR 摄影接口 v2](docs/hdr-photography-v2.md) 分别获取场景灯光、光晕和星芒的线性光照层，以及光源和可见度数据。曝光和 Log 编码由摄影端处理。
+
 ## 调整画面
 
 安装可选的 **HiOre 26.52.57 或更高版本**，即可边看画面边调参数。从 Mcoo Lights 或 FlyMe 面板左上角的 **☰** 选择 **Clair de Mcoo**，也可以在「选项 → 控制 → 按键绑定」中搜索「打开 Clair de Mcoo 面板」并分配按键。默认未绑定。

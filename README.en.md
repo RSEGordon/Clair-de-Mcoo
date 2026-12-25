@@ -25,6 +25,14 @@ Use **Java 25 or later**, **Fabric Loader 0.19.2 or later**, and builds of Iris 
 
 **Shader compatibility.** The S15 night drive was tested with Iris 1.11.2, Sodium 0.9.1, Complementary Unbound r5.10.1 and Euphoria Patches 1.11.6. See the [shader pack comparisons](docs/evidence/v4.0.0/packs.jpg) for earlier tests. PBR beam reflections require a shader pack that exposes surface normals and reflectivity.
 
+## Lasers and photography
+
+![In-game laser paths from left to right — mirror reflection, refraction through glass and total internal reflection](docs/images/laser-optics.jpg)
+
+With Mcoo Lights Client 26.12.30 and the [26.46.0 data pack](https://github.com/RSDPolarbear/Mcoo-Lights-Addition/releases/tag/v26.46.0), aim a laser through glass at an angle. Watch the beam bend at each face. To see it bounce inside the glass, start inside and aim almost parallel to the surface. [Tune the core, halo and reflection limit](docs/settings.en.md#lasers).
+
+For camera mods, [HDR API v2](docs/hdr-photography-v2.md) provides linear light layers for the scene, bloom and diffraction, plus light sources and visibility. The camera handles exposure and Log encoding.
+
 ## Adjust the look
 
 Install **HiOre 26.52.57 or later** for live controls. Open the **☰** menu in Mcoo Lights or FlyMe and select **Clair de Mcoo**. You can also assign a shortcut under **Options → Controls → Key Binds → Open Clair de Mcoo Panel**. The shortcut is unbound by default.

@@ -59,7 +59,9 @@ public final class IrisBloomRenderer {
     void renderCandidates(IrisRenderingPipeline pipeline, IrisRenderTargets renderTargets, GpuVoxelGrid voxelGrid) {
         if (pipeline == null || renderTargets == null) return;
         boolean hasLaser = renderTargets.laserMaskReady;
-        boolean includeDisplays = IrisAddonConfig.bloomEnabled() || (!hasLaser && HdrPhotoFrame.bloom() != null);
+        boolean screenDisplays = IrisAddonConfig.bloomEnabled();
+        boolean photo = HdrPhotoFrame.bloom() != null;
+        boolean includeDisplays = screenDisplays || photo;
         if (!includeDisplays && !hasLaser) return;
         boolean hasBlockDisplay = includeDisplays && !IrisBloomCollector.candidates().isEmpty()
                 && IrisBloomCollector.hasGeometry();
@@ -152,6 +154,13 @@ public final class IrisBloomRenderer {
         }
 
         try {
+            // Blur leaves the input mask intact. Draw the laser alone before adding
+            // photo-only displays, so neither output inherits the other's settings.
+            boolean separateLaser = hasLaser && !screenDisplays && (hasBlockDisplay || hasLampFaces);
+            if (separateLaser && (!blurPass.render(renderTargets)
+                    || !compositePass.render(renderTargets, mainTarget.width, mainTarget.height, true, false))) {
+                return;
+            }
             if ((hasBlockDisplay || hasLampFaces) && !maskRenderer.render(renderTargets, IrisBloomCollector.mesh(), meshFloatCount, vertexCount,
                     IrisLampFaceCollector.mesh(), IrisLampFaceCollector.meshFloatCount(),
                     IrisLampFaceCollector.vertexCount(),
@@ -163,7 +172,8 @@ public final class IrisBloomRenderer {
             if (!blurPass.render(renderTargets)) {
                 return;
             }
-            if (!compositePass.render(renderTargets, mainTarget.width, mainTarget.height)) {
+            if (!compositePass.render(renderTargets, mainTarget.width, mainTarget.height,
+                    screenDisplays || (hasLaser && !separateLaser), photo)) {
                 return;
             }
             int glError = IrisPipelineAccess.drainGlErrors();

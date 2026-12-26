@@ -51,19 +51,7 @@ bool nearTransmissiveBlock(vec3 p, vec3 rd) {
             || isTransmissiveCode(sampleWorldVoxel(p - vec3(0.0, eps, 0.0)));
 }
 
-float waterCaustics(vec3 worldPos) {
-    vec2 q = worldPos.xz * 0.75;
-    float t = uTime * 0.9;
-    q += 0.45 * vec2(
-            sin(q.y * 1.6 + t * 0.85 + q.x * 0.3),
-            sin(q.x * 1.4 - t * 0.7));
-    float a = sin(q.x * 2.6 + sin(q.y * 2.2 + t * 1.1));
-    float b = sin(q.y * 2.9 + sin(q.x * 2.4 - t * 0.9));
-    float c = sin((q.x + q.y) * 2.2 + t * 0.6);
-    float sum = a + b * 0.85 + c * 0.45;
-    float ridge = 1.0 - clamp(abs(sum) * 0.55, 0.0, 1.0);
-    return clamp(pow(clamp(ridge, 0.0, 1.0), 3.0), 0.0, 1.0);
-}
+#include "optics/water.glsl"
 
 void main() {
     int base = vSplatIndex * 2;

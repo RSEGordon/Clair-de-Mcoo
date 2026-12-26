@@ -133,39 +133,9 @@ float waterFraction(vec3 p, float verticalSpan) {
     return float(sampleWorldVoxel(p) == 19);
 }
 
-/**
- * 2-octave animated underwater light-curtain / Tyndall-wave modulation.
- * Returns 0.78 .. 1.35, world-anchored in XZ so it flows through the beam.
- */
-float waterCausticCurtain(vec3 worldPos) {
-    vec2 p = worldPos.xz * 0.55;
-    float t = uTime * 0.85;
-    float a = sin(p.x * 1.7 + sin(p.y * 1.3 + t) * 1.4 + t * 0.9);
-    float b = sin(p.y * 1.9 - sin(p.x * 1.1 - t * 0.7) * 1.2 - t * 1.1);
-    float c = sin((p.x + p.y) * 1.35 + t * 0.6
-            + sin(p.x * 0.8 - p.y * 0.9 + t) * 1.1);
-    float curtain = 0.5 + 0.5 * (0.48 * a + 0.32 * b + 0.20 * c);
-    return clamp(0.78 + 0.57 * smoothstep(0.15, 0.95, curtain), 0.78, 1.35);
-}
-
-/**
- * Animated underwater caustic web on riverbeds / sea floors (0..1).
- * Summed sine interference warped in world XZ and time.
- */
-float waterCaustics(vec3 worldPos) {
-    vec2 q = worldPos.xz * 0.75;
-    float t = uTime * 0.9;
-    q += 0.45 * vec2(
-            sin(q.y * 1.6 + t * 0.85 + q.x * 0.3),
-            sin(q.x * 1.4 - t * 0.7));
-    float a = sin(q.x * 2.6 + sin(q.y * 2.2 + t * 1.1));
-    float b = sin(q.y * 2.9 + sin(q.x * 2.4 - t * 0.9));
-    float c = sin((q.x + q.y) * 2.2 + t * 0.6);
-    float sum = a + b * 0.85 + c * 0.45;
-    // Sharp bright interference ridges (cellular caustic net lines).
-    float ridge = 1.0 - clamp(abs(sum) * 0.55, 0.0, 1.0);
-    return clamp(pow(clamp(ridge, 0.0, 1.0), 3.0), 0.0, 1.0);
-}
+#include "optics/water.glsl"
+#include "optics/attenuation.glsl"
+#include "beam/emitter.glsl"
 
 /**
  * Evaluate a single occlusion-map texel with texelFetch BEFORE any spatial
@@ -550,6 +520,7 @@ void main() {
 
     float axialMin = max(0.0, uAxialStart);
     float axialOrigin = max(0.0, uAxialOrigin);
+    bool editable = uEmitter.x > .5;
     vec3 rayDir;
     if (uMirrorPass != 0) {
         if (isSky || tScene < 0.35) discard;
@@ -559,13 +530,20 @@ void main() {
         rayDir = reflect(incident, n);
         camOrigin = pSurf + n * 0.025;
         tScene = 1.0e9;
+    } else if (editable) {
+        vec4 ray = uInvProj*vec4(ndcXY,0,1);
+        rayDir = normalize(mat3(uInvView)*ray.xyz);
     } else {
         rayDir = normalize(vCamRelPos - camOrigin);
     }
     float tEnter;
     float tExit;
-    bool laser = uTanHalf == 0.0;
-    if (laser) {
+    bool laser = !editable && uTanHalf == 0.0;
+    if (isPoint()) {
+        if (!sphereInterval(camOrigin,rayDir,tEnter,tExit)) discard;
+    } else if (isPanel()) {
+        if (!panelBounds(camOrigin,rayDir,tEnter,tExit)) discard;
+    } else if (laser) {
         if (!intersectLaser(camOrigin, rayDir, tEnter, tExit)) discard;
     } else if (!intersectCone(camOrigin, rayDir, axialMin, tEnter, tExit)) {
         discard;
@@ -625,7 +603,7 @@ void main() {
     // Distribute the same integration budget along the visible chord. More
     // samples near the lamp resolve the rapid change of shadow UV (1/axial).
     float span = tExit - tEnter;
-    float slope = dot(rayDir, uAxis);
+    float slope = isPoint() ? 0.0 : dot(rayDir, uAxis);
     // Clear-air backscatter is weaker when looking down the beam from the lamp.
     // Apply continuously along the chord, including beyond the footprint edge.
     float airScatter = (uMirrorPass != 0 || uBeamUnderwater != 0 || uGlassInterior != 0)
@@ -646,7 +624,7 @@ void main() {
     }
     float start = dot(camOrigin - uApex, uAxis) + slope * tEnter;
     float end = start + slope * span;
-    float ratio = sqrt((max(start, 0.0) + 1.0) / (max(end, 0.0) + 1.0));
+    float ratio = editable ? 1.0 : sqrt((max(start, 0.0) + 1.0) / (max(end, 0.0) + 1.0));
     float prev = tEnter;
     // FlyMe supplies the resolved primary/accent lamp RGB. Keep the warm core
     // and cool rim for white light without tinting user-selected colours twice.
@@ -655,23 +633,26 @@ void main() {
     float coloredLamp = smoothstep(0.08, 0.42, (sourcePeak - sourceLow) / max(sourcePeak, 1e-4));
     vec3 origin = camOrigin - uApex;
     vec4 left = vec4(1.0);
-    if (uHasOcclusion != 0) left = beamVisibility(origin + tEnter * rayDir, tScene - tEnter, false);
+    if (!editable && uHasOcclusion != 0) left = beamVisibility(origin + tEnter * rayDir, tScene - tEnter, false);
     vec3 accum = vec3(0.0);
     float tintedEnergy = 0.0;
 
     // Cluster near both ends when looking along the axis. A continuous
     // warp avoids a visible ring where a discrete sample mode would switch.
-    float cluster = smoothstep(0.15, 0.85, abs(slope));
-    const int intervals = BEAM_INTERVALS;
+    float cluster = isPoint() ? 0.0 : smoothstep(0.15, 0.85, abs(slope));
+    int intervals = editable ? 24 + 6*int(uPhotometry.w) : BEAM_INTERVALS;
+    if (isPanel()) intervals += min(int(ceil(span)),12*int(uPhotometry.w));
+    if (editable && uPhotometry.x<=0.0) intervals = 0;
+    float noise = fract(52.982*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
     for (int k = 0; k < intervals; k++) {
         float s = float(k + 1) / float(intervals);
         s = mix(s, smoothstep(0.0, 1.0, s), cluster);
         float next = k == intervals - 1 ? tExit : tEnter + span * (s * ratio / mix(1.0, ratio, s));
         float dt = next - prev;
-        float t = prev + 0.5 * dt;
+        float t = prev + (editable ? fract(noise+float(k)*.618034) : .5)*dt;
         vec3 tint = vec3(1.0);
         float occMask = smoothstep(0.0, contactDepth(), tScene - t);
-        if (uHasOcclusion != 0) {
+        if (!editable && uHasOcclusion != 0) {
             vec4 right = beamVisibility(origin + next * rayDir, tScene - next, false);
             vec4 integrated = intervalVisibility(origin, rayDir, tScene, prev, next, left, right);
             left = right;
@@ -682,17 +663,23 @@ void main() {
         if (occMask <= 0.0) continue;
         vec3 p = camOrigin + t * rayDir;
         vec3 rel = p - uApex;
-        float axial = dot(rel, uAxis);
-        if (!laser && axial < axialMin + 1.0e-4) {
-            continue;
-        }
-        vec3 perp = rel - uAxis * axial;
-        float maxR = beamRadius(axial);
-        float ux = dot(perp, uSide) / maxR;
-        float uy = dot(perp, uSide2) / (maxR * max(uAspectY, 0.25));
-        float rNorm = length(vec2(ux, uy));
-        if (rNorm >= 1.0) {
-            continue;
+        float axial, rNorm, maxR;
+        float immersed = 0.0;
+        if (editable) {
+            vec2 uv;
+            float travel;
+            vec3 incident;
+            if (!emitterCoords(rel,axial,rNorm,uv,travel,immersed,incident)) continue;
+            maxR = emitterRadius(axial);
+            tint = emitterShadow(uv,travel,immersed>0.0,false);
+            if (max(max(tint.r,tint.g),tint.b)<=.00001) continue;
+        } else {
+            axial = dot(rel,uAxis);
+            if (!laser && axial < axialMin + .0001) continue;
+            vec3 perp = rel-uAxis*axial;
+            maxR = beamRadius(axial);
+            rNorm = length(vec2(dot(perp,uSide),dot(perp,uSide2)/max(uAspectY,.25)))/maxR;
+            if (rNorm>=1.0) continue;
         }
 
         // ---- natural white -> cool rim, vivid stained-glass hues ----
@@ -707,7 +694,7 @@ void main() {
         tint *= uBaseColor;
 
         // ---- underwater volumetric scattering + animated caustic curtain ----
-        float water = waterFraction(p, abs(rayDir.y) * dt);
+        float water = immersed > 0.0 ? 1.0 : waterFraction(p, abs(rayDir.y) * dt);
         vec3 scatter = vec3(airScatter);
         // Distance budget is anchored at the lamp mouth plane (uAxialOrigin), NOT
         // at the extended cone-tail bound uAxialStart: otherwise the virtual tail
@@ -715,7 +702,8 @@ void main() {
         float distFromStart = max(axial - axialOrigin, 0.0);
         if (water > 0.0) {
             vec3 waterTint = mix(vec3(1.0), vec3(0.62, 0.94, 1.00), 0.45);
-            float boost = uWaterScatterBoost * exp(-0.032 * distFromStart) * waterCausticCurtain(p + uCamWorld);
+            float wetDistance = immersed > 0.0 ? immersed : distFromStart;
+            float boost = waterScattering(p, wetDistance);
             scatter = mix(scatter, waterTint * boost, water);
         }
 
@@ -736,13 +724,17 @@ void main() {
         float trueDist = uAxialPathOffset + distFromStart;
         float u = clamp(trueDist / max(uTotalRange, 1.0), 0.0, 1.0);
         float muzzleFade = (uApertureRadius > 0.0 || uAxialPathOffset > 0.01) ? 1.0 : smoothstep(0.0, 0.025, u);
-        float axialFalloff = laser ? 1.0 - smoothstep(0.98, 1.0, u) : muzzleFade * pow(1.0 - u, 1.55);
+        float axialFalloff = laser ? 1.0 - smoothstep(0.98, 1.0, u) : muzzleFade * beamFalloff(u);
 
         // Sectional flux normalisation using the effective elliptical radius:
         // a grazing stretched cone must not boost its own brightness.
         float effR = maxR * sqrt(max(uAspectY, 0.25));
         float spreadNorm = 1.0 / max(0.85, 0.55 + effR * 0.55);
 
+        // The editor's volume slider is a source multiplier. Shape affects
+        // the cross section above, never the extinction or exposure curve.
+        if (isPoint()) radial = 1.0;
+        if (editable) spreadNorm *= uPhotometry.x;
         vec3 sampleLight = tint * radial * axialFalloff * occMask * dt * spreadNorm * scatter;
         accum += sampleLight;
         // Weight glass by its visible contribution when a ray crosses a tint boundary.
@@ -775,7 +767,8 @@ void main() {
     vec3 beamOut = mix(1.0 - exp(-radiance), huePreserved, max(coloredLamp, glassShare)) * beamOpacity;
 
     if (uLaserBloomGain > 0.0) {
-        fragColor = vec4(beamOut * uLaserBloomGain, 0.0);
+        float threshold = editable ? smoothstep(.35,1.8,peak) : 1.0;
+        fragColor = vec4(beamOut * uLaserBloomGain * threshold, 0.0);
         return;
     }
 
@@ -801,70 +794,66 @@ void main() {
             && (uHasClipPlane2 == 0
                 || dot(pSurf, uClipPlane2.xyz) + uClipPlane2.w >= -0.22)) {
         vec3 relSurf = pSurf - uApex;
-        float axialSurf = dot(relSurf, uAxis);
-        if (axialSurf > axialMin + 0.08 && axialSurf < uConeLen + (uLaserStartRadius > 0.0 ? 0.02 : 0.0)) {
-            vec3 perpSurf = relSurf - uAxis * axialSurf;
-            float maxRSurf = beamRadius(axialSurf);
-            float uxSurf = dot(perpSurf, uSide) / maxRSurf;
-            float uySurf = dot(perpSurf, uSide2)
-                    / (maxRSurf * max(uAspectY, 0.25));
-            float rNormSurf = length(vec2(uxSurf, uySurf));
-            if (rNormSurf < 1.0) {
-                vec2 occUv = vec2(uxSurf, uySurf) * 0.5 + 0.5;
-                float shadowVis = 1.0;
-                vec3 spotTint = uBaseColor;
-                if (uHasOcclusion != 0) {
-                    // Voxel-sized tolerance: the lit wall/entity front sits at
-                    // axialSurf ~= occ.r, so bias the shadow test outward;
-                    // 4x4 Cubic B-Spline smooths both stained-glass colors and
-                    // cast shadows without any NO_CROSSING = 1e6 stair-stepping.
-                    float shadowBias = laser ? 0.04 : 0.85;
-                    vec3 rawTint;
-                    sampleOccSmoothSurface(occUv, axialSurf, shadowBias, shadowVis, rawTint);
-                    spotTint = rawTint * uBaseColor;
-                }
-
-                // Refracted/reflected wide-mouth beams illuminate the whole underwater
-                // footprint evenly using their parallel axis instead of a single point.
-                vec3 toLight = (uAxialPathOffset > 0.01)
-                        ? -uAxis
-                        : normalize(uWorldOriginCamRel - pSurf);
-                // On silhouette edges (e.g. small entities / player limbs) where
-                // 2x2 depth derivatives span a cliff, fall back to a gentle front-lit
-                // factor instead of dropping the whole pixel to black.
-                float ndotl = surfaceOk
-                        ? max(0.0, dot(nSurf, toLight))
-                        : (0.45 * shadowVis);
-                float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
-                // A focused centre over a broad feathered spill, independent of the fog rim.
-                float focus = exp(-rNormSurf * rNormSurf * mix(4.5, 2.8, edgeStart));
-                float rimSpot = (0.42 + 0.78 * focus)
-                        * (1.0 - smoothstep(0.24 * edgeStart, 1.0, rNormSurf));
-                if (!laser) {
-                    // A wide spill keeps the texture readable under a tighter center.
-                    float r = rNormSurf;
-                    float hot = exp(-r*r * (2.0 + 2.2*uProfile.y));
-                    float outer = 1.0 - smoothstep(0.46*uProfile.x, 1.0, r);
-                    rimSpot = (0.46 + (0.49 + 0.25*uProfile.y) * hot) * outer;
-                }
-                float trueSurfDist = uAxialPathOffset + max(axialSurf - axialOrigin, 0.0);
-                float uSurf = clamp(trueSurfDist / max(uTotalRange, 1.0), 0.0, 1.0);
-                float distAtten = (1.0 - smoothstep(0.0, 1.0, uSurf))
-                        / (1.0 + 0.0016 * trueSurfDist * trueSurfDist);
-                float spotEnergy = ndotl * rimSpot * distAtten * shadowVis * uBrightness;
-                if (laser) spotEnergy = ndotl * rimSpot * shadowVis * uBrightness * 2.0;
-                // ---- animated underwater caustics on riverbeds / sea floors ----
-                bool surfInWater = (uBeamUnderwater != 0)
-                        || (sampleWorldVoxel(pSurf + nSurf * 0.15) == 19);
-                if (surfInWater) {
-                    float causticWeb = 0.55 + 1.15 * waterCaustics(pSurf + uCamWorld);
-                    spotTint = mix(spotTint, spotTint * vec3(0.74, 0.96, 1.00), 0.50);
-                    spotEnergy *= 1.35 * causticWeb;
-                }
-                vec3 spotLight = spotTint * spotEnergy * uSurfaceLightIntensity;
-
-                litDelta = spotResponse(texture(uSceneColor, screenUv).rgb, spotLight, uHdrCapture);
+        float axialSurf, rNormSurf, travelSurf, wetPath;
+        vec2 occUv;
+        vec3 incident;
+        bool onBeam;
+        if (editable) {
+            onBeam = emitterCoords(relSurf,axialSurf,rNormSurf,occUv,travelSurf,wetPath,incident);
+        } else {
+            axialSurf = dot(relSurf,uAxis);
+            vec3 perp = relSurf-uAxis*axialSurf;
+            vec2 disk = vec2(dot(perp,uSide),dot(perp,uSide2)/max(uAspectY,.25))/beamRadius(axialSurf);
+            rNormSurf = length(disk);
+            onBeam = axialSurf>axialMin+.08 && axialSurf<uConeLen+(uLaserStartRadius>0.0?.02:0.0) && rNormSurf<1.0;
+            wetPath = 0.0;
+            occUv = disk*.5+.5;
+            incident = uAxialPathOffset>.01 ? uAxis : normalize(pSurf-uWorldOriginCamRel);
+        }
+        if (onBeam) {
+            float shadowVis = 1.0;
+            vec3 spotTint = uBaseColor;
+            if (editable) {
+                spotTint *= emitterShadow(occUv,travelSurf,wetPath>0.0,true);
+            } else if (uHasOcclusion != 0) {
+                vec3 rawTint;
+                sampleOccSmoothSurface(occUv,axialSurf,laser?.04:.85,shadowVis,rawTint);
+                spotTint *= rawTint;
             }
+            vec3 toLight = -incident;
+            float ndotl = surfaceOk
+                    ? max(0.0, dot(nSurf, toLight))
+                    : (0.45 * shadowVis);
+            float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
+            // A focused centre over a broad feathered spill, independent of the fog rim.
+            float focus = exp(-rNormSurf * rNormSurf * mix(4.5, 2.8, edgeStart));
+            float rimSpot = (0.42 + 0.78 * focus)
+                    * (1.0 - smoothstep(0.24 * edgeStart, 1.0, rNormSurf));
+            if (!laser) {
+                // A wide spill keeps the texture readable under a tighter center.
+                float r = rNormSurf;
+                float hot = exp(-r*r * (2.0 + 2.2*uProfile.y));
+                float outer = 1.0 - smoothstep(0.46*uProfile.x, 1.0, r);
+                rimSpot = (0.46 + (0.49 + 0.25*uProfile.y) * hot) * outer;
+            }
+            float trueSurfDist = uAxialPathOffset + max(axialSurf - axialOrigin, 0.0);
+            float uSurf = clamp(trueSurfDist / max(uTotalRange, 1.0), 0.0, 1.0);
+            float distAtten = (1.0 - smoothstep(0.0, 1.0, uSurf))
+                    / (1.0 + 0.0016 * trueSurfDist * trueSurfDist);
+            if (isPoint()) rimSpot = 1.0;
+            float spotEnergy = ndotl * rimSpot * distAtten * shadowVis * uBrightness;
+            if (laser) spotEnergy = ndotl * rimSpot * shadowVis * uBrightness * 2.0;
+            // ---- animated underwater caustics on riverbeds / sea floors ----
+            bool surfInWater = wetPath>0.0 || (uBeamUnderwater != 0)
+                    || (sampleWorldVoxel(pSurf + nSurf * 0.15) == 19);
+            if (surfInWater) {
+                float causticWeb = 0.55 + 1.15 * waterCaustics(pSurf + uCamWorld);
+                spotTint = mix(spotTint, spotTint * vec3(0.74, 0.96, 1.00), 0.50);
+                spotEnergy *= 1.35 * causticWeb;
+            }
+            vec3 spotLight = spotTint * spotEnergy * uSurfaceLightIntensity;
+
+            litDelta = spotResponse(texture(uSceneColor, screenUv).rgb, spotLight, uHdrCapture);
         }
     }
 

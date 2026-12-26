@@ -52,16 +52,8 @@ bool nearTransmissiveBlock(vec3 p, vec3 rd) {
             || isTransmissiveCode(sampleWorldVoxel(p - vec3(0.0, eps, 0.0)));
 }
 
-float waterCausticCurtain(vec3 worldPos) {
-    vec2 p = worldPos.xz * 0.55;
-    float t = uTime * 0.85;
-    float a = sin(p.x * 1.7 + sin(p.y * 1.3 + t) * 1.4 + t * 0.9);
-    float b = sin(p.y * 1.9 - sin(p.x * 1.1 - t * 0.7) * 1.2 - t * 1.1);
-    float c = sin((p.x + p.y) * 1.35 + t * 0.6
-            + sin(p.x * 0.8 - p.y * 0.9 + t) * 1.1);
-    float curtain = 0.5 + 0.5 * (0.48 * a + 0.32 * b + 0.20 * c);
-    return clamp(0.78 + 0.57 * smoothstep(0.15, 0.95, curtain), 0.78, 1.35);
-}
+#include "optics/water.glsl"
+#include "optics/attenuation.glsl"
 
 // Intersect the current view interval with o + t*d >= 0.
 bool clipPlane(float o, float d, inout float tMin, inout float tMax) {
@@ -181,18 +173,13 @@ void main() {
             feather *= smoothstep(0.0, max(1.5, r1 * 1.8), (1.0 - s) * segLen);
         }
         float axial = clamp(mix(axialStart, axialEnd, s), 0.0, 1.0);
-        float axialFalloff = pow(max(0.0, 1.0 - axial), 1.55)
-                * smoothstep(0.0, 0.025, axial);
-        if ((flags & 16) != 0)
-            axialFalloff = (1.0 - smoothstep(0.72, 1.0, axial)) / (1.0 + 3.0*axial*axial);
+        float axialFalloff = beamFalloff(axial) * smoothstep(0.0, 0.025, axial);
         float depthSoft = smoothstep(0.0, 0.35, tScene - t);
         float contribution = kernel * feather * axialFalloff * depthSoft;
         if (inWater) {
             vec3 p = camOrigin + rayDir * t;
             float waterDepth = waterDepthStart + s * segLen;
-            float waterExtinction = exp(-0.032 * waterDepth);
-            contribution *= waterExtinction * waterCausticCurtain(p + uCamWorld)
-                    * uWaterScatterBoost;
+            contribution *= waterScattering(p, waterDepth);
         }
         accum += contribution;
     }

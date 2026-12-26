@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 public final class EditorPlugin implements IMixinConfigPlugin {
     public boolean shouldApplyMixin(String target, String mixin) {
         var loader = FabricLoader.getInstance();
-        // Uniform slots and the Flashback menu are version-specific.
+        // Voxel layout and the Flashback menu are version-specific.
         String version = loader.getModContainer("vector3")
                 .map(mod -> mod.getMetadata().getVersion().getFriendlyString()).orElse("");
         return (version.equals("1.4.1+mc26.2.r2") || version.equals("1.5.0+mc26.2.r1"))

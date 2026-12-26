@@ -43,6 +43,8 @@ public final class ClairHdrApiV2 {
     public interface Listener {
         /** Return null to skip this frame. Do not change GL state here. */
         Request request(int width, int height);
+        /** Opt in only if the consumer runs after the editor's normal light pass. */
+        default boolean afterEditorLights() { return false; }
         /** Consume synchronously, restoring any GL state you change before returning. */
         void onFrame(Frame frame);
     }

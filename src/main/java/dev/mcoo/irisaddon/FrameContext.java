@@ -17,6 +17,7 @@ final class FrameContext {
 
     static void begin() {
         // Clear last frame's candidates (no ghost beams / ghost bloom) and hot-reload config.
+        EditorOptics.clear();
         VolumetricBeamCollector.beginFrame();
         UnderglowPass.clear();
         IrisBloomCollector.beginFrame();
@@ -45,6 +46,7 @@ final class FrameContext {
     }
 
     static void reset() {
+        EditorOptics.clear();
         clearTransient();
         IrisGroundEffectsCollector.clear();
         VolumetricBeamCollector.forgetSearchlights();

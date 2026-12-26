@@ -4,6 +4,7 @@ layout(location = 0) in vec3 aPos;
 uniform mat4 uViewProj;
 uniform vec3 uApex;
 uniform float uTanHalf;
+uniform vec4 uEmitter;
 
 // A closed box bounds the parallel beam. The fragment shader clips to the exact cylinder.
 const int boxIndices[36] = int[36](
@@ -32,7 +33,7 @@ void main() {
         }
         return;
     }
-    if (uMirrorPass != 0) {
+    if (uMirrorPass != 0 || uEmitter.x > 0.5) {
         // Clockwise fullscreen triangle, front faces are culled.
         vec2 uv = vec2(gl_VertexID & 2, (gl_VertexID << 1) & 2);
         gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);

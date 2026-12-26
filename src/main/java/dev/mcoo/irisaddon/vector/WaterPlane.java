@@ -1,0 +1,50 @@
+package dev.mcoo.irisaddon.vector;
+
+import ml.mypals.vectorthree.core.light.Light;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.world.phys.Vec3;
+
+/** Find an actual level water surface for a downward, nearly parallel area beam.
+ * The visibility shader checks each individual ray, so banks are still dry. */
+final class WaterPlane {
+    private WaterPlane() {}
+
+    static float drop(ClientLevel level, Light light) {
+        Vec3 d = light.direction();
+        if (level == null || d.y > -.1 || light.radius() > .1 * light.areaReach()) return 0;
+        Vec3 right = d.cross(new Vec3(0, 1, 0));
+        right = right.lengthSqr() < 1e-6 ? new Vec3(1, 0, 0) : right.normalize();
+        Vec3 up = right.cross(d).normalize();
+        Vec3 source = light.position();
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int bottom = (int)Math.floor(source.y + light.areaReach() * d.y);
+        // Sample the face, not the viewer's fluid or the dimension's sea level.
+        for (int y = (int)Math.floor(source.y); y >= bottom; --y) {
+            double t = (source.y - y - .5) / -d.y;
+            double x = source.x + d.x * t, z = source.z + d.z * t;
+            pos.set(x, y, z);
+            if (!level.hasChunkAt(pos)) continue;
+            var fluid = level.getFluidState(pos);
+            if (!fluid.is(FluidTags.WATER)) continue;
+            double depth = source.y - y - fluid.getOwnHeight();
+            if (depth <= .5 + Math.abs(up.y) * light.areaHeight() * .5
+                    || depth >= -d.y * light.areaReach()) return 0;
+            // Reject isolated waterlogged blocks and non-planar patches.
+            int matches = 0;
+            for (int i = 0; i < 4; ++i) {
+                Vec3 axis = i < 2 ? right : up;
+                double offset = (i % 2 == 0 ? .35 : -.35) * (i < 2 ? light.areaWidth() : light.areaHeight());
+                double along = (depth + offset * axis.y) / -d.y;
+                pos.set(source.x + offset * axis.x + d.x * along, y, source.z + offset * axis.z + d.z * along);
+                if (!level.hasChunkAt(pos)) continue;
+                var water = level.getFluidState(pos);
+                if (water.is(FluidTags.WATER) && Math.abs(water.getOwnHeight() - fluid.getOwnHeight()) < .05
+                        && !level.getFluidState(pos.above()).is(FluidTags.WATER)) ++matches;
+            }
+            return matches >= 2 ? (float)depth : 0;
+        }
+        return 0;
+    }
+}

@@ -33,6 +33,17 @@ public final class EditorRadiance {
             }
             """;
 
+    public static boolean deferred() { return HdrPhotoFrame.deferred(); }
+
+    /** Publish the linear layer once, with the same light buffers as the preview. */
+    public static void deliver(RenderTarget surface, RenderTarget fog) {
+        try {
+            add(surface, fog);
+        } finally {
+            if (deferred()) HdrPhotoFrame.finish();
+        }
+    }
+
     public static void add(RenderTarget surface, RenderTarget fog) {
         var scene = HdrPhotoFrame.scene();
         if (scene == null || scene.framebuffer() == 0 || surface == null) return;

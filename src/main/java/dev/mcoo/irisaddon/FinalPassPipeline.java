@@ -43,13 +43,8 @@ final class FinalPassPipeline {
         } finally {
             IrisPipelineAccess.popClipControl(savedClipDepthMode);
             try {
-                if (HdrPhotoFrame.scene() != null) EditorOptics.capture.run();
-            } catch (RuntimeException | LinkageError error) {
-                logFailure("Vector3 HDR capture", error);
-            } finally {
-                try { HdrPhotoFrame.finish(); }
-                finally { PassTimings.mark(9); }
-            }
+                if (!HdrPhotoFrame.deferred()) HdrPhotoFrame.finish();
+            } finally { PassTimings.mark(9); }
         }
     }
 
@@ -165,6 +160,7 @@ final class FinalPassPipeline {
 
     void destroy() {
         PassTimings.destroy();
+        HdrPhotoFrame.discard();
         EditorRadiance.destroy();
         GpuVoxelGrid.invalidateAll();
         beams.destroy();

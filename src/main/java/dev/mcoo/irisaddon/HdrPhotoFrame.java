@@ -18,6 +18,16 @@ final class HdrPhotoFrame {
     HdrLightCapture visibility;
     final List<Source> sources = new ArrayList<>();
     boolean wantsSources;
+    private boolean afterLights;
+    static boolean deferred() { return current != null && current.afterLights; }
+
+    // A detached view or interrupted render may skip the normal screen pass.
+    // Never deliver textures from an abandoned frame to a later camera sample.
+    static void discard() {
+        var previous = current;
+        current = null;
+        if (previous != null) previous.release();
+    }
 
     private HdrPhotoFrame(int w, int h) { width = w; height = h; }
     static HdrPhotoFrame current() { return current; }
@@ -33,6 +43,7 @@ final class HdrPhotoFrame {
     }
 
     static void begin(int w, int h) {
+        discard();
         if (w <= 0 || h <= 0 || listeners.isEmpty()) return;
         HdrPhotoFrame frame = null;
         for (Listener listener : listeners) {
@@ -50,6 +61,8 @@ final class HdrPhotoFrame {
         }
         if (frame == null) return;
         try {
+            frame.afterLights = EditorOptics.editorInstalled && frame.subscriptions.stream()
+                    .allMatch(s -> s.listener().afterEditorLights());
             frame.prepare();
             current = frame;
         } catch (Throwable error) {

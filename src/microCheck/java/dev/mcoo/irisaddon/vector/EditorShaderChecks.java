@@ -1,27 +1,37 @@
 package dev.mcoo.irisaddon.vector;
 
+import dev.mcoo.irisaddon.graphics.ShaderSource;
 import java.nio.charset.StandardCharsets;
 import java.util.zip.ZipFile;
 
-/** Verify the optional dependency's actual shaders, including native fallback. */
+/** Check the shipped voxel decoder and the native programs that consume its atlas. */
 public final class EditorShaderChecks {
+    private static void check(String source, String... expected) {
+        if (source.contains("#include") || source.indexOf("void main()") != source.lastIndexOf("void main()"))
+            throw new AssertionError("Unresolved or duplicate shader stage");
+        for (String token : expected) if (!source.contains(token)) throw new AssertionError(token);
+    }
+
     public static void main(String[] args) throws Exception {
         try (var jar = new ZipFile(args[0])) {
-            for (String pass : new String[]{"surface", "shadow", "volume"}) {
-                var file = jar.getEntry("assets/vector3/shaders/post/light_" + pass + ".fsh");
-                String source;
-                try (var stream = jar.getInputStream(file)) {
-                    source = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
-                }
-                String patched = EditorShaders.inject(pass, source);
-                if (!patched.contains("vec3 clairLighting()") || !patched.contains("if (WorldX.w >= 1.0)")
-                        || !patched.contains("float clairField(") || !patched.endsWith(source.substring(source.indexOf("void main() {") + 13))
-                        || patched.indexOf("void main()") != patched.lastIndexOf("void main()")
-                        || EditorShaders.inject(pass, patched) != patched) throw new AssertionError(pass);
-                String changed = source.replace("vec4 WorldX;", "vec4 NewLayout;");
-                if (EditorShaders.inject(pass, changed) != changed) throw new AssertionError("layout " + pass);
+            var file = jar.getEntry("assets/vector3/shaders/include/light_voxel.glsl");
+            try (var stream = jar.getInputStream(file)) {
+                String source = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+                check(EditorShaders.visibility(source), "void main()", "voxelEntityDistance(surface, wet, bottom, light)",
+                        "clairWaterRay(origin, direction, range, result)", "packTint(tint), -t", "octDecode(vUV)",
+                        "140.0/255.0", "vec3(.9216)", "uClip != 2");
+                try {
+                    EditorShaders.visibility(source.replace("float voxelDistance(", "float unknown("));
+                    throw new AssertionError("Unknown layout accepted");
+                } catch (IllegalArgumentException expected) { }
             }
         }
-        System.out.println("Vector3 lighting kernels and native fallback checks passed");
+        check(ShaderSource.load("beam/volume.fsh"), "void main()", "emitterCoords(", "emitterShadow(",
+                "beamFalloff(u)", "waterScattering(p, wetDistance)",
+                "waterCausticCurtain(p + uCamWorld)", "waterCaustics(pSurf + uCamWorld)");
+        check(ShaderSource.load("optics/capsule.fsh"), "float waterCausticCurtain(",
+                "beamFalloff(axial)", "waterScattering(p, waterDepth)");
+        check(ShaderSource.load("optics/surface.fsh"), "float waterCaustics(");
+        System.out.println("Native beam shaders and Vector3 scene decoder checks passed");
     }
 }

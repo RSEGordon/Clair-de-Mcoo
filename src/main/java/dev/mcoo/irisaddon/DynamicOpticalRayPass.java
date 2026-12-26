@@ -521,7 +521,7 @@ public final class DynamicOpticalRayPass {
         int[] viewport = new int[4];
         GL11.glGetIntegerv(GL11.GL_VIEWPORT, viewport);
         boolean voxelReady = voxelGrid != null && voxelGrid.isReady();
-        float time = (float) ((System.nanoTime() - TIME_ORIGIN_NANOS) * 1.0e-9);
+        float time = EditorOptics.time(TIME_ORIGIN_NANOS);
         float camWorldX = (float) (eye.x - Math.floor(eye.x / 4096.0) * 4096.0);
         float camWorldY = (float) (eye.y - Math.floor(eye.y / 4096.0) * 4096.0);
         float camWorldZ = (float) (eye.z - Math.floor(eye.z / 4096.0) * 4096.0);

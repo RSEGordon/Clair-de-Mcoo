@@ -10,8 +10,11 @@ public final class ShaderSource {
 
     public static String load(String name) {
         String source = read(name);
-        String include = "#include \"optics/receiver.glsl\"";
-        return source.contains(include) ? source.replace(include, read("optics/receiver.glsl")) : source;
+        for (String part : new String[]{"beam/emitter.glsl", "optics/water.glsl", "optics/attenuation.glsl", "optics/receiver.glsl"}) {
+            String include = "#include \"" + part + "\"";
+            if (source.contains(include)) source = source.replace(include, read(part));
+        }
+        return source;
     }
 
     private static String read(String name) {

@@ -14,9 +14,14 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
+import com.mojang.blaze3d.opengl.GlBuffer;
+import ml.mypals.vectorthree.mc.light.VoxelWorld;
+import net.minecraft.client.Minecraft;
 import ml.mypals.vectorthree.core.light.Light;
 import net.fabricmc.loader.api.FabricLoader;
 import org.joml.Vector3f;
+import net.minecraft.world.phys.Vec3;
+import ml.mypals.vectorthree.core.light.VoxelLayout;
 import org.slf4j.LoggerFactory;
 
 /** Runs on the render thread. Never modifies the project's tracks or parent transforms. */
@@ -76,65 +81,79 @@ public final class EditorLights {
     }
 
     private static boolean active() {
-        return settings.enabled && EditorShaders.compatible() && Flashback.isInReplay() && Flashback.getReplayServer() != null;
+        return settings.enabled && Flashback.isInReplay() && Flashback.getReplayServer() != null;
     }
 
-    private static boolean water, clip, early, rendered;
+    private static boolean water, plants;
 
-    public static boolean capturing() { return early; }
-    public static boolean skipDuplicate() {
-        if (!rendered || early) return false;
-        rendered = false;
-        return true;
-    }
-
-    // One Mcoo's linear shutter closes before Vector3 normally draws the lights.
-    // Draw them once now, retaining Vector3's normal timing on all other frames.
-    public static void capture() {
-        rendered = false;
-        if (!active() || !ml.mypals.vectorthree.mc.light.LightRenderer.hasLights()) return;
-        var renderer = net.minecraft.client.Minecraft.getInstance().gameRenderer;
-        var camera = renderer.gameRenderState().levelRenderState.cameraRenderState;
-        if (camera == null || !renderer.mainCamera().isInitialized()) return;
-        early = true;
-        try {
-            ml.mypals.vectorthree.mc.vfx.ScreenVFXRenderer.captureDepth(
-                    dev.mcoo.irisaddon.IrisPipelineAccess.projection(), camera.projectionMatrix);
-            if (!ml.mypals.vectorthree.mc.vfx.effects.DepthOfFieldEffect.hasCapturedDepth()) return;
-            ml.mypals.vectorthree.mc.light.LightRenderer.render(renderer.mainRenderTarget(), null);
-            rendered = true;
-        } finally {
-            early = false;
-            ml.mypals.vectorthree.mc.vfx.effects.DepthOfFieldEffect.endFrame();
+    // Anchor the voxel cache at the lights, retaining offscreen emitters during a pan.
+    private static Vec3 shadowCenter(Vec3 eye, List<Light> lights) {
+        if (!active() || lights.isEmpty()) return eye;
+        Vec3 low = lights.getFirst().position(), high = low;
+        Vec3 focus = Vec3.ZERO;
+        for (Light l : lights) {
+            Vec3 p = l.position();
+            low = new Vec3(Math.min(low.x,p.x),Math.min(low.y,p.y),Math.min(low.z,p.z));
+            high = new Vec3(Math.max(high.x,p.x),Math.max(high.y,p.y),Math.max(high.z,p.z));
+            if (l.type() != Light.Type.POINT) {
+                double reach = l.type() == Light.Type.AREA ? l.areaReach() : l.radius();
+                p = p.add(l.direction().scale(reach * 0.5));
+            }
+            focus = focus.add(p);
         }
+        focus = focus.scale(1.0 / lights.size());
+        return new Vec3(anchor(eye.x, focus.x, low.x, high.x, VoxelLayout.GX),
+                anchor(eye.y, focus.y, low.y, high.y, VoxelLayout.GY),
+                anchor(eye.z, focus.z, low.z, high.z, VoxelLayout.GZ));
     }
 
-    public static void prepare() {
-        boolean needed = active() && settings.refraction && IrisAddonConfig.beamEnabled()
-                && dev.mcoo.irisaddon.IrisCompat.shadersActive();
-        if (needed != water) {
+    private static double anchor(double eye, double focus, double low, double high, int sections) {
+        // Allow for section rounding and the edges of a 64-block emitter.
+        double margin = sections * 8 - 48;
+        if (high - low > margin * 2) return eye;
+        return Math.clamp(focus, high - margin, low + margin);
+    }
+
+    public static void prepare(boolean enabled) {
+        boolean needed = enabled && settings.refraction;
+        if (needed != water || enabled != plants) {
+            plants = enabled;
             water = needed;
-            ml.mypals.vectorthree.mc.light.VoxelWorld.clear();
+            VoxelWorld.clear();
         }
-        clip = false;
     }
 
+    public static boolean plantPalette() { return plants; }
     public static boolean waterPalette() { return water; }
 
-    public static void select(Light light) {
-        clip = water && light != null && EditorOptics.replacesTransmission(light);
+    private static EditorOptics.Grid grid(List<Light> lights) {
+        var mc = Minecraft.getInstance();
+        var camera = mc.gameRenderer.mainCamera();
+        if (!VoxelWorld.update(mc.level, shadowCenter(camera.position(), lights), lights,
+                camera.isDetached() ? null : camera.entity())) return null;
+        return new EditorOptics.Grid(VoxelWorld.minX(),VoxelWorld.minY(),VoxelWorld.minZ(),
+                VoxelLayout.GX,VoxelLayout.GY,VoxelLayout.GZ,
+                IrisAddonConfig.beamEntityOcclusionEnabled() ? VoxelWorld.boxCount() : 0,
+                new int[]{((GlBuffer)VoxelWorld.tags()).handle(), ((GlBuffer)VoxelWorld.bits()).handle(),
+                        ((GlBuffer)VoxelWorld.pages()).handle(), ((GlBuffer)VoxelWorld.shapes()).handle(),
+                        ((GlBuffer)VoxelWorld.boxes()).handle()});
     }
 
-    public static float clipTransmission() { return clip ? 1 : 0; }
+    // Both primary and secondary rays must see the exact same sub-frame time.
+    public static float replaySeconds() {
+        var job = Flashback.EXPORT_JOB;
+        double tick = Flashback.isExporting() && job != null
+                ? job.getSettings().startTick() + job.getCurrentTickDouble()
+                : Flashback.getReplayServer().getPartialReplayTick();
+        return (float)(tick / 20.0);
+    }
 
     public static float samples() {
         return !active() ? 0 : Flashback.isExporting() ? settings.export : settings.preview;
     }
 
-    public static float spread() { return active() ? settings.spread : 0; }
-
-    public static Light adjust(Light l) {
-        if (!active() || l.type() != Light.Type.SPOT) return l;
+    private static Light adjust(Light l) {
+        if (l.type() != Light.Type.SPOT) return l;
         // Preserve the outer cone and animate the original inner cone in slope space.
         float inner = (float)Math.toDegrees(Math.atan(Math.tan(Math.toRadians(l.innerAngle()))
                 * (1 - settings.softness)));
@@ -143,35 +162,47 @@ public final class EditorLights {
                 l.areaWidth(), l.areaHeight(), inner, l.outerAngle(), l.areaReach(), l.parent());
     }
 
-    public static List<EditorOptics.Emitter> emitters(Supplier<List<Light>> lights) {
-        if (!active() || !IrisAddonConfig.beamEnabled()) return List.of();
+    public static EditorOptics.Frame emitters(Supplier<List<Light>> lights) {
+        if (!active() || !IrisAddonConfig.beamEnabled()) return EditorOptics.EMPTY;
+        float seconds = replaySeconds();
         float reflection = settings.reflections ? settings.gain : 0f;
-        if (reflection == 0 && !settings.refraction && settings.indirect == 0) return List.of();
         var result = new ArrayList<EditorOptics.Emitter>();
         var active = lights.get();
+        if (active.isEmpty()) return new EditorOptics.Frame(List.of(), null, seconds);
         int quality = (int)samples();
         int budget = Math.min(1024, 128 * (quality + 1));
-        for (Light l : active) {
+        var occluded = active.stream().filter(l -> l.shadow() > 0).toList();
+        if (!occluded.isEmpty()) prepare(true);
+        var world = occluded.isEmpty() ? null : grid(occluded);
+        if (!occluded.isEmpty() && world == null) return EditorOptics.EMPTY;
+        for (var requested : active) {
+            Light l = adjust(requested);
             var p = l.position();
-            var d = l.direction();
+            var d = l.direction().lengthSqr() < 1e-10 ? new Vec3(0,-1,0) : l.direction().normalize();
             boolean spot = l.type() == Light.Type.SPOT;
             boolean area = l.type() == Light.Type.AREA;
             float edge = spot ? (float)(Math.tan(Math.toRadians(l.innerAngle())) /
                     Math.tan(Math.toRadians(l.outerAngle()))) : 0;
             float reach = area ? l.areaReach() : l.radius();
-            float tangent = area ? l.radius()/reach : spot ? (float)Math.tan(Math.toRadians(l.outerAngle())) : 2f;
+            float tangent = area ? l.radius()/reach : spot ? (float)Math.tan(Math.toRadians(l.outerAngle())) : 1f;
             if (!Float.isFinite(edge + tangent + reach + l.intensity()) || reach <= 0) continue;
+            var right = d.cross(new Vec3(0,1,0));
+            Vector3f side = right.lengthSqr() < 1e-6 ? new Vector3f(1,0,0)
+                    : new Vector3f((float)right.x,(float)right.y,(float)right.z).normalize();
             var beam = new VolumetricBeam(p.x, p.y, p.z, new Vector3f((float)d.x, (float)d.y, (float)d.z),
                     reach, (float)Math.toDegrees(2 * Math.atan(tangent)), 0,
-                    l.red(), l.green(), l.blue(), l.intensity(), null);
+                    l.red(), l.green(), l.blue(), l.intensity(), null, -1, false, null,
+                    0, reach, 0, 1, area ? side : null, null, false);
             boolean bend = settings.refraction && l.shadow() > .001f && IrisAddonConfig.beamSurfaceLightEnabled();
             int rays = Math.min(budget, 3072 / Math.max(1, Math.min(8, active.size())));
-            result.add(new EditorOptics.Emitter(l, beam, EditorOptics.Kind.valueOf(l.type().name()),
+            float height = area && bend ? WaterPlane.drop(net.minecraft.client.Minecraft.getInstance().level, l) : 0;
+            if (result.size() >= 8) rays = 0;
+            result.add(new EditorOptics.Emitter(beam, EditorOptics.Kind.valueOf(l.type().name()),
                     Math.clamp(edge, 0f, .999f), area ? l.areaWidth() : 0, area ? l.areaHeight() : 0,
-                    l.volume(), reflection, bend, settings.indirect, rays, settings.bounces));
-            if (result.size() == 8) break;
+                    l.volume(), reflection, bend, settings.indirect, rays, settings.bounces, height,
+                    l.shadow(),settings.spread,quality));
         }
-        return result;
+        return new EditorOptics.Frame(result, world, seconds);
     }
 
     private static void open(boolean show) {
@@ -209,14 +240,14 @@ public final class EditorLights {
         boolean expanded = ImGui.begin(TITLE + "###" + ID, visible);
         try {
             if (!expanded) return;
-            if (!EditorShaders.compatible()) {
-                ImGui.textWrapped("着色器接口不匹配，已恢复原生灯光。请检查资源包后重启游戏。");
-                return;
-            }
             Settings s = settings;
             if (ImGui.checkbox("接管 Vector3 灯光渲染", s.enabled)) { s.enabled = !s.enabled; dirty = true; }
             if (!s.enabled) { ImGui.text("使用 Vector3 原生灯光"); return; }
             ImGui.separator();
+            ImGui.textWrapped(!IrisAddonConfig.beamEnabled() || !dev.mcoo.irisaddon.IrisCompat.shadersActive()
+                    ? "请开启 Iris 光影与 Clair 光束。当前使用 Vector3 原生灯光。"
+                    : "Clair 原生光束 · 焦散跟随回放时间");
+            ImGui.textWrapped("面光源的半径控制扩散宽度，照射距离由射程控制。点光源和聚光灯用半径控制距离。");
             ImGui.text("聚光灯");
             s.softness = slider("边缘柔化", s.softness, 1);
             s.scatter = slider("散射倍率", s.scatter, 2);

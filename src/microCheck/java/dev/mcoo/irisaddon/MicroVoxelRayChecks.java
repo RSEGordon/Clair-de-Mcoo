@@ -54,6 +54,9 @@ public final class MicroVoxelRayChecks {
                     || RayMath.transmittedCosSquared(1, n, 0) <= 0)
                 throw new AssertionError("Critical angle " + n);
         }
+        if (RayMath.prismExit(-1, false, .88) || RayMath.prismExit(1, true, 1)
+                || !RayMath.prismExit(0, false, .85) || !RayMath.prismExit(-1, true, .88))
+            throw new AssertionError("Parallel slab, side exit or oblique TIR");
         System.out.println("Laser aperture and critical angles passed");
     }
 

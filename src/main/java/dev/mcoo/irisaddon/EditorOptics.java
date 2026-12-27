@@ -8,14 +8,31 @@ public final class EditorOptics {
     public enum Kind { POINT, AREA, SPOT }
     public record Emitter(VolumetricBeam beam, Kind kind, float edge,
                           float width, float height, float volume, float reflection,
-                          boolean refract, float diffuse, int rays, int bounces, float waterDrop,
-                          float shadow, float softness, int samples) {
+                          boolean refract, boolean dispersion, float diffuse, int rays, int bounces, float waterDrop,
+                          float shadow, float softness, int samples, boolean allowStraightGlass) {
         // A narrow, axis-normal panel sees parallel glass faces with negligible
         // lateral displacement. Keep its full-resolution transmitted footprint.
         boolean directGlass() {
             var a = beam.axis();
-            return kind == Kind.AREA && beam.tanHalf() <= .01f
+            return allowStraightGlass && kind == Kind.AREA && beam.tanHalf() <= .01f
                     && Math.max(Math.abs(a.x), Math.max(Math.abs(a.y), Math.abs(a.z))) >= .99999f;
+        }
+        // A chain of glass cells can filter the visibility atlas down to
+        // zero. Keep the CPU and GPU on the same path for the entire emitter.
+        Emitter checkGlass(net.minecraft.client.multiplayer.ClientLevel level, GpuVoxelGrid grid) {
+            if (!refract || !directGlass()) return this;
+            var a = beam.axis();
+            int cells = 0;
+            for (int i = 0; i < Math.min(beam.range(), 384); i++) {
+                double t = i + .5;
+                int code = grid.blockCodeAt(level, (int)Math.floor(beam.originX()+a.x*t),
+                        (int)Math.floor(beam.originY()+a.y*t), (int)Math.floor(beam.originZ()+a.z*t));
+                if (code == 1) break;
+                if (code >= 2 && code <= 18 && ++cells > 2)
+                    return new Emitter(beam, kind, edge, width, height, volume, reflection,
+                            refract, dispersion, diffuse, rays, bounces, waterDrop, shadow, softness, samples, false);
+            }
+            return this;
         }
         public boolean secondary() { return rays > 0 && (reflection > 0 || refract || diffuse > 0); }
     }

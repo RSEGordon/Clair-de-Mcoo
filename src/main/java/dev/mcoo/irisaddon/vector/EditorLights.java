@@ -38,6 +38,7 @@ public final class EditorLights {
         boolean enabled;
         boolean reflections = true;
         boolean refraction = true;
+        boolean dispersion = true;
         float indirect = .35f;
         int bounces = 6;
         float softness = .35f;
@@ -199,8 +200,8 @@ public final class EditorLights {
             if (result.size() >= 8) rays = 0;
             result.add(new EditorOptics.Emitter(beam, EditorOptics.Kind.valueOf(l.type().name()),
                     Math.clamp(edge, 0f, .999f), area ? l.areaWidth() : 0, area ? l.areaHeight() : 0,
-                    l.volume(), reflection, bend, settings.indirect, rays, settings.bounces, height,
-                    l.shadow(),settings.spread,quality));
+                    l.volume(), reflection, bend, bend && settings.dispersion, settings.indirect, rays, settings.bounces, height,
+                    l.shadow(),settings.spread,quality,true));
         }
         return new EditorOptics.Frame(result, world, seconds);
     }
@@ -260,6 +261,7 @@ public final class EditorLights {
             }
             ImGui.separator();
             if (ImGui.checkbox("折射与全反射", s.refraction)) { s.refraction = !s.refraction; dirty = true; }
+            if (s.refraction && ImGui.checkbox("玻璃色散", s.dispersion)) { s.dispersion = !s.dispersion; dirty = true; }
             s.bounces = count("光路深度", s.bounces, 12);
             s.indirect = slider("漫反射间接光", s.indirect, 1);
             ImGui.textWrapped("次级光需 Iris 光影和 Clair 光束，限前 8 盏灯。折射需开启灯光阴影与表面光。");

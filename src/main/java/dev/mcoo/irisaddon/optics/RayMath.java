@@ -12,6 +12,10 @@ public final class RayMath {
             {0.56f, 0.12f, 1.00f}
     };
 
+    public static boolean prismExit(double dot, boolean tir, double cosine) {
+        return Math.abs(dot) < .5 || (tir && cosine < .92);
+    }
+
     public static float[] continuousSpectrum(double t) {
         double scaled = clamp(t, 0.0, 1.0) * (SPECTRAL_COLORS.length - 1);
         int i0 = Math.min(SPECTRAL_COLORS.length - 2, Math.max(0, (int) Math.floor(scaled)));

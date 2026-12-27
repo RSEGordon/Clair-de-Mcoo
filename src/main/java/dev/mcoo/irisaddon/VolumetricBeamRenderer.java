@@ -813,6 +813,7 @@ public final class VolumetricBeamRenderer {
                 boolean transmitted = false;
                 if (light.secondary() && !dynamicOptics.segmentBudgetFull() && voxelReady) {
                     try {
+                        light = light.checkGlass(minecraft.level, voxelGrid);
                         transmitted = dynamicOptics.traceEditor(light, minecraft.level, voxelGrid, entityShadowPass, eye);
                     } catch (RuntimeException failure) {
                         LOGGER.warn("回放灯次级光路失败，保留直射光", failure);

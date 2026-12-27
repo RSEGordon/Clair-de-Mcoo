@@ -25,8 +25,8 @@ import static dev.mcoo.irisaddon.optics.RayMath.*;
 
 /** CPU-side secondary rays, cache and packed geometry. Buffers are reused by the GPU pass. */
 final class OpticalRayTracer {
-    private static final int MAX_SEGMENTS = 8192;
-    private static final int MAX_SPLATS = 4096;
+    static final int MAX_SEGMENTS = 16384;
+    static final int MAX_SPLATS = 8192;
     private static final int MAX_SEGMENTS_PER_RAY = 48;
     private static final int MAX_TRACE_STEPS = 160;
     static final int SEG_STRIDE = 16;
@@ -597,6 +597,7 @@ final class OpticalRayTracer {
         beamKey = mixHash(beamKey, Float.floatToIntBits(IrisAddonConfig.beamFocus()));
         beamKey = mixHash(beamKey, Float.floatToIntBits(beam.apertureRadius()));
         if (editor != null) {
+            beamKey = mixHash(beamKey, editor.directGlass() ? 1 : 0);
             beamKey = mixHash(beamKey, 0x56335350L + editor.kind().ordinal());
             beamKey = mixHash(beamKey, Float.floatToIntBits(editor.width()));
             beamKey = mixHash(beamKey, Float.floatToIntBits(editor.waterDrop()));
@@ -604,7 +605,7 @@ final class OpticalRayTracer {
             beamKey = mixHash(beamKey, Float.floatToIntBits(editor.reflection()));
             beamKey = mixHash(beamKey, Float.floatToIntBits(editor.volume()));
             beamKey = mixHash(beamKey, Float.floatToIntBits(editor.diffuse()));
-            beamKey = mixHash(beamKey, editor.bounces()*2L + (editor.refract() ? 1 : 0));
+            beamKey = mixHash(beamKey, editor.bounces()*4L + (editor.dispersion() ? 2 : 0) + (editor.refract() ? 1 : 0));
         }
         CachedBeamTrace cached = beamCache.get(beamKey);
         if (cached != null
@@ -664,6 +665,20 @@ final class OpticalRayTracer {
 
         int waterBefore = debugWaterSplats;
         traceDisk(c, baseRays, rayCount);
+        // Preserve a complete disk for glass-heavy replay frames. Retry only
+        // this emitter, leaving previously submitted lights untouched.
+        if (editor != null) {
+            while ((segmentCount >= MAX_SEGMENTS || splatCount >= MAX_SPLATS) && rayCount > 128) {
+                segmentCount = segStartIdx;
+                splatCount = splatStartIdx;
+                debugWaterSplats = waterBefore;
+                crossedBoundary = false;
+                rayCount = Math.max(128, rayCount / 2);
+                traceDisk(c, baseRays, rayCount);
+            }
+            if (Boolean.getBoolean("clair.debugReplayRays"))
+                System.out.println("Clair replay rays " + rayCount + " segments " + segmentCount + " splats " + splatCount);
+        }
         if (rayCount > baseRays && (segmentCount >= MAX_SEGMENTS || splatCount >= MAX_SPLATS)) {
             // Highly branching paths can exceed the estimate. Cache a complete base
             // disk for this tier instead of showing just its center or retrying every frame.
@@ -1282,6 +1297,65 @@ final class OpticalRayTracer {
         stack.addLast(ray);
     }
 
+    private boolean disperse(TraceContext c, ArrayDeque<RayState> stack, RayState s,
+            double dx, double dy, double dz, double nx, double ny, double nz,
+            double pHx, double pHy, double pHz, double pathNext, double newRemaining,
+            float cr, float cg, float cb, float energy, int nextBounce, boolean glassTinted, double cosI) {
+        int prismBounce = Math.max(1, nextBounce);
+        // Editor panels can send 1024 rays through a single glass block.
+        // Seven children each would exhaust the segment pool and discard the light.
+        boolean narrow = c.rayCount <= 64 || (c.editor == null && c.tanHalf < OpticalRaySampling.PRISM_THRESHOLD);
+        if (narrow) {
+            final int bandCount = 7;
+            boolean any = false;
+            for (int band = 0; band < bandCount; band++) {
+                double tSpec = (band + 0.5) / bandCount;
+                double ior = 1.42 + 0.16 * tSpec;
+                double sinT2b = ior * ior * (1.0 - cosI * cosI);
+                if (sinT2b >= 1.0) {
+                    continue;
+                }
+                double cosTb = Math.sqrt(Math.max(0.0, 1.0 - sinT2b));
+                double[] tb = refract(dx, dy, dz, nx, ny, nz, ior, cosI, cosTb);
+                if (tb == null) {
+                    continue;
+                }
+                float[] sc = continuousSpectrum(tSpec);
+                RayState ray = makeState(
+                        pHx + tb[0] * 0.015, pHy + tb[1] * 0.015, pHz + tb[2] * 0.015,
+                        tb[0], tb[1], tb[2], pathNext + 0.015, newRemaining,
+                        clamp01(cr * sc[0]), clamp01(cg * sc[1]), clamp01(cb * sc[2]),
+                        energy * (1.85f / bandCount), prismBounce,
+                        false, false, 0.0f, 0.0f, 0.0f,
+                        false, glassTinted, s.rayIndex, s.weight, false);
+                stack.addLast(ray);
+                any = true;
+            }
+            return any;
+        }
+        double tSpec = ((s.rayIndex + 0.5) * 0.6180339887498949) % 1.0;
+        double ior = 1.42 + 0.16 * tSpec;
+        double sinT2b = ior * ior * (1.0 - cosI * cosI);
+        if (sinT2b >= 1.0) {
+            return false;
+        }
+        double cosTb = Math.sqrt(Math.max(0.0, 1.0 - sinT2b));
+        double[] tb = refract(dx, dy, dz, nx, ny, nz, ior, cosI, cosTb);
+        if (tb == null) {
+            return false;
+        }
+        float[] sc = continuousSpectrum(tSpec);
+        RayState ray = makeState(
+                pHx + tb[0] * 0.015, pHy + tb[1] * 0.015, pHz + tb[2] * 0.015,
+                tb[0], tb[1], tb[2], pathNext + 0.015, newRemaining,
+                clamp01(cr * sc[0]), clamp01(cg * sc[1]), clamp01(cb * sc[2]),
+                energy * SPECTRAL_STRATIFIED_ENERGY, prismBounce,
+                false, false, 0.0f, 0.0f, 0.0f,
+                false, glassTinted, s.rayIndex, s.weight, false);
+        stack.addLast(ray);
+        return true;
+    }
+
     private void editorBoundary(TraceContext c, RayState s, ArrayDeque<RayState> stack,
                                 double nx, double ny, double nz, double x, double y, double z,
                                 double path, double remaining, int code, float r, float g, float b) {
@@ -1301,9 +1375,15 @@ final class OpticalRayTracer {
             stack.addLast(makeState(x+nx*.002,y+ny*.002,z+nz*.002,
                     s.dx+2*cos*nx,s.dy+2*cos*ny,s.dz+2*cos*nz,path,remaining-.002,
                     r,g,b,(float)(s.energy*reflected),s.bounce+1,s.inWater,s.inGlass,
-                    0,0,0,tir,s.glassTinted,s.rayIndex,s.weight,false));
+                    s.glassNx,s.glassNy,s.glassNz,s.hadGlassTir || (tir && s.inGlass),s.glassTinted,s.rayIndex,s.weight,false));
         }
         if (directGlass || tir || s.energy*(1-reflected) < .008) return;
+        if (c.editor.dispersion() && s.inGlass && !water && !glass && remaining > .015
+                && prismExit(-(s.glassNx*nx + s.glassNy*ny + s.glassNz*nz), s.hadGlassTir, cos)) {
+            disperse(c, stack, s, s.dx, s.dy, s.dz, nx, ny, nz, x, y, z, path, remaining-.015,
+                    r, g, b, (float)(s.energy*(1-reflected)), s.bounce+1, s.glassTinted, cos);
+            return;
+        }
         // The editor maps the entire face through this surface, including the
         // underwater shadow ray. Do not superimpose sparse transmission splats.
         if (s.bounce == 0 && water && ny > .5 && c.editor.waterDrop() > 0
@@ -1316,7 +1396,8 @@ final class OpticalRayTracer {
         }
         stack.addLast(makeState(x-nx*.002,y-ny*.002,z-nz*.002,d[0],d[1],d[2],path,remaining-.002,
                 r,g,b,(float)(s.energy*(1-reflected)),s.bounce+1,water,glass,
-                0,0,0,false,glass && code >= 3,s.rayIndex,s.weight,false));
+                glass ? (float)nx : 0,glass ? (float)ny : 0,glass ? (float)nz : 0,
+                false,glass && code >= 3,s.rayIndex,s.weight,false));
     }
 
     /**
@@ -1451,7 +1532,7 @@ final class OpticalRayTracer {
             double dotEntryExit = glassNx * (-nx) + glassNy * (-ny) + glassNz * (-nz);
             // Only disperse into a rainbow when exiting at a real prism angle (non-parallel exit,
             // or oblique exit cosI < 0.92 after TIR); straight-out optical fiber exits stay clean white!
-            boolean nonParallel = Math.abs(dotEntryExit) < 0.5 || (hadGlassTir && cosI < 0.92);
+            boolean nonParallel = prismExit(dotEntryExit, hadGlassTir, cosI);
             if (!nonParallel) {
                 // If we entered straight-on glass at bounce==0, keep bounce==0 on parallel air exit
                 // so straight windows never duplicate the 65,536-ray primary cone!
@@ -1466,61 +1547,8 @@ final class OpticalRayTracer {
                 stack.addLast(air);
                 return true;
             }
-            // Non-parallel prism exit always emits secondary rainbow dispersion (bounce >= 1).
-            int prismBounce = Math.max(1, nextBounce);
-            // Continuous rainbow prism dispersion (zero discrete 5-stripe banding!):
-            // - narrow beams emit 11 finely spaced continuous wavelengths across [0, 1];
-            // - wider beams assign every ray a unique golden-ratio continuous wavelength in [0, 1].
-            boolean narrow = c.tanHalf < OpticalRaySampling.PRISM_THRESHOLD || c.rayCount <= 64;
-            if (narrow) {
-                final int bandCount = 7;
-                boolean any = false;
-                for (int band = 0; band < bandCount; band++) {
-                    double tSpec = (band + 0.5) / bandCount;
-                    double ior = 1.42 + 0.16 * tSpec;
-                    double sinT2b = ior * ior * (1.0 - cosI * cosI);
-                    if (sinT2b >= 1.0) {
-                        continue;
-                    }
-                    double cosTb = Math.sqrt(Math.max(0.0, 1.0 - sinT2b));
-                    double[] tb = refract(dx, dy, dz, nx, ny, nz, ior, cosI, cosTb);
-                    if (tb == null) {
-                        continue;
-                    }
-                    float[] sc = continuousSpectrum(tSpec);
-                    RayState ray = makeState(
-                            pHx + tb[0] * 0.015, pHy + tb[1] * 0.015, pHz + tb[2] * 0.015,
-                            tb[0], tb[1], tb[2], pathNext + 0.015, newRemaining,
-                            clamp01(cr * sc[0]), clamp01(cg * sc[1]), clamp01(cb * sc[2]),
-                            energy * (1.85f / bandCount), prismBounce,
-                            false, false, 0.0f, 0.0f, 0.0f,
-                            false, glassTinted, s.rayIndex, s.weight, false);
-                    stack.addLast(ray);
-                    any = true;
-                }
-                return any;
-            }
-            double tSpec = ((s.rayIndex + 0.5) * 0.6180339887498949) % 1.0;
-            double ior = 1.42 + 0.16 * tSpec;
-            double sinT2b = ior * ior * (1.0 - cosI * cosI);
-            if (sinT2b >= 1.0) {
-                return false;
-            }
-            double cosTb = Math.sqrt(Math.max(0.0, 1.0 - sinT2b));
-            double[] tb = refract(dx, dy, dz, nx, ny, nz, ior, cosI, cosTb);
-            if (tb == null) {
-                return false;
-            }
-            float[] sc = continuousSpectrum(tSpec);
-            RayState ray = makeState(
-                    pHx + tb[0] * 0.015, pHy + tb[1] * 0.015, pHz + tb[2] * 0.015,
-                    tb[0], tb[1], tb[2], pathNext + 0.015, newRemaining,
-                    clamp01(cr * sc[0]), clamp01(cg * sc[1]), clamp01(cb * sc[2]),
-                    energy * SPECTRAL_STRATIFIED_ENERGY, prismBounce,
-                    false, false, 0.0f, 0.0f, 0.0f,
-                    false, glassTinted, s.rayIndex, s.weight, false);
-            stack.addLast(ray);
-            return true;
+            return disperse(c, stack, s, dx, dy, dz, nx, ny, nz, pHx, pHy, pHz,
+                    pathNext, newRemaining, cr, cg, cb, energy, nextBounce, glassTinted, cosI);
         }
         if (nextWater) {
             // Air -> Water.

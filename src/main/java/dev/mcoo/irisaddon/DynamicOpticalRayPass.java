@@ -50,9 +50,9 @@ public final class DynamicOpticalRayPass {
 
     public static final int MAX_BOUNCES = 12;
     private static final int SEG_TEX_W = 256;
-    private static final int SEG_TEX_H = 128;
+    private static final int SEG_TEX_H = OpticalRayTracer.MAX_SEGMENTS * SEG_STRIDE / (4 * SEG_TEX_W);
     private static final int SPLAT_TEX_W = 256;
-    private static final int SPLAT_TEX_H = 64;
+    private static final int SPLAT_TEX_H = OpticalRayTracer.MAX_SPLATS * SPLAT_STRIDE / (4 * SPLAT_TEX_W);
 
     private static final long TIME_ORIGIN_NANOS = System.nanoTime();
 

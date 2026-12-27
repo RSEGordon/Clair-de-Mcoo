@@ -9,10 +9,12 @@ import dev.hiore.theme.ButtonVariant;
 import dev.hiore.theme.ColorRole;
 import dev.hiore.theme.ControlState;
 import dev.hiore.theme.TypeRole;
+import net.minecraft.client.Minecraft;
 
 import java.util.List;
 import java.util.function.Consumer;
 import static dev.hiore.theme.ColorRole.*;
+import static dev.mcoo.irisaddon.ui.PanelElements.*;
 import static org.lwjgl.glfw.GLFW.*;
 
 /** HiOre owns layout, capture, keyboard focus and scrolling. The form uses a
@@ -24,9 +26,26 @@ abstract class PanelControl extends OreInteractive {
         return state() == ControlState.HOVER || state() == ControlState.PRESSED;
     }
 
-    final void shape(IRenderContext g, float x, float y, float w, float h, float r, int argb) {
-        if (w > 0 && h > 0)
-            g.submitSdfRect(new Rect2f(x,y,w,h), argb, Math.min(r, Math.min(w,h)*.5f), 0);
+    final boolean keyboardFocus() {
+        // HiOre 2.0 moves focus on Tab without enabling the optional ring flag.
+        return isFocused() && isEnabled()
+                && (isFocusRingVisible() || Minecraft.getInstance().getLastInputType().isKeyboard());
+    }
+
+    final void face(IRenderContext g, int radius, int tint) {
+        Rect2f b = bounds();
+        if (keyboardFocus()) {
+            rounded(g, b.x()-1, b.y()-1, b.width()+2, b.height()+2, radius+1, color(ICON_PRIMARY));
+        }
+        rounded(g, b, radius, tint);
+    }
+
+    private static void capsule(IRenderContext g, float x, float y, float w, float h, int argb) {
+        rounded(g, x, y, w, h, h / 2, argb);
+    }
+
+    static void disc(IRenderContext g, float x, float y, float r, int argb) {
+        capsule(g, x-r, y-r, 2*r, 2*r, argb);
     }
 
     final void caption(IRenderContext g, IText title, float center, float width, ColorRole role) {
@@ -50,17 +69,15 @@ abstract class PanelControl extends OreInteractive {
         void setText(IText value) { label = value; }
         @Override protected void activate() { action.run(); }
         @Override public void renderBackground(IRenderContext g) {
-            var b = bounds();
-            if (variant == ButtonVariant.GHOST && !hot()) return;
+            if (variant == ButtonVariant.GHOST && !hot() && !keyboardFocus()) return;
             int tint = variant == ButtonVariant.PRIMARY ? color(ACCENT_DEFAULT) :
                     color(hot() ? SECONDARY_HOVER : SECONDARY_DEFAULT);
-            shape(g,b.x(),b.y(),b.width(),b.height(),6,tint);
-            if (hot()) shape(g,b.x(),b.y(),b.width(),b.height(),6,
-                    state() == ControlState.PRESSED ? 0x26000000 : 0x18ffffff);
+            int radius = variant == ButtonVariant.PRIMARY ? CARD_RADIUS : CONTROL_RADIUS;
+            face(g, radius, tint);
+            if (hot()) rounded(g, bounds(), radius, state() == ControlState.PRESSED ? 0x26000000 : 0x18ffffff);
         }
         @Override public void renderForeground(IRenderContext g) {
             caption(g,label,bounds().x()+bounds().width()/2,bounds().width(),TEXT_PRIMARY);
-            drawFocus(g);
         }
     }
 
@@ -94,15 +111,17 @@ abstract class PanelControl extends OreInteractive {
         @Override public void renderBackground(IRenderContext g) {
             var b = bounds();
             float w = b.width()/options.size();
-            shape(g,b.x(),b.y(),b.width(),b.height(),6,0xff0c111b);
-            shape(g,b.x()+index*w+1.5f,b.y()+1.5f,w-3,b.height()-3,5,color(SURFACE_RAISED_PRESSED));
+            face(g, CONTROL_RADIUS, 0xff0c111b);
+            float left = Math.round(index*w), right = Math.round((index+1)*w);
+            int inset = CHOICE_INSET;
+            rounded(g, b.x()+left+inset, b.y()+inset, right-left-2*inset, b.height()-2*inset,
+                    CONTROL_RADIUS-inset, color(SURFACE_RAISED_PRESSED));
         }
         @Override public void renderForeground(IRenderContext g) {
             var b = bounds();
             float w = b.width()/options.size();
             for (int i=0;i<options.size();i++)
                 caption(g,options.get(i),b.x()+(i+.5f)*w,w,i==index ? ICON_PRIMARY : TEXT_SECONDARY);
-            drawFocus(g);
         }
     }
 
@@ -119,10 +138,10 @@ abstract class PanelControl extends OreInteractive {
         @Override public void renderBackground(IRenderContext g) {
             var b = bounds();
             float x = b.right()-26, y = b.y()+b.height()/2-7;
-            shape(g,x,y,26,14,7,on ? color(ACCENT_DEFAULT) : 0xff49556b);
-            if (hot()) shape(g,x,y,26,14,7,0x22ffffff);
-            shape(g,x+(on ? 14 : 2),y+2,10,10,5,0xfffafcff);
-            drawFocus(g);
+            if (keyboardFocus()) capsule(g, x-1, y-1, 28, 16, color(ICON_PRIMARY));
+            capsule(g, x, y, 26, 14, on ? color(ACCENT_DEFAULT) : 0xff49556b);
+            if (hot()) capsule(g, x, y, 26, 14, 0x22ffffff);
+            disc(g, x+(on ? 19 : 7), y+7, 5, 0xfffafcff);
         }
     }
 
@@ -166,12 +185,16 @@ abstract class PanelControl extends OreInteractive {
             var b = bounds();
             float x=b.x()+6, y=b.y()+b.height()/2, w=b.width()-12, thumb=x+value*w;
             int accent = color(ICON_PRIMARY);
-            shape(g,x,y-1.5f,w,3,1.5f,0xff38465d);
-            shape(g,x,y-1.5f,value*w,3,1.5f,accent);
-            if (hot()) shape(g,thumb-9,y-9,18,18,9,(accent & 0xffffff)|0x38000000);
-            shape(g,thumb-5.5f,y-5.5f,11,11,6,accent);
-            shape(g,thumb-3.5f,y-3.5f,7,7,4,0xffffffff);
-            drawFocus(g);
+            capsule(g, x, y-1.5f, w, 3, 0xff38465d);
+            if (value*w > 3) capsule(g, x, y-1.5f, value*w, 3, accent);
+            if (keyboardFocus()) {
+                disc(g, thumb, y, 8, accent);
+                disc(g, thumb, y, 7, color(SURFACE_CARD));
+            } else if (hot()) {
+                disc(g, thumb, y, 9, (accent & 0xffffff)|0x38000000);
+            }
+            disc(g, thumb, y, 5.5f, accent);
+            disc(g, thumb, y, 3.5f, 0xffffffff);
         }
     }
 }

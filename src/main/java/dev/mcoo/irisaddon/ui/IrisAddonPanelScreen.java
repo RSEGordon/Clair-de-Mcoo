@@ -44,8 +44,9 @@ public final class IrisAddonPanelScreen extends Screen {
     private static final float NAV_W = 126f;
     private static final float CONTENT_W = 414f;
     private static final float MAIN_W = CONTENT_W + 36f;
-    private static final float PADDING = Space.SM.value();
-    private static final float PANEL_W = NAV_W + MAIN_W + 18 + 2 * PADDING;
+    private static final float PADDING = PanelElements.PANEL_INSET;
+    private static final float COLUMN_GAP = 14f;
+    private static final float PANEL_W = NAV_W + MAIN_W + COLUMN_GAP + 2 * PADDING;
     private static final int PANEL_H = 446;
     private static final int COMPACT_H = 334;
     private static final float TITLE_H = 38f;
@@ -318,8 +319,10 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonPanelIcons.INFO, aboutPage(context)));
         if (page >= pages.size()) page = 0;
         float innerHeight = panelHeight - 2 * PADDING;
-        OreBox frame = row(context, PANEL_W - 2 * PADDING, innerHeight);
-        frame.style().gap(14f);
+        OreWidget frame = theme.switchable()
+                ? new PanelElements.Surface(context, ColorRole.SURFACE_BASE) : new OreBox(context);
+        frame.style().width(PANEL_W).height(panelHeight).padding(Insets.uniform(PADDING))
+                .direction(LayoutStyle.Direction.ROW).gap(COLUMN_GAP);
         frame.addChild(navigation(context, innerHeight));
         this.root = column(context, MAIN_W, innerHeight, 12f);
         frame.addChild(root);
@@ -332,12 +335,14 @@ public final class IrisAddonPanelScreen extends Screen {
 
     private OreWidget navigation(ComponentContext c, float height) {
         var nav = new PanelElements.Surface(c, ColorRole.SURFACE_CARD);
-        nav.style().width(NAV_W).height(height).padding(Insets.uniform(8f))
+        float inset = PanelElements.NAV_INSET;
+        nav.style().width(NAV_W).height(height).padding(new Insets(PADDING, inset, inset, inset))
                 .direction(LayoutStyle.Direction.COLUMN).gap(3f);
-        float w = NAV_W - 16f;
+        float w = NAV_W - 2 * inset;
         OreBox brand = row(c, w, 34f);
+        brand.style().padding(new Insets(0, 0, 0, PADDING - inset));
         brand.addChild(new OreIcon(c, IrisAddonPanelIcons.RADIANCE, 28, ColorRole.TEXT_PRIMARY));
-        brand.addChild(label(c, "Clair de Mcoo", TypeRole.HEADING, w - 32));
+        brand.addChild(label(c, "Clair de Mcoo", TypeRole.HEADING, w - 32 - (PADDING - inset)));
         nav.addChild(brand);
         int groups = (int) pages.stream().filter(p -> p.group() != null).count();
         float itemHeight = Math.min(31f, (height - 101f - 16f * groups) / pages.size());
@@ -347,8 +352,8 @@ public final class IrisAddonPanelScreen extends Screen {
             String group = item.group();
             if (group != null) {
                 OreBox header = row(c, w, 13f);
-                header.addChild(row(c, 6f, 1f));
-                header.addChild(PanelElements.tint(label(c, group, TypeRole.CAPTION, w-10), ColorRole.TEXT_MUTED));
+                header.addChild(row(c, 10f, 1f));
+                header.addChild(PanelElements.tint(label(c, group, TypeRole.CAPTION, w-14), ColorRole.TEXT_MUTED));
                 nav.addChild(header);
             }
             var link = new PanelElements.Link(c, item.title(), item.icon(), () -> page == i, () -> requestPage(i));
@@ -1169,12 +1174,18 @@ public final class IrisAddonPanelScreen extends Screen {
                     float.class, float.class, OreTheme.class, Space.class, Space.class, List.class,
                     FitPolicy.class, float.class, float.class, float.class, int.class);
             constructor.setAccessible(true);
-            return constructor.newInstance(PANEL_W, panelHeight, theme.current(),
-                    Space.SM, Space.XS, widgets, FitPolicy.CONTAIN, 0.1f, 1f, 4f, guiScale);
+            SceneModel scene = constructor.newInstance(PANEL_W, panelHeight, theme.current(),
+                    Space.NONE, Space.XS, widgets, FitPolicy.CONTAIN, 0.1f, 1f, 4f, guiScale);
+            if (theme.switchable()) {
+                try {
+                    return (SceneModel) SceneModel.class.getMethod("withTransparentRoot").invoke(scene);
+                } catch (ReflectiveOperationException ignored) { /* Keep the theme's rounded backdrop. */ }
+            }
+            return scene;
         } catch (Throwable throwable) {
             McooLightIrisAddon.LOGGER.warn("Iris 配置面板自定义尺寸不可用，回退 320×200", throwable);
             return new SceneModel(SizeToken.MODAL_W_MD, SizeToken.TOOLTIP_MAX_WIDTH,
-                    theme.current(), Space.SM, Space.XS, widgets);
+                    theme.current(), Space.NONE, Space.XS, widgets);
         }
     }
 }

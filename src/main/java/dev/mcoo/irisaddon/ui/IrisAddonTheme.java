@@ -6,6 +6,7 @@ import java.lang.reflect.Method;
 import java.util.Locale;
 import dev.hiore.theme.OreTheme;
 import dev.hiore.theme.OreTokens;
+import dev.hiore.theme.Radius;
 
 /** Follow the HiOre hub when opening. Preview changes stay local to this host. */
 final class IrisAddonTheme {
@@ -73,6 +74,7 @@ final class IrisAddonTheme {
 
     private static OreTheme palette(OreTheme base, int accent, int ink, int selected) {
         return base.derive()
+                .override(Radius.LG, PanelElements.PANEL_RADIUS)
                 .override(ColorRole.SURFACE_BASE, 0xff11151e)
                 .override(ColorRole.SURFACE_CARD, 0xff1c2230)
                 .override(ColorRole.SURFACE_RAISED_PRESSED, selected)

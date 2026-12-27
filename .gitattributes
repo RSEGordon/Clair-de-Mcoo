@@ -1,1 +1,6 @@
+gradlew text eol=lf
+gradlew.bat text eol=crlf
+LICENSE text eol=lf
+src/main/resources/**/*.json text eol=lf
+src/main/resources/**/*.svg text eol=lf
 src/main/resources/assets/clair_de_mcoo/shaders/** text eol=lf

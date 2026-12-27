@@ -10,37 +10,32 @@ final class FrameContext {
         IrisBloomCollector.setStageReady(true);
         IrisLampFaceCollector.setStageReady(true);
         IrisPointLightCollector.setStageReady(true);
-        IrisWingtipTrailCollector.setStageReady(true);
-        IrisJetFlameCollector.setStageReady(true);
-        IrisGroundEffectsCollector.setStageReady(true);
+        for (var renderer : RenderExtensions.ALL) renderer.markReady();
     }
 
     static void begin() {
         // Clear last frame's candidates (no ghost beams / ghost bloom) and hot-reload config.
         EditorOptics.clear();
         VolumetricBeamCollector.beginFrame();
-        UnderglowPass.clear();
         IrisBloomCollector.beginFrame();
         BlockDisplayPerfCache.beginFrame();
         IrisLampFaceCollector.beginFrame();
         IrisPointLightCollector.beginFrame();
-        IrisJetFlameCollector.beginFrame();
+        for (var renderer : RenderExtensions.ALL) renderer.beginFrame();
         IrisAddonConfig.reloadIfChanged();
     }
 
     static void clearTransient() {
         VolumetricBeamCollector.clear();
-        UnderglowPass.clear();
         IrisBloomCollector.clear();
         IrisLampFaceCollector.clear();
         IrisPointLightCollector.clear();
-        IrisJetFlameCollector.clear();
+        for (var renderer : RenderExtensions.ALL) renderer.clearTransient();
     }
 
     static boolean needsVoxelGrid() {
         return !VolumetricBeamCollector.candidates().isEmpty()
-                || !IrisWingtipTrailCollector.isEmpty()
-                || !IrisJetFlameCollector.isEmpty()
+                || RenderExtensions.needsVoxelGrid()
                 || IrisBloomCollector.hasGeometry()
                 || IrisLampFaceCollector.hasGeometry();
     }
@@ -48,7 +43,6 @@ final class FrameContext {
     static void reset() {
         EditorOptics.clear();
         clearTransient();
-        IrisGroundEffectsCollector.clear();
         VolumetricBeamCollector.forgetSearchlights();
         WorldLightBlockScanner.clear();
         FireworkLights.clear();

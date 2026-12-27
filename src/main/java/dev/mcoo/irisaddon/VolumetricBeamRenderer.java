@@ -35,7 +35,7 @@ import java.nio.FloatBuffer;
 import java.util.List;
 
 /**
- * 通用体积光锥 GPU Pass（探照灯 + Round 2 飞机探照灯共用）。
+ * 通用体积光锥 GPU Pass（探照灯与扩展灯光共用）。
  *
  * <h2>执行时机</h2>
  * <p>{@code IrisStageHooks#onAfterFinalPass}：{@code FinalPassRenderer.renderFinalPass()} 之后、

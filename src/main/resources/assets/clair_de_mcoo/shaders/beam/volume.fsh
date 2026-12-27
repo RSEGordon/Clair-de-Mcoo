@@ -626,7 +626,7 @@ void main() {
     float end = start + slope * span;
     float ratio = editable ? 1.0 : sqrt((max(start, 0.0) + 1.0) / (max(end, 0.0) + 1.0));
     float prev = tEnter;
-    // FlyMe supplies the resolved primary/accent lamp RGB. Keep the warm core
+    // The emitter supplies its resolved primary/accent RGB. Keep the warm core
     // and cool rim for white light without tinting user-selected colours twice.
     float sourcePeak = max(uBaseColor.r, max(uBaseColor.g, uBaseColor.b));
     float sourceLow = min(uBaseColor.r, min(uBaseColor.g, uBaseColor.b));

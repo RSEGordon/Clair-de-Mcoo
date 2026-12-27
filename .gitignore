@@ -16,3 +16,6 @@ Thumbs.db
 tools/dsh-mcp/.logs/
 .probe/
 
+
+# Local compile-only mod jars
+libs/

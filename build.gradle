@@ -15,7 +15,6 @@ base {
 //
 //   -Piris_jar=...             Iris (Iris shader pipeline / stage hooks)
 //   -Pmcoo_lights_jar=...      official, unmodified mcoo-lights-client jar
-//   -Pflymetothemcoo_jar=...   flymetothemcoo (Round 2 plane searchlights)
 //   -Phiore_jar=...            HiOre (Round 3 settings panel)
 //
 // None of these are hard dependencies: fabric.mod.json only lists them under
@@ -23,7 +22,8 @@ base {
 // Mixin plugins (IrisOnlyMixinPlugin / McooLightsIrisMixinPlugin).
 // ---------------------------------------------------------------------------
 def localModsDirs = [
-        file('E:/RSEGordon/MC/.minecraft/versions/26.2-Fabric 0.19.3/mods'),
+        file(findProperty('modsDir') ?: 'libs'),
+        file("../../.minecraft/versions/${project.minecraft_version}-Fabric ${project.loader_version}/mods"),
         file("${System.getProperty('user.home')}/AppData/Roaming/.minecraft/mods"),
 ]
 
@@ -32,7 +32,7 @@ def findInMods = { String glob ->
         if (!dir.isDirectory()) {
             continue
         }
-        def hits = fileTree(dir) { include glob }.files.findAll { it.isFile() }
+        def hits = fileTree(dir) { include glob; exclude '*-sources.jar', '*-javadoc.jar' }.files.findAll { it.isFile() }
         if (!hits.isEmpty()) {
             return hits.sort { it.name }.last()
         }
@@ -73,7 +73,7 @@ processResources {
     }
 }
 
-def modsRoot = 'E:/RSEGordon/MC/.minecraft/versions/26.2-Fabric 0.19.3/mods'
+def modsRoot = localModsDirs.first().absolutePath
 
 // Also accept player-prefixed filenames. The optional bridge supports legacy BeamState records.
 def mcooLightsJar = resolveOptionalJar('mcoo_lights_jar', [], '*mcoo-lights-client-*+mc26.2.jar')
@@ -81,15 +81,9 @@ def mcooLightsJar = resolveOptionalJar('mcoo_lights_jar', [], '*mcoo-lights-clie
 def irisJar = resolveOptionalJar('iris_jar', [
         "${modsRoot}/[基础] iris-fabric-1.11.2+mc26.2.jar",
         "${modsRoot}/iris-fabric-1.11.2+mc26.2.jar",
-], 'iris-fabric-*.jar')
+], '*iris-fabric-*.jar')
 
-def flymeJar = resolveOptionalJar('flymetothemcoo_jar', [
-        "${modsRoot}/flymetothemcoo-26.35.67+26.2.jar",
-], 'flymetothemcoo-*.jar')
-
-def hioreJar = resolveOptionalJar('hiore_jar', [
-        "${modsRoot}/hiore-26.53.62+26.2.jar",
-], 'hiore-*.jar')
+def hioreJar = resolveOptionalJar('hiore_jar', [], '*hiore2.0-*.jar') ?: findInMods('*hiore-*.jar')
 
 def sodiumJar = resolveOptionalJar('sodium_jar', [
         "${modsRoot}/[钠] sodium-fabric-0.9.1+mc26.2.jar",
@@ -121,12 +115,6 @@ dependencies {
     } else {
         logger.warn("[clair_de_mcoo] mcoo-lights-client jar not found (-Pmcoo_lights_jar=<path>)")
     }
-    if (flymeJar != null) {
-        compileOnly files(flymeJar)
-        logger.lifecycle("[clair_de_mcoo] flymetothemcoo compileOnly: ${flymeJar}")
-    } else {
-        logger.warn("[clair_de_mcoo] flymetothemcoo jar not found (-Pflymetothemcoo_jar=<path>)")
-    }
     if (hioreJar != null) {
         compileOnly files(hioreJar)
         logger.lifecycle("[clair_de_mcoo] HiOre compileOnly: ${hioreJar}")
@@ -140,7 +128,7 @@ loom {
         client {
             // Isolated run directory: never touches the user's daily .minecraft.
             runDir = 'run'
-            configName = 'Mcoo Radiance Dev Client'
+            configName = 'Clair de Mcoo Dev Client'
         }
     }
 }
@@ -170,14 +158,11 @@ if (devMods) {
     if (hioreJar != null) {
         devStageFiles['hiore-26.53.62+26.2.jar'] = hioreJar
     }
-    if (flymeJar != null) {
-        devStageFiles['flymetothemcoo-26.35.67+26.2.jar'] = flymeJar
-    }
 }
 
 tasks.register('stageDevMods') {
     group = 'fabric'
-    description = 'Copy the official client jar + Iris + Sodium + Fabric API + HiOre + flymetothemcoo into run/mods (-Pdev_mods=false to skip)'
+    description = 'Copy the official client jar + Iris + Sodium + Fabric API + HiOre into run/mods (-Pdev_mods=false to skip)'
     doLast {
         File modsDir = layout.projectDirectory.dir('run/mods').asFile
         modsDir.mkdirs()

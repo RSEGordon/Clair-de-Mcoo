@@ -30,26 +30,9 @@ import java.nio.FloatBuffer;
 import java.util.List;
 
 /**
- * 飞机点光源屏幕空间光晕 Pass（Round 2B）。
- *
- * <h2>为什么不用原版 3D 圆片</h2>
- * <p>{@code flymetothemcoo} 的 {@code submitFlare} 画的是一个 3D 平面圆片（billboard quad）。
- * 圆片一半埋在机翼/机身里，光栅化时被深度缓冲裁掉，于是出现“被机翼切掉的半月形硬边”。
- * 本 Pass 改成<b>屏幕空间 2D 光晕</b> + <b>9 点小圆盘深度可见性</b>：</p>
- * <ul>
- *   <li>在片元里围绕灯泡中心取样 9 个 {@code depthtex0} 线性深度（中心 + 8 个圆周点，
- *       物理灯泡半径投影后约 1.5..4.5 px）；</li>
- *   <li>{@code visibility = 通过点数 / 9}：灯泡露出时整颗光晕完整浮现，绕到机翼/机身/建筑后面时
- *       整颗光晕按比例淡出，<b>既不会被 2 厘米外的机翼切出硬边，也绝不穿模透出机身</b>；</li>
- *   <li>深度必须采样 Iris {@code depthtex0}（{@code targets.getDepthTexture()}）：飞机模型与玻璃的
- *       深度都在 depthtex0 里，用 depthtex1（不透明）会把机身当成不存在。</li>
- * </ul>
- *
- * <h2>着色</h2>
- * <p>高亮白热灯芯 {@code exp(-r²·20)} + 鲜艳饱和色光环 {@code exp(-r²·4.2)} +
- * 柔和宽幅大气散射 {@code exp(-r²·1.15)}；只有较大的外部航空灯（{@code max(width,height) ≥ 0.45}）
- * 才叠加克制的横向镜头炫光，驾驶室小指示灯保持精致。混合用 Screen Blend
- * （{@code GL_ONE, GL_ONE_MINUS_SRC_COLOR}）+ 柔和软肩限幅，颜色写掩码 {@code 0x7}，无黑边、不过曝。</p>
+ * Screen-space halos and starbursts for world, display, firework and extension lights.
+ * Sampling a disk in depthtex0 fades an occluded emitter as a whole instead of clipping
+ * its halo against nearby geometry. The same source list feeds the HDR camera bridge.
  */
 public final class IrisPointLightRenderer {
     private static final Logger LOGGER = LoggerFactory.getLogger(McooLightIrisAddon.MOD_ID);
@@ -63,10 +46,10 @@ public final class IrisPointLightRenderer {
     /** 光晕最小/最大屏幕半径（像素），保证远处不消失、近处不撑爆全屏。 */
     private static final float MIN_RADIUS_PX = 2.0F;
     private static final float MAX_RADIUS_FRACTION = 0.26F;
-    /** 飞机航空灯相对原版 flare 的半径系数：保持精致航空灯比例，避免近景变成巨大白棉球。 */
+    /** 小型定向光源的光晕半径系数。 */
     private static final float HALO_RADIUS_SCALE = 0.42F;
-    /** 地面载具（汽车大灯/尾灯/刹车灯/转向灯）真实灯罩面光源比例：贴合灯罩尺寸且不外溢穿模。 */
-    private static final float GROUND_HALO_RADIUS_SCALE = 0.68F;
+    /** 面光源按发光面尺寸缩放。 */
+    private static final float AREA_HALO_RADIUS_SCALE = 0.68F;
     private static final float MIN_BULB_PX = 1.0F;
     private static final float MAX_BULB_PX = 2.6F;
     private static final float MAX_AREA_BULB_PX = 5.5F;
@@ -76,8 +59,8 @@ public final class IrisPointLightRenderer {
     private static final float STARBURST_MAX_WORLD_RADIUS = 0.95F;
     /** Round 4: 小灯的星芒四边形至少这么大（像素），否则远处只剩 2 px 光点看不到芒。 */
     private static final float STARBURST_MIN_RADIUS_PX = 17.0F;
-    /** Round 4: 飞机外部航空灯也要有足够像素让芒尖展开（光晕仍保持物理大小）。 */
-    private static final float STARBURST_MIN_FLYME_RADIUS_PX = 18.0F;
+    /** 保证定向光源的星芒有足够的像素展开，光晕保持物理尺寸。 */
+    private static final float STARBURST_MIN_DIRECTIONAL_RADIUS_PX = 18.0F;
 
     private static final String VERTEX_SHADER = ShaderSource.load("lighting/point.vsh");
 
@@ -171,12 +154,12 @@ public final class IrisPointLightRenderer {
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
 
             initialized = true;
-            LOGGER.info("[clair_de_mcoo] IrisPointLightRenderer: 屏幕空间飞机灯光晕程序编译完成 "
+            LOGGER.info("[clair_de_mcoo] IrisPointLightRenderer: 屏幕空间点光源光晕程序编译完成 "
                     + "(program={}, vao={}, vbo={}, depthBias={}, 9-point disc visibility)", program, vao, vbo, DEPTH_BIAS);
             return true;
         } catch (Throwable throwable) {
             failed = true;
-            LOGGER.error("[clair_de_mcoo] IrisPointLightRenderer 初始化失败，飞机灯光晕停用", throwable);
+            LOGGER.error("[clair_de_mcoo] IrisPointLightRenderer 初始化失败，点光源光晕停用", throwable);
             destroy();
             return false;
         }
@@ -199,13 +182,6 @@ public final class IrisPointLightRenderer {
                           List<IrisPointLightCollector.PointLight> lights) {
         boolean photoPoints = HdrPhotoFrame.needsPoints();
         if (lights.isEmpty() && !photoPoints) return;
-        boolean flymeLights = IrisAddonConfig.flymeEnabled()
-                && IrisAddonConfig.flymeFlareIntensity() > 0.0F;
-        boolean starburstLights = IrisAddonConfig.starburstEnabled();
-        boolean worldBlockLights = IrisAddonConfig.starburstWorldBlocksEnabled() || IrisAddonConfig.bloomWorldBlockHaloEnabled();
-        if (!flymeLights && !starburstLights && !worldBlockLights && !photoPoints && !IrisAddonConfig.fireworksEnabled()) {
-            return;
-        }
         if (!ensureInitialized()) {
             return;
         }
@@ -356,16 +332,15 @@ public final class IrisPointLightRenderer {
             }
             if (!loggedFirstDraw) {
                 loggedFirstDraw = true;
-                LOGGER.info("[clair_de_mcoo] 飞机点光源 Pass 已激活：lights={} drawn={} vertices={} "
+                LOGGER.info("[clair_de_mcoo] 点光源 Pass 已激活：lights={} drawn={} vertices={} "
                                 + "depthSource=depthtex0(id={}) target={}x{} reverseZ={} bias={} "
-                                + "flareIntensity={} flareScale={} starburst={} spikes={} intensity={} length={}",
+                                + "starburst={} spikes={} intensity={} length={}",
                         lights.size(), drawn, vertexCount, depthId, width, height, reverseZ, DEPTH_BIAS,
-                        IrisAddonConfig.flymeFlareIntensity(), IrisAddonConfig.flymeFlareScale(),
                         IrisAddonConfig.starburstEnabled(), IrisAddonConfig.starburstSpikeCount(),
                         IrisAddonConfig.starburstIntensity(), IrisAddonConfig.starburstLength());
             }
         } catch (Throwable throwable) {
-            LOGGER.error("[clair_de_mcoo] 飞机点光源 Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
+            LOGGER.error("[clair_de_mcoo] 点光源 Pass 绘制失败（已捕获，不影响 HUD/GUI）", throwable);
         } finally {
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
@@ -476,8 +451,6 @@ public final class IrisPointLightRenderer {
         float halfHeightPx = height * 0.5F;
         boolean starburstEnabled = lens != null || sources != null || IrisAddonConfig.starburstEnabled();
         boolean worldBlockLights = IrisAddonConfig.bloomWorldBlockHaloEnabled();
-        boolean flymeLights = IrisAddonConfig.flymeEnabled()
-                && IrisAddonConfig.flymeFlareIntensity() > 0.0F;
         float starLength = lens == null ? IrisAddonConfig.starburstLength() : lens.length();
         int index = 0;
         int drawn = 0;
@@ -498,8 +471,6 @@ public final class IrisPointLightRenderer {
                 if (!worldBlockLights && !allowStar) {
                     continue;
                 }
-            } else if (!flymeLights && !light.firework()) {
-                continue;
             }
             view4.set(light.x(), light.y(), light.z(), 1.0F);
             viewMatrix.transform(view4);
@@ -549,7 +520,7 @@ public final class IrisPointLightRenderer {
                 allowStar = false;
             }
             boolean areaLamp = !starOnly && !worldBlock && light.areaLamp();
-            float haloMult = worldBlock ? 0.90F : (areaLamp ? GROUND_HALO_RADIUS_SCALE : HALO_RADIUS_SCALE);
+            float haloMult = worldBlock ? 0.90F : (areaLamp ? AREA_HALO_RADIUS_SCALE : HALO_RADIUS_SCALE);
             float baseRadiusX = clamp(light.halfWidth() * pixelsPerUnit * haloMult,
                     MIN_RADIUS_PX, maxRadius);
             float baseRadiusY = clamp(light.halfHeight() * pixelsPerUnit * haloMult,
@@ -577,7 +548,7 @@ public final class IrisPointLightRenderer {
             if (allowStar) {
                 // Keep a visible diffraction star even when the physical source is only a few px.
                 float minStarRadius = (starOnly || worldBlock)
-                        ? STARBURST_MIN_RADIUS_PX : STARBURST_MIN_FLYME_RADIUS_PX;
+                        ? STARBURST_MIN_RADIUS_PX : STARBURST_MIN_DIRECTIONAL_RADIUS_PX;
                 if (worldBlock) minStarRadius *= distanceSize;
                 radiusX = Math.max(radiusX, minStarRadius);
                 radiusY = Math.max(radiusY, minStarRadius);

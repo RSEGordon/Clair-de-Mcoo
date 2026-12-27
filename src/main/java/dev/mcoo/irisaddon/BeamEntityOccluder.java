@@ -258,7 +258,7 @@ public final class BeamEntityOccluder {
         return box.move(dx, dy, dz);
     }
 
-    static float currentPartialTick() {
+    public static float currentPartialTick() {
         try {
             Minecraft minecraft = Minecraft.getInstance();
             if (minecraft != null && minecraft.getDeltaTracker() != null) {

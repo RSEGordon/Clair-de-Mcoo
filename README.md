@@ -2,11 +2,15 @@
 
 **简体中文** · [English](README.en.md)
 
-Clair de Mcoo 是 **Minecraft Java 26.2** 的客户端光影增强模组。开启 Iris 光影后，探照灯能透过染色玻璃在墙上投出彩色光斑，车灯能随前轮照进弯道，飞机也能在云层上方留下彩色烟迹。
+Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头效果。把一束光打进染色玻璃，颜色会一直落到墙上。在 Flashback 里拉宽面光源，还能看到窗框的影子随之变软。
 
 [**下载最新版**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/latest) · [配置速查](docs/settings.md) · [更新记录](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
-![实机画面，从左至右为棱镜分光、S15 过弯时的尾灯流光和云上表演拉烟](docs/images/clair.jpg)
+![棱镜分光、回放布光与激光反射](docs/images/clair-6.jpg)
+
+## 从 5.x 升级
+
+**开车或飞行时想保留原来的效果，请同时安装 [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/releases/latest)。** 从 6.0 起，车灯、轮胎烟尘、尾焰和凝结尾迹由这个附属提供。两份 JAR 共用一个面板和原有配置。只用灯光与摄影的玩家下载 Clair 即可。
 
 ## 安装
 
@@ -20,8 +24,7 @@ Clair de Mcoo 是 **Minecraft Java 26.2** 的客户端光影增强模组。开�
 
 - **[夜景](docs/world-lights-4.0.3.md)与[烟花](docs/evidence/v4.0.2/fireworks.jpg) · 基础安装即可**。世界灯光随距离淡出，方块展示实体按模型轮廓发光。烟花的光晕和星芒可以分别开关。安装 Voxy 后还能显示远景区块里的灯光。
 - **[探照灯](docs/spotlight-color.md) · Mcoo Lights**。支持[小光束灯、普通光束灯和大摇头灯](docs/images/beam-lamps.jpg)，光锥随灯口尺寸和朝向变化。光束穿过染色玻璃会变色，照到墙面仍能看清纹理。方块和经过的人物会在光斑里投下阴影。
-- **[驾驶](docs/images/driving.jpg) · Fly Me to the Mcoo（FlyMe）和车包**。透过挡风玻璃能看见前灯，引擎盖仍会遮光。转弯时，尾灯流光和轮胎印沿各自的轨迹延伸。
-- **[飞行](docs/evidence/v180-contrail/02_high_alt_volumetric_sunset.png) · FlyMe 和机包**。从起飞到巡航，可以看到着陆灯、航行灯、喷口尾焰和凝结尾迹。表演时想拉出彩烟，还需要支持拉烟接口的 FlyMe 版本。
+- **[驾驶与飞行](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) · Clair de Mcoo: Sillage**。配合 Fly Me to the Mcoo 和相应的载具包，体验随动大灯、尾灯流光、轮胎烟尘和凝结尾迹。
 
 **光影兼容性**　S15 夜间驾驶实测使用 Iris 1.11.2、Sodium 0.9.1、Complementary Unbound r5.10.1 和 Euphoria Patches 1.11.6。其他光影的测试范围见[实机记录](docs/verification-4.0.0.md)。PBR 光束倒影需要光影包提供法线和反射数据。
 
@@ -39,24 +42,28 @@ Clair de Mcoo 是 **Minecraft Java 26.2** 的客户端光影增强模组。开�
 
 ## 调整画面
 
-安装可选的 **HiOre 26.52.57 或更高版本**，即可边看画面边调参数。从 Mcoo Lights 或 FlyMe 面板左上角的 **☰** 选择 **Clair de Mcoo**，也可以在「选项 → 控制 → 按键绑定」中搜索「打开 Clair de Mcoo 面板」并分配按键。默认未绑定。
+使用 HiOre 2.0 时，按 **H** 在模组中心打开 **Clair de Mcoo**。左侧选择分类，右侧滚动调整参数。面板跟随模组中心配色，右上角可以临时预览其他主题。
 
-| 想调整的效果 | 在面板里怎么调 |
+![Clair 6.0 单装时的设置面板](docs/images/panel-6.jpg)
+
+| 场景 | 调整方法 |
 | --- | --- |
-| 路中央够亮，弯道内侧却看不清 | 在「地面 → 大灯」增大「张角」，或打开「大灯随动」。只想调车灯亮度，也在这里改。 |
-| 车底灯照得太宽 | 先在 FlyMe 外观设置里选颜色，再到「地面」调低「车底灯范围」。 |
-| 烟花太刺眼 | 在「星芒」关闭「烟花星芒」，保留「光晕」里的「烟花光晕」。 |
-| 夜景掉帧 | 先点「存为自定义」保留当前设置，再试 Med 档，或单独调低「光晕 → 分辨率比例」。 |
+| 光柱边缘太硬 | 在「体积光束」提高「边缘柔化」，再用「中心聚光」调整亮芯 |
+| 想保留烟花光晕，去掉星芒 | 在「镜头星芒」关闭烟花星芒，保留「镜头光晕」里的烟花光晕 |
+| 夜景灯光多，帧率偏低 | 点「存为自定义」保留当前设置，再试 Med 档或降低光晕分辨率 |
+| 找不到「飞行特效」和「地面特效」 | 安装 [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage)。两页会出现在「场景」分组中 |
 
-没有 HiOre 也能用。首次启动后可直接编辑 `config/clair_de_mcoo.properties`，游戏会自动重载。[查看配置键、取值范围与排查步骤 →](docs/settings.md)
+早期 HiOre（26.52.57+）可从兼容模组的 **☰** 菜单进入。也可以在「选项 → 控制 → 按键绑定」给「打开 Clair de Mcoo 面板」分配快捷键。
+
+没有 HiOre 时，直接编辑 `config/clair_de_mcoo.properties`。本体会保留未安装附属的配置键。[查看配置与常见问题](docs/settings.md)
 
 <details>
 <summary><strong>开发者 · 本地构建与摄影接口</strong></summary>
 
-使用 JDK 25 和仓库自带的 Gradle Wrapper。编译完整源码需要 Iris、Mcoo Lights、FlyMe 和 HiOre 的 26.2 版 JAR。若 [构建脚本](build.gradle) 没有找到它们，可显式指定路径。
+使用 JDK 25 和 Gradle Wrapper。将 `-PmodsDir` 指向包含 26.2 版 Iris、HiOre 和 Mcoo Lights Client 的目录。加入 Flashback 0.43.6 和 Vector3 后，构建会包含回放支持并运行 `editorShaderTest`。本体编译无需 FlyMe 和 Sillage。
 
 ```powershell
-.\gradlew.bat build "-Piris_jar=C:/mods/iris.jar" "-Pmcoo_lights_jar=C:/mods/mcoo-lights.jar" "-Pflymetothemcoo_jar=C:/mods/flyme.jar" "-Phiore_jar=C:/mods/hiore.jar"
+.\gradlew.bat build "-PmodsDir=C:/mods"
 ```
 
 版本号取自 [VERSION](VERSION)，产物位于 `build/libs/`。`-sources.jar` 仅供开发使用。

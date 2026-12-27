@@ -5,109 +5,63 @@ import dev.hiore.components.IconRegistry;
 import dev.hiore.components.IconSpec;
 
 /**
- * HiOre 抽屉和面板共用的 8×8 点阵图标。抽屉可在面板打开前显示。
+ * HiOre 2 SVG symbols. A single legacy fallback keeps older clients loadable.
  */
-final class IrisAddonPanelIcons {
+public final class IrisAddonPanelIcons {
     static final IconKey ADVANCED = IconKey.of("clair_de_mcoo:advanced");
-    static final IconKey GROUND = IconKey.of("clair_de_mcoo:ground");
-    static final IconKey RADIANCE = IconKey.of("clair_de_mcoo:radiance");
+    public static final IconKey RADIANCE = IconKey.of("clair_de_mcoo:radiance");
     static final IconKey LASER = IconKey.of("clair_de_mcoo:laser");
     static final IconKey BEAM = IconKey.of("clair_de_mcoo:beam");
     static final IconKey BLOOM = IconKey.of("clair_de_mcoo:bloom");
     static final IconKey STARBURST = IconKey.of("clair_de_mcoo:starburst");
-    static final IconKey PLANE = IconKey.of("clair_de_mcoo:plane");
     static final IconKey INFO = IconKey.of("clair_de_mcoo:info");
 
+    static final IconKey SWITCH = IconKey.of("clair_de_mcoo:switch");
     private static boolean registered;
 
     private IrisAddonPanelIcons() {
     }
 
-    static void ensureRegistered() {
-        if (registered) {
-            return;
+    private static void register(IconKey key, String name) {
+        registerPath(key, "/assets/clair_de_mcoo/" + name + ".svg");
+    }
+
+    static IconKey extensionIcon(String id) {
+        IconKey key = IconKey.of(id);
+        if (!IconRegistry.isRegistered(key)) {
+            String[] parts = id.split(":", 2);
+            registerPath(key, "/assets/" + parts[0] + "/ui/" + parts[1] + ".svg");
         }
-        IconRegistry.register(LASER, IconSpec.ofStrings(
-                ".....#..",
-                "....###.",
-                ".....#..",
-                "....#...",
-                ".#.#....",
-                "..#.....",
-                ".###....",
-                "##......"));
-        IconRegistry.register(ADVANCED, IconSpec.ofStrings(
-                "..##....",
-                "########",
-                "..##....",
-                "........",
-                ".....##.",
-                "########",
-                ".....##.",
-                "........"));
-        IconRegistry.register(GROUND, IconSpec.ofStrings(
-                "..####..",
-                ".#....#.",
-                ".#....#.",
-                "########",
-                "#.####.#",
-                "########",
-                ".##..##.",
-                "........"));
-        IconRegistry.register(RADIANCE, IconSpec.ofStrings(
-                "...##...",
-                "#..##..#",
-                ".#....#.",
-                "...##...",
-                "..####..",
-                ".######.",
-                "........",
-                "########"));
-        IconRegistry.register(BEAM, IconSpec.ofStrings(
-                "...##...",
-                "..####..",
-                ".######.",
-                "..####..",
-                "...##...",
-                "...##...",
-                "..####..",
-                ".######."));
-        IconRegistry.register(BLOOM, IconSpec.ofStrings(
-                "...##...",
-                "...##...",
-                ".######.",
-                "..####..",
-                ".######.",
-                "...##...",
-                "...##...",
-                "........"));
-        IconRegistry.register(STARBURST, IconSpec.ofStrings(
-                "...#....",
-                "#..#..#.",
-                ".#.#.#..",
-                "..###...",
-                "#######.",
-                "..###...",
-                ".#.#.#..",
-                "#..#..#."));
-        IconRegistry.register(PLANE, IconSpec.ofStrings(
-                "...#....",
-                "..###...",
-                ".#####..",
-                "#######.",
-                ".#####..",
-                "...#....",
-                "..#.#...",
-                "........"));
-        IconRegistry.register(INFO, IconSpec.ofStrings(
-                "..####..",
-                ".#....#.",
-                "#..##..#",
-                "#..##..#",
-                "#......#",
-                "#..##..#",
-                ".#....#.",
-                "..####.."));
+        return key;
+    }
+
+    private static void registerPath(IconKey key, String path) {
+        try (var in = IrisAddonPanelIcons.class.getResourceAsStream(path)) {
+            if (in == null) throw new java.io.IOException(path);
+            String svg = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            IconRegistry.class.getMethod("registerSvg", IconKey.class, String.class).invoke(null, key, svg);
+        } catch (NoSuchMethodException oldVersion) {
+            // The text label is sufficient on clients without SVG support.
+        } catch (ReflectiveOperationException | java.io.IOException | LinkageError unavailable) {
+            dev.mcoo.irisaddon.McooLightIrisAddon.LOGGER.warn("HiOre SVG {}", path, unavailable);
+        }
+        if (!IconRegistry.isRegistered(key)) {
+            IconRegistry.register(key, IconSpec.ofStrings(
+                    "........", "........", "........", "...##...",
+                    "...##...", "........", "........", "........"));
+        }
+    }
+
+    static void ensureRegistered() {
+        if (registered) return;
+        register(RADIANCE, "clair-white");
+        register(BEAM, "ui/beam");
+        register(ADVANCED, "ui/advanced");
+        register(LASER, "ui/laser");
+        register(BLOOM, "ui/bloom");
+        register(STARBURST, "ui/starburst");
+        register(INFO, "ui/info");
+        register(SWITCH, "ui/switch");
         registered = true;
     }
 }

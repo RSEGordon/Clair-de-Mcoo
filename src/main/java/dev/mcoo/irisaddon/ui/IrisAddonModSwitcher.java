@@ -4,17 +4,10 @@ import dev.hiore.adapter262.HiOreScreenRegistry;
 import dev.hiore.components.LiteralText;
 import dev.mcoo.irisaddon.McooLightIrisAddon;
 
-/**
- * 把本模组的配置面板注册进 HiOre 的跨模组切换抽屉。
- *
- * <p><b>只有本类直接引用 {@code dev.hiore.*}</b>（除了同样反射加载的
- * {@link IrisAddonPanelScreen}）。HiOre 是 Java 25（class 69），本模组编译到 release 21；
- * 主类在 {@code HiOreBridge.available()} 为 true 时才通过反射调用 {@link #register()}，
- * 因此未安装 HiOre 的客户端永远不会加载本类，零 {@code NoClassDefFoundError}。</p>
- */
+/** Registers the optional HiOre drawer and the 2.0 catalog under one id. */
 public final class IrisAddonModSwitcher {
     /** 抽屉 currentId 与 {@link #register()} 必须一致。 */
-    public static final String SCREEN_ID = McooLightIrisAddon.MOD_ID + ":panel";
+    public static final String SCREEN_ID = McooLightIrisAddon.MOD_ID;
     /** 排在 Mcoo Lights（100）之后，保持 Mcoo 系列相邻。 */
     private static final int PRIORITY = 110;
 
@@ -34,11 +27,20 @@ public final class IrisAddonModSwitcher {
                     SCREEN_ID,
                     new LiteralText("Clair de Mcoo"),
                     IrisAddonPanelIcons.RADIANCE,
-                    null,
+                    SCREEN_ID + ":assets/clair_de_mcoo/icon.png",
                     PRIORITY,
                     HiOreBridge::available,
                     () -> IrisAddonPanelUi.open()));
             registered = true;
+            try {
+                Class.forName("dev.hiore.adapter262.HiOreModCatalog")
+                        .getMethod("registerLauncher", String.class, Runnable.class)
+                        .invoke(null, SCREEN_ID, (Runnable) IrisAddonPanelUi::open);
+            } catch (ClassNotFoundException | NoSuchMethodException legacy) {
+                // HiOre 1.x exposes the drawer only.
+            } catch (ReflectiveOperationException | LinkageError failure) {
+                McooLightIrisAddon.LOGGER.warn("HiOre 聚合页入口注册失败，保留抽屉入口", failure);
+            }
             McooLightIrisAddon.LOGGER.info("HiOre 跨模组切换条目已注册：{}（priority={}）", SCREEN_ID, PRIORITY);
         } catch (Throwable throwable) {
             McooLightIrisAddon.LOGGER.warn("HiOre 跨模组切换条目注册失败（不影响其它功能）", throwable);

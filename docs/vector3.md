@@ -1,6 +1,6 @@
 # Flashback 中的 Clair 光线追踪
 
-适用版本为 Minecraft 26.2、Flashback 0.43.6 和本地移植版 Vector3 1.4.1+mc26.2.r2 或 1.5.0+mc26.2.r1。Clair 5.1.0 首次安装默认保留 Vector3 灯光。打开回放，从「窗口 → Clair 光线追踪」勾选「接管 Vector3 灯光渲染」。关闭窗口保留效果，取消勾选才恢复原生渲染。
+适用版本为 Minecraft 26.2、Flashback 0.43.6 和本地移植版 Vector3 1.4.1+mc26.2.r2 或 1.5.0+mc26.2.r1。首次安装默认保留 Vector3 灯光。Clair 6.x 本体包含回放布光和 HDR 接口，无需载具附属。打开回放，从「窗口 → Clair 光线追踪」勾选「接管 Vector3 灯光渲染」。关闭窗口保留效果，取消勾选才恢复原生渲染。
 
 ## 拍摄时怎么调
 

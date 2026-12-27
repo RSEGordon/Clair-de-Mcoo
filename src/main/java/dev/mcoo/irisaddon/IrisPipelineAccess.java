@@ -320,7 +320,7 @@ public final class IrisPipelineAccess {
 
     /**
      * 当前帧渲染主世界使用的完整视图矩阵（优先使用 Iris 捕获的 {@code gbufferModelView}，
-     * 完整包含 {@code flymetothemcoo} 的三轴滚转/俯仰与座舱偏移；首帧未初始化时回退到
+     * 完整包含 相机的三轴滚转/俯仰与座舱偏移；首帧未初始化时回退到
      * {@link net.minecraft.client.Camera#getViewRotationMatrix}）。
      */
     public static org.joml.Matrix4f viewMatrix(net.minecraft.client.Camera camera) {

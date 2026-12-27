@@ -65,11 +65,11 @@ public final class IrisBloomRenderer {
         if (!includeDisplays && !hasLaser) return;
         boolean hasBlockDisplay = includeDisplays && !IrisBloomCollector.candidates().isEmpty()
                 && IrisBloomCollector.hasGeometry();
-        boolean hasLampFaces = includeDisplays && IrisAddonConfig.flymeEnabled() && IrisLampFaceCollector.hasGeometry();
+        boolean hasLampFaces = includeDisplays && IrisLampFaceCollector.hasGeometry();
         if (!hasLaser && !hasBlockDisplay && !hasLampFaces) {
             if (lastHadCandidates) {
                 lastHadCandidates = false;
-                LOGGER.info("[clair_de_mcoo] Bloom Pass 已跳过：本帧无 Block Display / 飞机灯罩候选"
+                LOGGER.info("[clair_de_mcoo] Bloom Pass 已跳过：本帧无 Block Display / 自发光面候选"
                         + "（Mask/Blur/Composite 全部零 GPU 调用）");
             }
             return;

@@ -4,15 +4,12 @@ import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 import net.minecraft.client.Minecraft;
 
 import static dev.mcoo.irisaddon.IrisStageHooks.logFailure;
+import static dev.mcoo.irisaddon.ClairRenderExtension.Stage.*;
 
 /** Render-thread owner of the post-Iris passes. Timing slots are part of the benchmark logs. */
 final class FinalPassPipeline {
     private final GpuVoxelGrid voxels = new GpuVoxelGrid();
     private final VolumetricBeamRenderer beams = new VolumetricBeamRenderer(voxels);
-    private final IrisWingtipTrailRenderer trails = new IrisWingtipTrailRenderer();
-    private final IrisJetFlameRenderer jets = new IrisJetFlameRenderer();
-    private final IrisGroundEffectsRenderer ground = new IrisGroundEffectsRenderer();
-    private final IrisLampFaceRenderer lamps = new IrisLampFaceRenderer();
     private final IrisPointLightRenderer points = new IrisPointLightRenderer();
     private final IrisBloomRenderer bloom = new IrisBloomRenderer();
 
@@ -34,36 +31,22 @@ final class FinalPassPipeline {
         // 供本模组全部 OpenGL 3.3 Pass 使用，finally 里无条件恢复，绝不影响后续 HUD。
         int savedClipDepthMode = IrisPipelineAccess.pushStandardClipControl();
         try {
-            renderSkids(pipeline, targets);
+            RenderExtensions.render(BEFORE_BEAMS, pipeline, targets, voxels);
             PassTimings.mark(2);
             renderBeams(pipeline, targets);
             PassTimings.mark(3);
-            renderAtmosphere(pipeline, targets);
+            RenderExtensions.render(AFTER_BEAMS, pipeline, targets, voxels);
+            PassTimings.mark(4);
+            RenderExtensions.render(ATMOSPHERE, pipeline, targets, voxels);
+            PassTimings.mark(5);
+            RenderExtensions.render(EMISSIVE_FACES, pipeline, targets, voxels);
+            PassTimings.mark(6);
             renderLights(pipeline, targets);
         } finally {
             IrisPipelineAccess.popClipControl(savedClipDepthMode);
             try {
                 if (!HdrPhotoFrame.deferred()) HdrPhotoFrame.finish();
             } finally { PassTimings.mark(9); }
-        }
-    }
-
-    private void renderSkids(IrisRenderingPipeline pipeline, IrisRenderTargets targets) {
-        try {
-            // v2.1.0: 在光束阶段结束之前快照本帧全部光束与点光源（尾灯/刹车灯/转向灯/探照灯），
-            // 供后续 3D 体积烧胎烟与路面扬尘做实时内部散射照亮！
-            Minecraft mc = Minecraft.getInstance();
-            net.minecraft.world.phys.Vec3 eye = (mc != null && mc.gameRenderer != null
-                    && mc.gameRenderer.mainCamera() != null)
-                    ? mc.gameRenderer.mainCamera().position() : null;
-            ground.captureLights(VolumetricBeamCollector.candidates(),
-                    IrisPointLightCollector.scatterLights(),
-                    IrisBloomCollector.candidates(), eye);
-            // v2.1.0 Pass A: 地面刹车印/车辙印必须在 beams 之前画在路面上，
-            // 这样大灯体积光束和地面光斑会自然照在刹车印上方，绝不穿到光束前面！
-            ground.renderSkids(pipeline, targets);
-        } catch (Throwable throwable) {
-            logFailure("IrisGroundEffectsRenderer(skids)", throwable);
         }
     }
 
@@ -85,36 +68,7 @@ final class FinalPassPipeline {
         }
     }
 
-    private void renderAtmosphere(IrisRenderingPipeline pipeline, IrisRenderTargets targets) {
-        try {
-            // v1.6.0 / v1.8.1: cinematic GPU wingtip vortex + true 3D volumetric contrail clouds
-            // with full depthtex0/depthtex1 + 3D voxel grid player-occlusion disambiguation.
-            trails.render(pipeline, targets, voxels);
-        } catch (Throwable throwable) {
-            logFailure("IrisWingtipTrailRenderer", throwable);
-            IrisWingtipTrailCollector.clear();
-        }
-        PassTimings.mark(4);
-        try {
-            // v2.1.0 Pass B: 3D 体积烧胎浓烟与路面彩色扬尘（在 beams/TRAIL 之后、lamps/points 之前）
-            ground.renderPuffs(pipeline, targets);
-        } catch (Throwable throwable) {
-            logFailure("IrisGroundEffectsRenderer(puffs)", throwable);
-            IrisGroundEffectsCollector.clear();
-        }
-        PassTimings.mark(5);
-    }
-
     private void renderLights(IrisRenderingPipeline pipeline, IrisRenderTargets targets) {
-        try {
-            // Round 2B: luminous lamp lenses first (they are the actual emissive surfaces),
-            // then the screen-space point-light halos, then HDR bloom (which also eats the lenses).
-            lamps.render(pipeline, targets);
-        } catch (Throwable throwable) {
-            logFailure("IrisLampFaceRenderer", throwable);
-            IrisLampFaceCollector.clear();
-        }
-        PassTimings.mark(6);
         try {
             WorldLightBlockScanner.collect(Minecraft.getInstance());
         } catch (Throwable throwable) {
@@ -127,14 +81,7 @@ final class FinalPassPipeline {
             logFailure("FireworkLights", throwable);
         }
         PassTimings.mark(7);
-        // Keep the compact Mach cells out of the isolated point-source starburst detector.
-        try {
-            jets.renderCandidates(pipeline, targets, voxels);
-        } catch (Throwable throwable) {
-            logFailure("IrisJetFlameRenderer", throwable);
-        } finally {
-            IrisJetFlameCollector.clear();
-        }
+        RenderExtensions.render(BEFORE_POINTS, pipeline, targets, voxels);
         try {
             points.renderCandidates(pipeline, targets, voxels, IrisPointLightCollector.candidates());
         } catch (Throwable throwable) {
@@ -165,10 +112,13 @@ final class FinalPassPipeline {
         GpuVoxelGrid.invalidateAll();
         beams.destroy();
         voxels.destroy();
-        trails.destroy();
-        jets.destroy();
-        ground.destroy();
-        lamps.destroy();
+        for (var renderer : RenderExtensions.ALL) {
+            try {
+                renderer.destroy();
+            } catch (Throwable failure) {
+                logFailure(renderer.getClass().getSimpleName() + "/destroy", failure);
+            }
+        }
         points.destroy();
         bloom.destroy();
     }

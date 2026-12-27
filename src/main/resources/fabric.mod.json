@@ -4,7 +4,7 @@
   "version": "${version}",
   "name": "Clair de Mcoo",
   "icon": "assets/clair_de_mcoo/icon.png",
-  "description": "Client-side lighting for Iris shader packs. Adds volumetric beams, laser reflection and refraction, bloom, vehicle and aircraft effects, and HDR light layers for photography mods.",
+  "description": "为探照灯和激光模拟反射、折射与色散，在 Flashback 回放中布光，调整软阴影、光晕与星芒。",
   "authors": [
     "RSEGordon"
   ],
@@ -24,8 +24,7 @@
     "clair_de_mcoo.vector.mixins.json",
     "clair_de_mcoo.client.mixins.json",
     "clair_de_mcoo.iris.mixins.json",
-    "clair_de_mcoo.mcoo_lights.mixins.json",
-    "clair_de_mcoo.flymetothemcoo.mixins.json"
+    "clair_de_mcoo.mcoo_lights.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=0.19.2",
@@ -35,7 +34,6 @@
   "suggests": {
     "iris": "*",
     "mcoo_lights": "*",
-    "flymetothemcoo": "*",
     "hiore": ">=26.52.57"
   }
 }

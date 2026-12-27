@@ -3,22 +3,7 @@ package dev.mcoo.irisaddon;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 本帧飞机灯罩自发光面的顶点流（**无 flymetothemcoo 依赖**）。
- *
- * <p>{@code VehicleLightRenderer$LightPass#renderLampFaces} 会读取
- * {@code BBFaceContainer} 里每个 4 顶点 {@code BBFace}（真实灯罩三角面，绝不用包围盒），
- * 乘 {@code poseMatrix} 得到相机相对坐标。原版把这些面写进 {@code DeferredRenderBuffer}
- * （shaderpack 不认识的自建延迟缓冲）；本模组接管后：</p>
- * <ul>
- *   <li>{@link IrisLampFaceRenderer} 在 final pass 之后按 {@code depthtex0} 做深度贴合，
- *       把灯罩表面本身画亮（光影下不再是黑块）；</li>
- *   <li>同一份顶点流喂给 {@link EmissionMaskRenderer} 的“无贴图纯色发光面”路径，
- *       让机翼灯罩/驾驶室发光面带上 HDR Bloom。</li>
- * </ul>
- *
- * <p>顶点格式：位置(3) + 颜色(3)，颜色已经乘过 {@code clamp(brightness, 0, 1)}，与官方一致。</p>
- */
+/** Camera-relative emissive triangles (position + RGB) shared by extensions and bloom. */
 public final class IrisLampFaceCollector {
     public static final int FLOATS_PER_VERTEX = 6;
 
@@ -53,6 +38,12 @@ public final class IrisLampFaceCollector {
 
     public static int meshFloatCount() {
         return meshFloatCount;
+    }
+
+    /** Replay the currently bound emitter mesh into the optional linear scene capture. */
+    public static void drawPhoto(int photoUniform, int vertices) {
+        var scene = HdrPhotoFrame.scene();
+        if (scene != null) scene.draw(photoUniform, 1, vertices);
     }
 
     public static int vertexCount() {

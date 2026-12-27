@@ -3,27 +3,7 @@ package dev.mcoo.irisaddon;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 本帧载具、方块、展示实体和烟花的点光源候选队列（无 Iris / FlyMe 依赖）。
- *
- * <p>{@code VehicleLightRenderer$LightPass#submitFlare} 在 Iris 光影开启时不再把灯画成
- * 3D 平面圆片（那个圆片会被机翼/机身/垂尾硬裁切，出现半月形硬边），而是由
- * {@code VehicleLightIrisMixin} 把每颗灯转成这里的候选；真正的屏幕空间光晕由
- * {@link IrisPointLightRenderer} 在 {@code IrisStageHooks#onAfterFinalPass} 里绘制。</p>
- *
- * <h2>坐标空间</h2>
- * <p>位置一律是<b>相机相对</b>坐标（相机在原点）。{@code flymetothemcoo} 的
- * {@code poseMatrix} 恰好就是“模型局部 → 相机相对”矩阵（其
- * {@code LightCameraAnchor.inverseOrigin} 用 {@code pose^-1} 求相机在局部空间的位置可以证明），
- * 所以这里直接保存 {@code pose * localPos}，绘制时无需再减去相机世界坐标，精度最好。</p>
- *
- * <h2>方向性衰减</h2>
- * <p>{@code axis} 是灯在<b>相机相对/世界</b>空间里的朝向（由 pose 的线性部分旋转得到）。
- * {@code submitFlare} 原逻辑是
- * {@code intensity = brightness * pow(dot(axis, towardCamera), 0.6) * (1 + 0.6 * darkness)}，
- * 只对朝向相机的一面可见：驾驶室仪表灯只朝驾驶室方向亮、尾灯朝后亮、全向灯 360° 可见。
- * 这个衰减在登记候选时按同一公式算好，避免逐帧重复。</p>
- */
+/** Camera-relative point lights shared by world, display, firework and extension emitters. */
 public final class IrisPointLightCollector {
     /**
      * 一颗点光源。保留各版本构造器；内部调用用来源工厂明确指定光晕、星芒和尺寸策略。
@@ -62,7 +42,7 @@ public final class IrisPointLightCollector {
                     star, false, true, false, id);
         }
 
-        static PointLight vehicle(long id, float x, float y, float z, float axisX, float axisY, float axisZ,
+        public static PointLight vehicle(long id, float x, float y, float z, float axisX, float axisY, float axisZ,
                                   float halfWidth, float halfHeight, float r, float g, float b,
                                   float intensity, float star, boolean areaLamp) {
             return new PointLight(x, y, z, axisX, axisY, axisZ, halfWidth, halfHeight, r, g, b,
@@ -159,11 +139,11 @@ public final class IrisPointLightCollector {
         }
     }
 
-    static void addScatter(PointLight light) {
+    public static void addScatter(PointLight light) {
         if (SCATTER.size() < 4096) SCATTER.add(light);
     }
 
-    static List<PointLight> scatterLights() {
+    public static List<PointLight> scatterLights() {
         return SCATTER;
     }
 

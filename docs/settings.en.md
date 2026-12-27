@@ -4,15 +4,6 @@
 
 Clair creates `config/clair_de_mcoo.properties` in your instance on first launch. Close the panel before editing the file. Clair checks for changes about once a second. The tables list common settings for a fresh configuration. Presets and existing files can override them. A multiplier of `1.0` means 100%.
 
-## Try steering headlights
-
-In FlyMe, switch on the headlights of a car that reports steering angles. In Clair, go to Ground (地面) and enable 大灯随动, or edit these two lines in the file. The headlights turn up to 8° in either direction and straighten as the wheels return to center.
-
-```properties
-flyme.headlightSteering=true
-flyme.headlightSteeringAngle=8.0
-```
-
 ## Beams and surfaces
 
 | Key | Default | Effect |
@@ -68,31 +59,12 @@ Missing reflection and refraction keys inherit the corresponding beam settings o
 
 ## FlyMe cars and aircraft
 
-| Key | Default | Effect |
-| --- | --- | --- |
-| `flyme.enabled` | `true` | Vehicle lighting integration, on the Aircraft tab (飞机) |
-| `flyme.beamIntensity` | `1.0` | Shared headlight and landing light intensity |
-| `flyme.flareIntensity` | `1.0` | Point light and lamp glow intensity |
-| `flyme.flareScale` | `1.0` | Point light and lamp glow size |
-| `flyme.headlightIntensity` | `1.0` | Headlight intensity only, 0–3.0 |
-| `flyme.headlightSpread` | `1.0` | Headlight spread, 0.25–2.5 times the beam’s end diameter |
-| `flyme.headlightSteering` | `false` | Steer headlights with the front wheels |
-| `flyme.headlightSteeringAngle` | `8.0` | Maximum deflection per side, 0–20° |
-| `flyme.underglowSpread` | `0.65` | Underglow spread, 0.30–1.50 |
-| `flyme.underglowIntensity` | `1.5` | Underglow brightness, 0–4.0 |
-| `flyme.groundEffectsEnabled` | `true` | Wheel effects |
-| `flyme.taillightTrailEnabled` | `true` | Taillight trails |
-| `flyme.taillightTrailIntensity` | `1.0` | Taillight trail brightness, 0.20–2.50 |
-| `flyme.taillightTrailLength` | `1.0` | Taillight trail length, 0.30–2.50 |
-| `flyme.trailEnabled` | `true` | Aircraft trails and Clair’s airshow smoke renderer |
-| `flyme.trailLength` | `1.25` | Aircraft trail lifetime multiplier, 0.40–4.00 |
+Install [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) with Clair 6.x to enable the flight and ground pages. The add-on reads the original `flyme.*` keys in the same file. [All 30 settings](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/blob/main/docs/settings.en.md)
 
 ## Troubleshooting
 
-- **No effects at all.** Check that Iris has a shader pack active in the current world. Open About (关于) to check which integrations are available. HiOre is only needed for the panel.
-- **No headlights or landing lights.** Check the vehicle’s own lights and the two shared switches, `beam.enabled` and `flyme.enabled`. The Aircraft tab (飞机) also controls car lighting.
-- **No colored smoke.** Use a FlyMe version with the smoke API. Enable smoke in FlyMe and turn on both `flyme.enabled` and `flyme.trailEnabled`.
-- **No beam reflection.** Check both LabPBR decoding and PBR beam reflections under Advanced (高级). The shader pack must provide normals and reflectivity. Try a compatible Complementary / Euphoria setup.
+- **No effects at all.** Check that Iris has a shader pack active in the current world. Open About (关于模组) to check which integrations are available. HiOre is only needed for the panel.
+- **No beam reflection.** Check both LabPBR decoding and PBR beam reflections under 光线追踪. The shader pack must provide normals and reflectivity. Try a compatible Complementary / Euphoria setup.
 - **Frame drops around lights.** Change one setting at a time in the same scene. Try `bloom.resolutionScale=0.25` for busy night scenes or `beam.opticalRays=64` for scenes with many reflections and refractions.
 
 [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues) with your mod versions, shader pack, preset and a screenshot. For vehicle issues, include the vehicle pack and camera view.

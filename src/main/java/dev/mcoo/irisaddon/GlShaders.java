@@ -4,11 +4,11 @@ import com.mojang.blaze3d.opengl.GlStateManager;
 import org.lwjgl.opengl.GL20;
 
 /** 极小的 GLSL 编译 / 链接工具（供 GPU DDA Pass 与体积光锥共用）。 */
-final class GlShaders {
+public final class GlShaders {
     private GlShaders() {
     }
 
-    static int compile(int type, String label, String source) {
+    public static int compile(int type, String label, String source) {
         int shader = GlStateManager.glCreateShader(type);
         GlStateManager.glShaderSource(shader, source);
         GlStateManager.glCompileShader(shader);
@@ -20,7 +20,7 @@ final class GlShaders {
         return shader;
     }
 
-    static int link(String label, int vertexShader, int fragmentShader) {
+    public static int link(String label, int vertexShader, int fragmentShader) {
         int linked = GlStateManager.glCreateProgram();
         GlStateManager.glAttachShader(linked, vertexShader);
         GlStateManager.glAttachShader(linked, fragmentShader);

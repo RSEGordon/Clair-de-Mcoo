@@ -2,11 +2,15 @@
 
 [简体中文](README.md) · **English**
 
-Clair de Mcoo adds lighting and vehicle effects to **Minecraft Java 26.2** with Iris shaders. Shine a searchlight through stained glass to cast color on a wall, steer your headlights into a bend, or draw a trail of colored smoke above the clouds.
+Clair de Mcoo adds lighting and lens effects to Iris shaders on **Minecraft Java 26.2**. Shine a light through stained glass to cast color on a wall. In Flashback, widen an area light to soften the shadow of a window frame.
 
 [**Download the latest release**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/latest) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
-![In-game views of light splitting through a prism, an S15 leaving two curved taillight trails, and red display smoke above the clouds](docs/images/clair.jpg)
+![Prism dispersion, replay lighting and laser reflection](docs/images/clair-6.jpg)
+
+## Upgrading from 5.x
+
+**For driving or flying, install [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/releases/latest) alongside Clair.** Starting with 6.0, the add-on supplies vehicle lights, tire smoke, jet exhaust and contrails. Both JARs use the same panel and existing settings. For lighting and photography alone, download Clair.
 
 ## Installation
 
@@ -20,8 +24,7 @@ Use **Java 25 or later**, **Fabric Loader 0.19.2 or later**, and builds of Iris 
 
 - **[Night scenes](docs/evidence/v4.0.3/distance.png) and [fireworks](docs/evidence/v4.0.2/fireworks.jpg)** work with the base setup. Lights fade with distance, and bloom follows the shape of block displays. Firework bloom and starbursts have separate switches. Voxy adds support for distant terrain.
 - **[Searchlights](docs/evidence/v4.0.1/glass.jpg) · Mcoo Lights**. Clair follows the lens size and aim of [small, standard and large moving-head lamps](docs/images/beam-lamps.jpg). Stained glass tints the beam and the spot it casts. Blocks and entities cast shadows, and the illuminated surface retains its texture.
-- **[Driving](docs/images/driving.jpg) · Fly Me to the Mcoo (FlyMe) + car pack**. See the beams through the windshield while the hood still blocks your view of the road directly ahead. Taillight trails and tire marks trace separate curves through a turn.
-- **[Flying](docs/evidence/v180-contrail/02_high_alt_volumetric_sunset.png) · FlyMe + aircraft pack**. Look for landing lights, navigation lights, exhaust flames and contrails. Colored airshow smoke requires a FlyMe build with the smoke API.
+- **[Driving and flight](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) · Clair de Mcoo: Sillage**. Add Fly Me to the Mcoo and a compatible vehicle pack for steering headlights, taillight trails, smoke and contrails.
 
 **Shader compatibility.** The S15 night drive was tested with Iris 1.11.2, Sodium 0.9.1, Complementary Unbound r5.10.1 and Euphoria Patches 1.11.6. See the [shader pack comparisons](docs/evidence/v4.0.0/packs.jpg) for earlier tests. PBR beam reflections require a shader pack that exposes surface normals and reflectivity.
 
@@ -39,26 +42,23 @@ Open **Window → Clair 光线追踪** and enable **接管 Vector3 灯光渲染*
 
 ## Adjust the look
 
-Install **HiOre 26.52.57 or later** for live controls. Open the **☰** menu in Mcoo Lights or FlyMe and select **Clair de Mcoo**. You can also assign a shortcut under **Options → Controls → Key Binds → Open Clair de Mcoo Panel**. The shortcut is unbound by default.
+With HiOre 2.0, press **H** and choose **Clair de Mcoo** in the mod hub. Select a category on the left and scroll the settings on the right. The theme button previews a palette until the panel closes.
 
-The panel uses Chinese labels. Here are the controls you’ll need most often.
+![Clair 6.0 settings without vehicle effects](docs/images/panel-6.jpg)
 
-| If you want to… | Try this |
-| --- | --- |
-| See farther into a bend | Under Ground → Headlights (地面 → 大灯), increase beam spread (张角) or enable steering headlights (大灯随动). Brightness (亮度) is a separate control. |
-| Keep the underglow close to the car | Pick a color in FlyMe’s appearance settings, then reduce underglow spread (车底灯范围) under Ground (地面). |
-| Soften bright fireworks | Turn off firework starbursts (烟花星芒) under Starbursts (星芒). Leave firework bloom (烟花光晕) enabled under Bloom (光晕). |
-| Improve frame rate at night | Save your settings with 存为自定义, then try the Med preset or reduce the bloom resolution under 光晕 → 分辨率比例. |
+The interface uses Chinese labels. Under **体积光束**, adjust **边缘柔化** to soften the edge of a beam and **中心聚光** to shape its core. To keep firework bloom without diffraction, disable fireworks under **镜头星芒** and leave them enabled under **镜头光晕**.
 
-Without HiOre, edit `config/clair_de_mcoo.properties` after the first launch. Clair reloads changes automatically. [See the settings guide and troubleshooting tips →](docs/settings.en.md)
+With [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) installed, **场景** contains **飞行特效** (flight) and **地面特效** (ground). Both pages use Clair’s presets and theme.
+
+With earlier HiOre builds (26.52.57+), use the **☰** menu of a compatible mod. You can assign **Open Clair de Mcoo Panel** under **Options → Controls → Key Binds**. Without HiOre, edit `config/clair_de_mcoo.properties`. Clair retains settings belonging to absent add-ons. [Settings and troubleshooting](docs/settings.en.md)
 
 <details>
 <summary><strong>Developers · Building from source and integrating the HDR API</strong></summary>
 
-Use JDK 25 and the included Gradle Wrapper. Compiling the full source tree requires the Minecraft 26.2 JARs for Iris, Mcoo Lights, FlyMe and HiOre. If the [build script](build.gradle) cannot find them, pass their paths explicitly.
+Use JDK 25 and the Gradle Wrapper. Point `-PmodsDir` at a folder with Iris, HiOre and Mcoo Lights Client for 26.2. Add Flashback 0.43.6 and Vector3 to build the replay integration and run `editorShaderTest`. The base project builds without FlyMe or Sillage.
 
 ```powershell
-.\gradlew.bat build "-Piris_jar=C:/mods/iris.jar" "-Pmcoo_lights_jar=C:/mods/mcoo-lights.jar" "-Pflymetothemcoo_jar=C:/mods/flyme.jar" "-Phiore_jar=C:/mods/hiore.jar"
+.\gradlew.bat build "-PmodsDir=C:/mods"
 ```
 
 Gradle reads the version from [VERSION](VERSION) and writes the JARs to `build/libs/`. The `-sources.jar` archive is for development only.

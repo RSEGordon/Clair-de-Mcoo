@@ -60,57 +60,6 @@ public final class MicroVoxelRayChecks {
         System.out.println("Laser aperture and critical angles passed");
     }
 
-    private static void checkReheat() {
-        var slow = new IrisJetFlameCollector.Reheat();
-        var fast = new IrisJetFlameCollector.Reheat();
-        if (slow.update(0, 1, false) != 0 || fast.update(0, .09f, true) != 0)
-            throw new AssertionError("reheat at idle or without afterburner");
-        float mid = slow.update(2, 1, true);
-        for (int i = 1; i < 16; i++) fast.update(i / 8.0, 1, true);
-        if (!(mid > 0 && mid < 1) || Math.abs(fast.update(2, 1, true) - mid) > 1e-5
-                || slow.update(2, 1, false) != mid)
-            throw new AssertionError("reheat depends on render frame rate or advances during pause");
-        float full = slow.update(5, 1, true);
-        float cooling = slow.update(6, 1, false);
-        if (full < .99f || !(cooling > 0 && cooling < full) || slow.update(8, 1, false) != 0
-                || fast.update(1, 1, false) != 0)
-            throw new AssertionError("reheat shutdown or replay seek");
-        var apiDriven = new IrisJetFlameCollector.Reheat();
-        if (apiDriven.update(10, 0.0f) != 0 || Math.abs(apiDriven.update(12, 0.8f) - 0.5f) > 1e-4
-                || Math.abs(apiDriven.update(14, 0.8f) - 0.8f) > 1e-4)
-            throw new AssertionError("API-driven reheat target ramp");
-        System.out.println("Reheat transition checks passed");
-    }
-
-    private static void checkWheelSlip() {
-        for (int i = 0; i < 4; i++) {
-            boolean rear = i >= 2;
-            WheelSlip wheel = new WheelSlip();
-            double x = i % 2 == 0 ? -.8 : .8, z = rear ? -1.4 : 1.4;
-            wheel.sample(x, z, 0, rear, 0, 12, 12, false, false, 0, .05f);
-            if (wheel.sample(x, z - .6, 0, rear, 0, 12, 12, true, false, 0, .05f) != 0)
-                throw new AssertionError("rolling backwards under braking");
-            if (wheel.sample(x + .6, z, 0, rear, 0, 12, 12, false, false, 0, .05f) < .9)
-                throw new AssertionError("missing sideways skid on wheel " + i);
-            wheel.reset();
-            for (int n = 0; n < 5; n++) {
-                double yaw = -n * .04, radius = 8 - x;
-                double ax = 8 - radius * Math.cos(yaw) - (z + 1.4) * Math.sin(yaw);
-                double az = -radius * Math.sin(yaw) + (z + 1.4) * Math.cos(yaw);
-                if (wheel.sample(ax, az, yaw, rear, 19.3f, 6.4f, 6.4f, false, false, 0, .05f) != 0)
-                    throw new AssertionError("ordinary curve on wheel " + i);
-            }
-            wheel.reset();
-            for (int n = 0; n < 5; n++) {
-                float slip = wheel.sample(x, z + .5 * n, 0, rear, 0, 10, 0, true, true, 0, .05f);
-                if ((slip > 0) != (rear && n >= 3)) throw new AssertionError("handbrake lock timing");
-            }
-            if (wheel.sample(x, z + 2.5, 0, rear, 0, 10, 10, true, false, 0, .05f) != 0)
-                throw new AssertionError("grip recovery");
-        }
-        System.out.println("Four-wheel slip checks passed");
-    }
-
     public static void main(String[] args) throws java.io.IOException {
         float[] scales = {.5f, 1f, 1.3f};
         float[] diameters = {.12f, .25f, .38f};
@@ -136,11 +85,8 @@ public final class MicroVoxelRayChecks {
             throw new AssertionError("Moving-head gain or dimmer response");
         System.out.println("Small, standard and moving-head searchlight checks passed");
         CompatibilityChecks.run();
-        checkWheelSlip();
-        SkidTrailChecks.run();
         checkBeamProfile();
         checkLaser();
-        checkReheat();
         checkOpticalSampling();
         for (int y=0; y<16; y++) for (int z=0; z<16; z++)
             rows[20*256 + y*16 + z] = (short)(y < 8 ? 0xffff : 0);
@@ -177,21 +123,7 @@ public final class MicroVoxelRayChecks {
                 0,0,-1,0,0,1,1,0,0,1);
         if (edge.nz()<.99984 || Math.abs(edge.energy()-.04)>.001)
             throw new AssertionError("normal tilt / dielectric energy");
-        var damp=ContrailWeather.estimate(0,250,0,192,.5f,true,1,1,1,60,true);
-        var dry=ContrailWeather.estimate(0,250,0,192,.5f,false,0,1,1,60,true);
-        var warm=ContrailWeather.estimate(0,90,0,192,.5f,true,1,1,1,60,true);
-        var idle=ContrailWeather.estimate(0,250,0,192,.5f,true,1,0,1,60,true);
-        var ground=ContrailWeather.estimate(0,250,0,192,.5f,true,1,1,1,60,false);
-        if (damp.exhaust()<=dry.exhaust() || damp.lifetime()<=dry.lifetime()
-                || warm.exhaust()!=0 || idle.exhaust()!=0 || ground.exhaust()!=0
-                || ground.wing()!=0 || warm.wing()<=0)
-            throw new AssertionError("wing vapor / exhaust separation");
-        var wake = damp.shipWake(45);
-        if (warm.shipWake(45).exhaust() != 0 || damp.shipWake(18).exhaust() != 0
-                || !(wake.exhaust() > 0 && wake.exhaust() < damp.exhaust())
-                || wake.lifetime() >= damp.lifetime() || idle.shipWake(45).exhaust() != 0)
-            throw new AssertionError("spacecraft condensation envelope");
-        System.out.println("LabPBR and contrail weather checks passed");
+        System.out.println("LabPBR checks passed");
         System.out.println("MicroVoxelRay passed " + checks + " cases");
     }
 

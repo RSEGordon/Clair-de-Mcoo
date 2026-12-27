@@ -2,8 +2,11 @@ package dev.mcoo.irisaddon;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import dev.mcoo.irisaddon.config.ConfigValues;
@@ -12,19 +15,8 @@ import static dev.mcoo.irisaddon.config.ConfigValues.*;
 import net.fabricmc.loader.api.FabricLoader;
 
 /**
- * Iris 附加模组配置（{@code config/clair_de_mcoo.properties}）。
- *
- * <p>本类是<b>纯客户端、零 Iris 依赖</b>的：只读写一个 properties 文件，Iris 缺席时也能安全加载。
- * 光束（Round 1）、Block Display Bloom（Phase 3 迁移）、以及 Round 2 的飞机探照灯共用同一份配置。</p>
- *
- * <p><b>Round 3 的 HiOre 面板会实时调用 setter + {@link #save()}</b>，因此：</p>
- * <ul>
- *   <li>所有字段 {@code volatile}：渲染线程每帧读，配置线程/面板线程写；</li>
- *   <li>每个参数都有 public setter，写值前按各自范围 clamp；</li>
- *   <li>{@link #save()} 把所有当前值一次性写回文件（原子替换），并刷新 mtime，
- *       避免热重载把自己刚写的内容又读一遍；</li>
- *   <li>{@link #reloadIfChanged()} 保留 1 秒节流的文件 mtime 热重载（手动改 properties 无需重启）。</li>
- * </ul>
+ * Shared client settings for Clair and its extensions. The HiOre panel edits live values.
+ * Disk changes reload once per second. Loading and saving also work without Iris or HiOre.
  */
 public final class IrisAddonConfig {
     private static final String FILE_NAME = "clair_de_mcoo.properties";
@@ -71,43 +63,7 @@ public final class IrisAddonConfig {
     private static final String KEY_BLOOM_RADIUS = "bloom.radius";
     private static final String KEY_BLOOM_GAMMA = "bloom.gamma";
     private static final String KEY_BLOOM_RESOLUTION_SCALE = "bloom.resolutionScale";
-    private static final String KEY_FLYME_ENABLED = "flyme.enabled";
-    private static final String KEY_FLYME_BEAM_INTENSITY = "flyme.beamIntensity";
-    private static final String KEY_FLYME_FLARE_INTENSITY = "flyme.flareIntensity";
-    private static final String KEY_FLYME_FLARE_SCALE = "flyme.flareScale";
     private static final String KEY_PRESET_ACTIVE = "preset.active";
-    private static final String KEY_FLYME_TRAIL_ENABLED = "flyme.trailEnabled";
-    private static final String KEY_FLYME_GROUND_EFFECTS_ENABLED = "flyme.groundEffectsEnabled";
-    private static final String KEY_HEADLIGHT_STEERING = "flyme.headlightSteering";
-    private static final String KEY_HEADLIGHT_STEERING_ANGLE = "flyme.headlightSteeringAngle";
-    private static final String KEY_HEADLIGHT_INTENSITY = "flyme.headlightIntensity";
-    private static final String KEY_HEADLIGHT_SPREAD = "flyme.headlightSpread";
-    private static final float DEFAULT_HEADLIGHT_ANGLE = 8f;
-    private static final float DEFAULT_HEADLIGHT_INTENSITY = 1.0f;
-    private static final float DEFAULT_HEADLIGHT_SPREAD = 1.0f;
-    public static final float MAX_HEADLIGHT_ANGLE = 20f;
-    public static final float MAX_UNDERGLOW_INTENSITY = 4.0f;
-    private static final String KEY_FLYME_SKID_ENABLED = "flyme.skidMarksEnabled";
-    private static final String KEY_FLYME_TRACKS_ENABLED = "flyme.tireTracksEnabled";
-    private static final String KEY_FLYME_SKID_INTENSITY = "flyme.skidIntensity";
-    private static final String KEY_UNDERGLOW_SPREAD = "flyme.underglowSpread";
-    private static final String KEY_UNDERGLOW_INTENSITY = "flyme.underglowIntensity";
-    private static final float DEFAULT_UNDERGLOW_SPREAD = .65f;
-    private static final float DEFAULT_UNDERGLOW_INTENSITY = 1.50f;
-    private static final String KEY_FLYME_SKID_LIFETIME = "flyme.skidLifetimeSec";
-    private static final String KEY_FLYME_TIRE_SMOKE_INTENSITY = "flyme.tireSmokeIntensity";
-    private static final String KEY_FLYME_TIRE_SMOKE_SPREAD = "flyme.tireSmokeSpread";
-    private static final String KEY_FLYME_ROAD_DUST_INTENSITY = "flyme.roadDustIntensity";
-    private static final String KEY_FLYME_TAILLIGHT_TRAIL = "flyme.taillightTrailEnabled";
-    private static final String KEY_FLYME_TAILLIGHT_TRAIL_INTENSITY = "flyme.taillightTrailIntensity";
-    private static final String KEY_FLYME_TAILLIGHT_TRAIL_LENGTH = "flyme.taillightTrailLength";
-    private static final String KEY_FLYME_TRAIL_INTENSITY = "flyme.trailIntensity";
-    private static final String KEY_FLYME_TRAIL_WIDTH = "flyme.trailWidth";
-    private static final String KEY_FLYME_TRAIL_LENGTH = "flyme.trailLength";
-    private static final String KEY_FLYME_CONTRAIL_AMOUNT = "flyme.contrailAmount";
-    private static final String KEY_FLYME_JET_FLAME_ENABLED = "flyme.jetFlameEnabled";
-    private static final String KEY_FLYME_JET_FLAME_INTENSITY = "flyme.jetFlameIntensity";
-    private static final String KEY_FLYME_JET_FLAME_LENGTH = "flyme.jetFlameLength";
 
     // ---- Round 1: volumetric searchlight beam ----
     private static volatile boolean beamEnabled = true;
@@ -175,15 +131,6 @@ public final class IrisAddonConfig {
     private static volatile float bloomGamma = 1.5f;
     private static volatile float bloomResolutionScale = 0.5f;
 
-    // ---- Reserved for Round 2/3: flymetothemcoo plane searchlight ----
-    private static volatile boolean flymeEnabled = true;
-    private static volatile float flymeBeamIntensity = 1.0f;
-    private static volatile float flymeFlareIntensity = 1.0f;
-    private static volatile float flymeFlareScale = 1.0f;
-    // ---- v1.6.0 / v1.7.0: GPU volumetric wingtip vortex -> billowing contrail cloud ----
-    private static volatile boolean wingVapor = true;
-    public static boolean wingVapor() { return wingVapor; }
-    public static void setWingVapor(boolean value) { wingVapor = value; }
     public enum Preset {
         POTATO("Potato"),
         LOW("Low"),
@@ -212,40 +159,16 @@ public final class IrisAddonConfig {
     }
 
     private static volatile Preset activePreset = Preset.HIGH;
-    private static volatile boolean flymeTrailEnabled = true;
-    /** 是否启用地面载具真实车轮特效（刹车印/漂移印、沙砾/沙子/混凝土粉末扬尘、后轮体积烧胎烟）。 */
-    private static volatile boolean flymeGroundEffectsEnabled = true;
-    private static volatile boolean headlightSteering;
-    private static volatile float headlightSteeringAngle = DEFAULT_HEADLIGHT_ANGLE;
-    private static volatile float headlightIntensity = DEFAULT_HEADLIGHT_INTENSITY;
-    private static volatile float headlightSpread = DEFAULT_HEADLIGHT_SPREAD;
-    private static volatile float underglowSpread = DEFAULT_UNDERGLOW_SPREAD;
-    private static volatile float underglowIntensity = DEFAULT_UNDERGLOW_INTENSITY;
-    private static volatile boolean flymeSkidMarksEnabled = true;
-    private static volatile boolean flymeTireTracksEnabled = true;
-    private static volatile float flymeSkidIntensity = 1.0f;
-    private static volatile float flymeSkidLifetimeSec = 34.0f;
-    private static volatile float flymeTireSmokeIntensity = 1.0f;
-    private static volatile float flymeTireSmokeSpread = 1.0f;
-    private static volatile float flymeRoadDustIntensity = 1.0f;
-    /** 地面载具高速（>= 27 m/s）尾灯流光拖尾开关、亮度与长度倍率。 */
-    private static volatile boolean flymeTaillightTrailEnabled = true;
-    private static volatile float flymeTaillightTrailIntensity = 1.0f;
-    private static volatile float flymeTaillightTrailLength = 1.0f;
-    private static volatile float flymeTrailIntensity = 1.0f;
-    private static volatile float flymeTrailWidth = 1.0f;
-    private static volatile float flymeTrailLength = 1.25f;
-    /** 翼尖涡流向膨胀尾迹云渐变的程度（0 = 纯紧致涡流丝，1 = 标准尾迹云，2 = 航展/高空浓厚尾迹云）。 */
-    private static volatile float flymeContrailAmount = 1.0f;
-    /** 喷气式飞机 3D 体积喷口尾焰与超音速马赫环开关。 */
-    private static volatile boolean flymeJetFlameEnabled = true;
-    private static volatile float flymeJetFlameIntensity = 1.0f;
-    private static volatile float flymeJetFlameLength = 1.0f;
-
     private static long lastModified = Long.MIN_VALUE;
     private static long lastCheckNanos;
     private static boolean loaded;
     private static boolean failureLogged;
+
+    private static List<ClairExtension> extensions = List.of();
+
+    static void installExtensions(List<ClairExtension> modules) {
+        extensions = List.copyOf(modules);
+    }
 
     private IrisAddonConfig() {
     }
@@ -259,26 +182,25 @@ public final class IrisAddonConfig {
                 writeFile(path);
                 lastModified = Files.getLastModifiedTime(path).toMillis();
                 loaded = true;
-                McooLightIrisAddon.LOGGER.info("附加模组配置已生成：{}（beam.enabled={}, gridSize={}, bloom.enabled={}）",
+                McooLightIrisAddon.LOGGER.info("Clair 配置已生成：{}（beam.enabled={}, gridSize={}, bloom.enabled={}）",
                         path, beamEnabled, beamGridSize, bloomEnabled);
                 return;
             }
             read(path);
+            lastModified = Files.getLastModifiedTime(path).toMillis();
             loaded = true;
-            McooLightIrisAddon.LOGGER.info("附加模组配置已读取：beam.enabled={}, beam.occlusionMode={}, beam.gridSize={}, "
+            McooLightIrisAddon.LOGGER.info("Clair 配置已读取：beam.enabled={}, beam.occlusionMode={}, beam.gridSize={}, "
                             + "beam.intensity={}, beam.edgeSharpness={}, beam.maxOpacity={}, "
                             + "beam.surfaceLightEnabled={}, beam.surfaceLightIntensity={}, bloom.enabled={}, "
                             + "bloom.minBrightness={}, bloom.strength={}, bloom.radius={}, bloom.gamma={}, "
-                            + "bloom.resolutionScale={}, flyme.enabled={}, flyme.beamIntensity={}, "
-                            + "flyme.flareIntensity={}, flyme.flareScale={}, beam.entityOcclusionEnabled={}, "
+                            + "bloom.resolutionScale={}, beam.entityOcclusionEnabled={}, "
                             + "starburst.enabled={}, starburst.apertureBlades={} (spikes={}), "
                             + "starburst.intensity={}, starburst.length={}",
                     beamEnabled, beamOcclusionGpu ? "gpu" : "cpu", beamGridSize,
                     beamIntensity, beamEdgeSharpness, beamMaxOpacity,
                     beamSurfaceLightEnabled, beamSurfaceLightIntensity,
                     bloomEnabled, bloomMinBrightness, bloomStrength, bloomRadius, bloomGamma,
-                    bloomResolutionScale, flymeEnabled, flymeBeamIntensity, flymeFlareIntensity,
-                    flymeFlareScale, beamEntityOcclusionEnabled, starburstEnabled,
+                    bloomResolutionScale, beamEntityOcclusionEnabled, starburstEnabled,
                     starburstApertureBlades, starburstSpikeCount(), starburstIntensity, starburstLength);
         } catch (Throwable throwable) {
             logFailure("读取", throwable);
@@ -302,7 +224,7 @@ public final class IrisAddonConfig {
                 writeFile(path);
                 lastModified = Files.getLastModifiedTime(path).toMillis();
                 loaded = true;
-                McooLightIrisAddon.LOGGER.info("附加模组配置被删除，已重新生成默认配置：{}", path);
+                McooLightIrisAddon.LOGGER.info("Clair 配置被删除，已重新生成默认配置：{}", path);
                 return;
             }
             long modified = Files.getLastModifiedTime(path).toMillis();
@@ -312,7 +234,7 @@ public final class IrisAddonConfig {
             read(path);
             lastModified = modified;
             loaded = true;
-            McooLightIrisAddon.LOGGER.info("附加模组配置已热重载：beam.enabled={}, beam.occlusionMode={}, beam.gridSize={}, "
+            McooLightIrisAddon.LOGGER.info("Clair 配置已热重载：beam.enabled={}, beam.occlusionMode={}, beam.gridSize={}, "
                             + "beam.surfaceLightEnabled={}, beam.entityOcclusionEnabled={}, bloom.enabled={}, "
                             + "starburst.enabled={}, starburst.apertureBlades={} (spikes={}), "
                             + "starburst.intensity={}, starburst.length={}",
@@ -332,7 +254,7 @@ public final class IrisAddonConfig {
             writeFile(path);
             lastModified = Files.getLastModifiedTime(path).toMillis();
             loaded = true;
-            McooLightIrisAddon.LOGGER.info("附加模组配置已保存：{}（beam.enabled={}, gridSize={}, intensity={}, "
+            McooLightIrisAddon.LOGGER.info("Clair 配置已保存：{}（beam.enabled={}, gridSize={}, intensity={}, "
                             + "edgeSharpness={}, maxOpacity={}, bloom.enabled={}, strength={}, "
                             + "entityOcclusion={}, starburst={}, blades={}, spikes={}, starburstIntensity={}, "
                             + "starburstLength={}）",
@@ -497,26 +419,6 @@ public final class IrisAddonConfig {
         return bloomResolutionScale;
     }
 
-    public static boolean flymeEnabled() {
-        return flymeEnabled;
-    }
-
-    public static float flymeBeamIntensity() {
-        return flymeBeamIntensity;
-    }
-
-    public static float flymeFlareIntensity() {
-        return flymeFlareIntensity;
-    }
-
-    public static float flymeFlareScale() {
-        return flymeFlareScale;
-    }
-
-    public static boolean flymeTrailEnabled() {
-        return flymeTrailEnabled;
-    }
-
     public static Preset activePreset() {
         return activePreset;
     }
@@ -559,6 +461,7 @@ public final class IrisAddonConfig {
             return;
         }
         activePreset = preset;
+        for (var extension : extensions) extension.applyPreset(preset);
         switch (preset) {
             case POTATO -> {
                 beamEnabled = true;
@@ -583,13 +486,6 @@ public final class IrisAddonConfig {
                 bloomResolutionScale = 0.25f;
                 starburstEnabled = false;
                 starburstWorldBlocksEnabled = false;
-                flymeEnabled = true;
-                flymeTrailEnabled = false;
-                wingVapor = false;
-                flymeContrailAmount = 0.0f;
-                flymeJetFlameEnabled = false;
-                flymeGroundEffectsEnabled = false;
-                flymeTaillightTrailEnabled = false;
             }
             case LOW -> {
                 beamEnabled = true;
@@ -614,17 +510,6 @@ public final class IrisAddonConfig {
                 bloomResolutionScale = 0.25f;
                 starburstEnabled = true;
                 starburstWorldBlocksEnabled = false;
-                flymeEnabled = true;
-                flymeTrailEnabled = true;
-                wingVapor = false;
-                flymeContrailAmount = 0.6f;
-                flymeJetFlameEnabled = true;
-                flymeGroundEffectsEnabled = true;
-                flymeSkidMarksEnabled = flymeTireTracksEnabled = true;
-                flymeSkidLifetimeSec = 20.0f;
-                flymeTireSmokeIntensity = 0.70f;
-                flymeRoadDustIntensity = 0.70f;
-                flymeTaillightTrailEnabled = true;
             }
             case MEDIUM -> {
                 beamEnabled = true;
@@ -649,17 +534,6 @@ public final class IrisAddonConfig {
                 bloomResolutionScale = 0.50f;
                 starburstEnabled = true;
                 starburstWorldBlocksEnabled = true;
-                flymeEnabled = true;
-                flymeTrailEnabled = true;
-                wingVapor = true;
-                flymeContrailAmount = 0.9f;
-                flymeJetFlameEnabled = true;
-                flymeGroundEffectsEnabled = true;
-                flymeSkidMarksEnabled = flymeTireTracksEnabled = true;
-                flymeSkidLifetimeSec = 28.0f;
-                flymeTireSmokeIntensity = 0.90f;
-                flymeRoadDustIntensity = 0.90f;
-                flymeTaillightTrailEnabled = true;
             }
             case HIGH -> {
                 beamEnabled = true;
@@ -685,23 +559,6 @@ public final class IrisAddonConfig {
                 bloomResolutionScale = 0.50f;
                 starburstEnabled = true;
                 starburstWorldBlocksEnabled = true;
-                flymeEnabled = true;
-                flymeTrailEnabled = true;
-                wingVapor = true;
-                flymeContrailAmount = 1.0f;
-                flymeJetFlameEnabled = true;
-                flymeJetFlameIntensity = 1.0f;
-                flymeJetFlameLength = 1.0f;
-                flymeGroundEffectsEnabled = true;
-                flymeSkidMarksEnabled = flymeTireTracksEnabled = true;
-                flymeSkidIntensity = 1.0f;
-                flymeSkidLifetimeSec = 34.0f;
-                flymeTireSmokeIntensity = 1.0f;
-                flymeTireSmokeSpread = 1.0f;
-                flymeRoadDustIntensity = 1.0f;
-                flymeTaillightTrailEnabled = true;
-                flymeTaillightTrailIntensity = 1.0f;
-                flymeTaillightTrailLength = 1.0f;
             }
             case ULTRA -> {
                 beamEnabled = true;
@@ -727,23 +584,6 @@ public final class IrisAddonConfig {
                 bloomResolutionScale = 1.00f;
                 starburstEnabled = true;
                 starburstWorldBlocksEnabled = true;
-                flymeEnabled = true;
-                flymeTrailEnabled = true;
-                wingVapor = true;
-                flymeContrailAmount = 1.35f;
-                flymeJetFlameEnabled = true;
-                flymeJetFlameIntensity = 1.15f;
-                flymeJetFlameLength = 1.05f;
-                flymeGroundEffectsEnabled = true;
-                flymeSkidMarksEnabled = flymeTireTracksEnabled = true;
-                flymeSkidIntensity = 1.15f;
-                flymeSkidLifetimeSec = 48.0f;
-                flymeTireSmokeIntensity = 1.25f;
-                flymeTireSmokeSpread = 1.20f;
-                flymeRoadDustIntensity = 1.25f;
-                flymeTaillightTrailEnabled = true;
-                flymeTaillightTrailIntensity = 1.15f;
-                flymeTaillightTrailLength = 1.15f;
             }
             default -> {
             }
@@ -753,108 +593,6 @@ public final class IrisAddonConfig {
     private static Path customPresetPath() {
         Path main = configFile();
         return main.getParent().resolve("mcoo_radiance_custom_preset.properties");
-    }
-
-    public static boolean flymeGroundEffectsEnabled() {
-        return flymeGroundEffectsEnabled;
-    }
-
-    public static boolean headlightSteering() { return headlightSteering; }
-    public static void setHeadlightSteering(boolean enabled) { headlightSteering = enabled; }
-    public static float headlightSteeringAngle() { return headlightSteeringAngle; }
-    public static void setHeadlightSteeringAngle(float degrees) {
-        headlightSteeringAngle = clamp(degrees, 0f, MAX_HEADLIGHT_ANGLE, DEFAULT_HEADLIGHT_ANGLE);
-    }
-    public static float headlightIntensity() { return headlightIntensity; }
-    public static void setHeadlightIntensity(float value) {
-        headlightIntensity = clamp(value, 0f, 3f, DEFAULT_HEADLIGHT_INTENSITY);
-    }
-    public static float headlightSpread() { return headlightSpread; }
-    public static void setHeadlightSpread(float value) {
-        headlightSpread = clamp(value, .25f, 2.5f, DEFAULT_HEADLIGHT_SPREAD);
-    }
-
-    public static float underglowSpread() { return underglowSpread; }
-    public static float underglowIntensity() { return underglowIntensity; }
-
-    public static void setUnderglowSpread(float value) {
-        underglowSpread = clamp(value, .30f, 1.50f, DEFAULT_UNDERGLOW_SPREAD);
-    }
-
-    public static void setUnderglowIntensity(float value) {
-        underglowIntensity = clamp(value, 0f, MAX_UNDERGLOW_INTENSITY, DEFAULT_UNDERGLOW_INTENSITY);
-    }
-
-    public static boolean flymeSkidMarksEnabled() {
-        return flymeSkidMarksEnabled;
-    }
-
-    public static boolean flymeTireTracksEnabled() {
-        return flymeTireTracksEnabled;
-    }
-
-    public static void setFlymeTireTracksEnabled(boolean value) {
-        flymeTireTracksEnabled = value;
-    }
-
-    public static float flymeSkidIntensity() {
-        return flymeSkidIntensity;
-    }
-
-    public static float flymeSkidLifetimeSec() {
-        return flymeSkidLifetimeSec;
-    }
-
-    public static float flymeTireSmokeIntensity() {
-        return flymeTireSmokeIntensity;
-    }
-
-    public static float flymeTireSmokeSpread() {
-        return flymeTireSmokeSpread;
-    }
-
-    public static float flymeRoadDustIntensity() {
-        return flymeRoadDustIntensity;
-    }
-
-    public static boolean flymeTaillightTrailEnabled() {
-        return flymeTaillightTrailEnabled;
-    }
-
-    public static float flymeTaillightTrailIntensity() {
-        return flymeTaillightTrailIntensity;
-    }
-
-    public static float flymeTaillightTrailLength() {
-        return flymeTaillightTrailLength;
-    }
-
-    public static float flymeTrailIntensity() {
-        return flymeTrailIntensity;
-    }
-
-    public static float flymeTrailWidth() {
-        return flymeTrailWidth;
-    }
-
-    public static float flymeTrailLength() {
-        return flymeTrailLength;
-    }
-
-    public static float flymeContrailAmount() {
-        return flymeContrailAmount;
-    }
-
-    public static boolean flymeJetFlameEnabled() {
-        return flymeJetFlameEnabled;
-    }
-
-    public static float flymeJetFlameIntensity() {
-        return flymeJetFlameIntensity;
-    }
-
-    public static float flymeJetFlameLength() {
-        return flymeJetFlameLength;
     }
 
     public static boolean starburstEnabled() {
@@ -981,94 +719,6 @@ public final class IrisAddonConfig {
         bloomResolutionScale = clamp(value, 0.125f, 1.0f, 0.5f);
     }
 
-    public static void setFlymeEnabled(boolean value) {
-        flymeEnabled = value;
-    }
-
-    public static void setFlymeBeamIntensity(float value) {
-        flymeBeamIntensity = clamp(value, 0.0f, 8.0f, 1.0f);
-    }
-
-    public static void setFlymeFlareIntensity(float value) {
-        flymeFlareIntensity = clamp(value, 0.0f, 8.0f, 1.0f);
-    }
-
-    public static void setFlymeFlareScale(float value) {
-        flymeFlareScale = clamp(value, 0.25f, 4.0f, 1.0f);
-    }
-
-    public static void setFlymeTrailEnabled(boolean value) {
-        flymeTrailEnabled = value;
-    }
-
-    public static void setFlymeGroundEffectsEnabled(boolean value) {
-        flymeGroundEffectsEnabled = value;
-    }
-
-    public static void setFlymeSkidMarksEnabled(boolean value) {
-        flymeSkidMarksEnabled = value;
-    }
-
-    public static void setFlymeSkidIntensity(float value) {
-        flymeSkidIntensity = clamp(value, 0.20f, 2.00f, 1.0f);
-    }
-
-    public static void setFlymeSkidLifetimeSec(float value) {
-        flymeSkidLifetimeSec = clamp(value, 10.0f, 60.0f, 34.0f);
-    }
-
-    public static void setFlymeTireSmokeIntensity(float value) {
-        flymeTireSmokeIntensity = clamp(value, 0.00f, 2.00f, 1.0f);
-    }
-
-    public static void setFlymeTireSmokeSpread(float value) {
-        flymeTireSmokeSpread = clamp(value, 0.50f, 2.00f, 1.0f);
-    }
-
-    public static void setFlymeRoadDustIntensity(float value) {
-        flymeRoadDustIntensity = clamp(value, 0.00f, 2.00f, 1.0f);
-    }
-
-    public static void setFlymeTaillightTrailEnabled(boolean value) {
-        flymeTaillightTrailEnabled = value;
-    }
-
-    public static void setFlymeTaillightTrailIntensity(float value) {
-        flymeTaillightTrailIntensity = clamp(value, 0.20f, 2.50f, 1.0f);
-    }
-
-    public static void setFlymeTaillightTrailLength(float value) {
-        flymeTaillightTrailLength = clamp(value, 0.30f, 2.50f, 1.0f);
-    }
-
-    public static void setFlymeTrailIntensity(float value) {
-        flymeTrailIntensity = clamp(value, 0.20f, 2.50f, 1.0f);
-    }
-
-    public static void setFlymeTrailWidth(float value) {
-        flymeTrailWidth = clamp(value, 0.40f, 2.50f, 1.0f);
-    }
-
-    public static void setFlymeTrailLength(float value) {
-        flymeTrailLength = clamp(value, 0.40f, 4.00f, 1.25f);
-    }
-
-    public static void setFlymeContrailAmount(float value) {
-        flymeContrailAmount = clamp(value, 0.0f, 2.00f, 1.0f);
-    }
-
-    public static void setFlymeJetFlameEnabled(boolean value) {
-        flymeJetFlameEnabled = value;
-    }
-
-    public static void setFlymeJetFlameIntensity(float value) {
-        flymeJetFlameIntensity = clamp(value, 0.20f, 2.50f, 1.0f);
-    }
-
-    public static void setFlymeJetFlameLength(float value) {
-        flymeJetFlameLength = clamp(value, 0.50f, 2.00f, 1.0f);
-    }
-
     public static void setStarburstEnabled(boolean value) {
         starburstEnabled = value;
     }
@@ -1119,7 +769,8 @@ public final class IrisAddonConfig {
         readOptics(values);
         readStarburst(values);
         readBloomAndFireworks(values);
-        readVehicles(values);
+        activePreset = Preset.parse(values.get(KEY_PRESET_ACTIVE));
+        for (var extension : extensions) extension.readSettings(values);
     }
 
     private static void readBeams(Map<String, String> values) {
@@ -1189,41 +840,7 @@ public final class IrisAddonConfig {
         bloomResolutionScale = clamp(parseFloat(values.get(KEY_BLOOM_RESOLUTION_SCALE), 0.5f), 0.125f, 1.0f, 0.5f);
     }
 
-    private static void readVehicles(Map<String, String> values) {
-        flymeEnabled = parseBoolean(values.get(KEY_FLYME_ENABLED), true);
-        flymeBeamIntensity = clamp(parseFloat(values.get(KEY_FLYME_BEAM_INTENSITY), 1.0f), 0.0f, 8.0f, 1.0f);
-        flymeFlareIntensity = clamp(parseFloat(values.get(KEY_FLYME_FLARE_INTENSITY), 1.0f), 0.0f, 8.0f, 1.0f);
-        flymeFlareScale = clamp(parseFloat(values.get(KEY_FLYME_FLARE_SCALE), 1.0f), 0.25f, 4.0f, 1.0f);
-        wingVapor = parseBoolean(values.get("flyme.wingVapor"), true);
-        activePreset = Preset.parse(values.get(KEY_PRESET_ACTIVE));
-        flymeTrailEnabled = parseBoolean(values.get(KEY_FLYME_TRAIL_ENABLED), true);
-        flymeGroundEffectsEnabled = parseBoolean(values.get(KEY_FLYME_GROUND_EFFECTS_ENABLED), true);
-        headlightSteering = parseBoolean(values.get(KEY_HEADLIGHT_STEERING), false);
-        setHeadlightSteeringAngle(parseFloat(values.get(KEY_HEADLIGHT_STEERING_ANGLE), DEFAULT_HEADLIGHT_ANGLE));
-        setUnderglowSpread(parseFloat(values.get(KEY_UNDERGLOW_SPREAD), DEFAULT_UNDERGLOW_SPREAD));
-        setUnderglowIntensity(parseFloat(values.get(KEY_UNDERGLOW_INTENSITY), DEFAULT_UNDERGLOW_INTENSITY));
-        setHeadlightIntensity(parseFloat(values.get(KEY_HEADLIGHT_INTENSITY), DEFAULT_HEADLIGHT_INTENSITY));
-        setHeadlightSpread(parseFloat(values.get(KEY_HEADLIGHT_SPREAD), DEFAULT_HEADLIGHT_SPREAD));
-        flymeSkidMarksEnabled = parseBoolean(values.get(KEY_FLYME_SKID_ENABLED), true);
-        flymeTireTracksEnabled = parseBoolean(values.get(KEY_FLYME_TRACKS_ENABLED), flymeSkidMarksEnabled);
-        flymeSkidIntensity = clamp(parseFloat(values.get(KEY_FLYME_SKID_INTENSITY), 1.0f), 0.20f, 2.00f, 1.0f);
-        flymeSkidLifetimeSec = clamp(parseFloat(values.get(KEY_FLYME_SKID_LIFETIME), 34.0f), 10.0f, 60.0f, 34.0f);
-        flymeTireSmokeIntensity = clamp(parseFloat(values.get(KEY_FLYME_TIRE_SMOKE_INTENSITY), 1.0f), 0.00f, 2.00f, 1.0f);
-        flymeTireSmokeSpread = clamp(parseFloat(values.get(KEY_FLYME_TIRE_SMOKE_SPREAD), 1.0f), 0.50f, 2.00f, 1.0f);
-        flymeRoadDustIntensity = clamp(parseFloat(values.get(KEY_FLYME_ROAD_DUST_INTENSITY), 1.0f), 0.00f, 2.00f, 1.0f);
-        flymeTaillightTrailEnabled = parseBoolean(values.get(KEY_FLYME_TAILLIGHT_TRAIL), true);
-        flymeTaillightTrailIntensity = clamp(parseFloat(values.get(KEY_FLYME_TAILLIGHT_TRAIL_INTENSITY), 1.0f), 0.20f, 2.50f, 1.0f);
-        flymeTaillightTrailLength = clamp(parseFloat(values.get(KEY_FLYME_TAILLIGHT_TRAIL_LENGTH), 1.0f), 0.30f, 2.50f, 1.0f);
-        flymeTrailIntensity = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_INTENSITY), 1.0f), 0.20f, 2.50f, 1.0f);
-        flymeTrailWidth = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_WIDTH), 1.0f), 0.40f, 2.50f, 1.0f);
-        flymeTrailLength = clamp(parseFloat(values.get(KEY_FLYME_TRAIL_LENGTH), 1.25f), 0.40f, 4.00f, 1.25f);
-        flymeContrailAmount = clamp(parseFloat(values.get(KEY_FLYME_CONTRAIL_AMOUNT), 1.0f), 0.0f, 2.00f, 1.0f);
-        flymeJetFlameEnabled = parseBoolean(values.get(KEY_FLYME_JET_FLAME_ENABLED), true);
-        flymeJetFlameIntensity = clamp(parseFloat(values.get(KEY_FLYME_JET_FLAME_INTENSITY), 1.0f), 0.20f, 2.50f, 1.0f);
-        flymeJetFlameLength = clamp(parseFloat(values.get(KEY_FLYME_JET_FLAME_LENGTH), 1.0f), 0.50f, 2.00f, 1.0f);
-    }
-
-    private static void writeFile(Path path) throws IOException {
+    static void writeFile(Path path) throws IOException {
         Files.createDirectories(path.getParent());
         StringBuilder out = new StringBuilder();
         out.append("# Clair de Mcoo configuration (client-only; edits hot-reload within 1s)\n")
@@ -1246,8 +863,7 @@ public final class IrisAddonConfig {
                 .append("# starburst.apertureBlades: 4 / 5 / 6 / 7 / 8 / 9 (even -> N spikes, odd -> 2N spikes)\n")
                 .append("# starburst.intensity: spike radiance (0.10 .. 2.50)\n")
                 .append("# starburst.length: spike length multiplier (0.40 .. 2.00)\n")
-                .append("# bloom.*: Block Display HDR bloom parameters\n")
-                .append("# flyme.*: flymetothemcoo aircraft landing-light beam / point-light flare adaptation\n");
+                .append("# bloom.*: Block Display HDR bloom parameters\n");
         out.append(KEY_BEAM_ENABLED).append('=').append(beamEnabled).append('\n');
         out.append(KEY_BEAM_OCCLUSION_MODE).append('=').append(beamOcclusionGpu ? "gpu" : "cpu").append('\n');
         out.append(KEY_BEAM_GRID_SIZE).append('=').append(beamGridSize).append('\n');
@@ -1297,38 +913,21 @@ public final class IrisAddonConfig {
         out.append(KEY_BLOOM_RADIUS).append('=').append(bloomRadius).append('\n');
         out.append(KEY_BLOOM_GAMMA).append('=').append(bloomGamma).append('\n');
         out.append(KEY_BLOOM_RESOLUTION_SCALE).append('=').append(bloomResolutionScale).append('\n');
-        out.append(KEY_FLYME_ENABLED).append('=').append(flymeEnabled).append('\n');
-        out.append(KEY_FLYME_BEAM_INTENSITY).append('=').append(flymeBeamIntensity).append('\n');
-        out.append(KEY_FLYME_FLARE_INTENSITY).append('=').append(flymeFlareIntensity).append('\n');
-        out.append(KEY_FLYME_FLARE_SCALE).append('=').append(flymeFlareScale).append('\n');
-        out.append("flyme.wingVapor=").append(wingVapor).append('\n');
         out.append(KEY_PRESET_ACTIVE).append('=').append(activePreset.name()).append('\n');
-        out.append(KEY_FLYME_TRAIL_ENABLED).append('=').append(flymeTrailEnabled).append('\n');
-        out.append(KEY_FLYME_GROUND_EFFECTS_ENABLED).append('=').append(flymeGroundEffectsEnabled).append('\n');
-        out.append(KEY_HEADLIGHT_STEERING).append('=').append(headlightSteering).append('\n');
-        out.append(KEY_HEADLIGHT_STEERING_ANGLE).append('=').append(headlightSteeringAngle).append('\n');
-        out.append(KEY_HEADLIGHT_INTENSITY).append('=').append(headlightIntensity).append('\n');
-        out.append(KEY_HEADLIGHT_SPREAD).append('=').append(headlightSpread).append('\n');
-        out.append(KEY_UNDERGLOW_SPREAD).append('=').append(underglowSpread).append('\n');
-        out.append(KEY_UNDERGLOW_INTENSITY).append('=').append(underglowIntensity).append('\n');
-        out.append(KEY_FLYME_SKID_ENABLED).append('=').append(flymeSkidMarksEnabled).append('\n');
-        out.append(KEY_FLYME_TRACKS_ENABLED).append('=').append(flymeTireTracksEnabled).append('\n');
-        out.append(KEY_FLYME_SKID_INTENSITY).append('=').append(flymeSkidIntensity).append('\n');
-        out.append(KEY_FLYME_SKID_LIFETIME).append('=').append(flymeSkidLifetimeSec).append('\n');
-        out.append(KEY_FLYME_TIRE_SMOKE_INTENSITY).append('=').append(flymeTireSmokeIntensity).append('\n');
-        out.append(KEY_FLYME_TIRE_SMOKE_SPREAD).append('=').append(flymeTireSmokeSpread).append('\n');
-        out.append(KEY_FLYME_ROAD_DUST_INTENSITY).append('=').append(flymeRoadDustIntensity).append('\n');
-        out.append(KEY_FLYME_TAILLIGHT_TRAIL).append('=').append(flymeTaillightTrailEnabled).append('\n');
-        out.append(KEY_FLYME_TAILLIGHT_TRAIL_INTENSITY).append('=').append(flymeTaillightTrailIntensity).append('\n');
-        out.append(KEY_FLYME_TAILLIGHT_TRAIL_LENGTH).append('=').append(flymeTaillightTrailLength).append('\n');
-        out.append(KEY_FLYME_TRAIL_INTENSITY).append('=').append(flymeTrailIntensity).append('\n');
-        out.append(KEY_FLYME_TRAIL_WIDTH).append('=').append(flymeTrailWidth).append('\n');
-        out.append(KEY_FLYME_TRAIL_LENGTH).append('=').append(flymeTrailLength).append('\n');
-        out.append(KEY_FLYME_CONTRAIL_AMOUNT).append('=').append(flymeContrailAmount).append('\n');
-        out.append(KEY_FLYME_JET_FLAME_ENABLED).append('=').append(flymeJetFlameEnabled).append('\n');
-        out.append(KEY_FLYME_JET_FLAME_INTENSITY).append('=').append(flymeJetFlameIntensity).append('\n');
-        out.append(KEY_FLYME_JET_FLAME_LENGTH).append('=').append(flymeJetFlameLength).append('\n');
-        Files.writeString(path, out.toString(), StandardCharsets.UTF_8);
+        for (var extension : extensions) extension.writeSettings(out);
+        ConfigValues.preserveUnknown(path, out);
+        // Keep the original file intact if writing a preset or saving settings is interrupted.
+        Path temp = Files.createTempFile(path.getParent(), "clair-", ".tmp");
+        try {
+            Files.writeString(temp, out, StandardCharsets.UTF_8);
+            try {
+                Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
+        }
     }
 
     private static int sanitizeGridSize(int value) {
@@ -1367,6 +966,6 @@ public final class IrisAddonConfig {
             return;
         }
         failureLogged = true;
-        McooLightIrisAddon.LOGGER.warn("附加模组配置{}失败，继续使用当前值（后续相同错误不再记录）", action, throwable);
+        McooLightIrisAddon.LOGGER.warn("Clair 配置{}失败，继续使用当前值（后续相同错误不再记录）", action, throwable);
     }
 }

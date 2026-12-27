@@ -14,7 +14,6 @@ import java.util.Map;
 import com.mojang.blaze3d.opengl.GlStateManager;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -218,10 +217,9 @@ public final class EntityModelShadowPass {
         // alpha-tested windshield. Replaying its untextured triangles here would
         // close the windows. Keep the opaque depth and light-space shadows intact.
         Entity cockpit = null;
-        if (observer != null && !camera.isDetached() && observer.isPassenger()
-                && FabricLoader.getInstance().isModLoaded("flymetothemcoo")) {
+        if (observer != null && !camera.isDetached() && observer.isPassenger()) {
             Entity vehicle = observer.getRootVehicle();
-            if (FlyMeLightBridge.isVehicleProxy(vehicle)) cockpit = vehicle;
+            if (RenderExtensions.useMaterialDepth(vehicle)) cockpit = vehicle;
         }
         if (observer != null && camera.isDetached() && !observer.isInvisible()) appendVisible(observer);
         for (Entity entity : level.getEntities(observer, new AABB(eye, eye).inflate(96), e ->

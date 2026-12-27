@@ -79,31 +79,27 @@ final class CompatibilityChecks {
                     bloom.radius = 100
                     """);
             IrisAddonConfig.read(file);
-            if (!IrisAddonConfig.headlightSteering() || IrisAddonConfig.headlightSteeringAngle() != 6.5f)
-                throw new AssertionError("steering settings not loaded");
-            if (IrisAddonConfig.headlightIntensity() != 1.8f || IrisAddonConfig.headlightSpread() != 1.4f)
-                throw new AssertionError("headlight settings not loaded");
-            IrisAddonConfig.setHeadlightSteeringAngle(42f);
-            if (IrisAddonConfig.headlightSteeringAngle() != 20f) throw new AssertionError("excess swivel");
-            IrisAddonConfig.setHeadlightSteeringAngle(-1f);
-            if (IrisAddonConfig.headlightSteeringAngle() != 0f) throw new AssertionError("negative swivel");
-            if (IrisAddonConfig.underglowSpread() != .42f || IrisAddonConfig.underglowIntensity() != 0f)
-                throw new AssertionError("underglow settings not applied");
             if (IrisAddonConfig.fireworkHaloEnabled() || !IrisAddonConfig.fireworkStarsEnabled()
-                    || IrisAddonConfig.flymeTireTracksEnabled() || IrisAddonConfig.beamOcclusionGpu()
+                    || IrisAddonConfig.beamOcclusionGpu()
                     || IrisAddonConfig.beamIntensity() != 1 || IrisAddonConfig.bloomRadius() != 8) {
                 throw new AssertionError("legacy migration or numeric fallback changed");
             }
+            // Saving without an optional module must not discard its settings.
+            IrisAddonConfig.writeFile(file);
+            var stored = dev.mcoo.irisaddon.config.ConfigValues.read(file);
+            if (!"1.8".equals(stored.get("flyme.headlightIntensity"))
+                    || !"false".equals(stored.get("flyme.skidMarksEnabled"))
+                    || !"0".equals(stored.get("flyme.underglowIntensity"))) {
+                throw new AssertionError("Uninstalled extension lost its settings");
+            }
+            IrisAddonConfig.applyPreset(IrisAddonConfig.Preset.LOW);
+            IrisAddonConfig.writeFile(file);
+            if (!stored.get("flyme.headlightSpread").equals(
+                    dev.mcoo.irisaddon.config.ConfigValues.read(file).get("flyme.headlightSpread")))
+                throw new AssertionError("Core preset clobbered extension data");
             Files.writeString(file, "");
             IrisAddonConfig.read(file);
-            if (IrisAddonConfig.headlightSteering() || IrisAddonConfig.headlightSteeringAngle() != 8f
-                    || IrisAddonConfig.underglowIntensity() != 1.50f
-                    || IrisAddonConfig.headlightIntensity() != 1f
-                    || IrisAddonConfig.headlightSpread() != 1f)
-                throw new AssertionError("steering defaults not restored for legacy config");
-            if (IrisAddonConfig.underglowSpread() != .65f || IrisAddonConfig.underglowIntensity() != 1.50f)
-                throw new AssertionError("underglow defaults not restored for legacy config");
-            if (!IrisAddonConfig.fireworkHaloEnabled() || !IrisAddonConfig.flymeTireTracksEnabled()
+            if (!IrisAddonConfig.fireworkHaloEnabled()
                     || !IrisAddonConfig.beamOcclusionGpu()) throw new AssertionError("stale config after reload");
         } finally {
             Files.deleteIfExists(file);

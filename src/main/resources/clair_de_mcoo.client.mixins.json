@@ -4,6 +4,7 @@
   "package": "dev.mcoo.irisaddon.mixin.client",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "HiOreHubMixin",
     "OptionsMixin",
     "KeyboardHandlerMixin"
   ],

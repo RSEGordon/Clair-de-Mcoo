@@ -956,7 +956,7 @@ private MeshConsumer(Matrix4f pose, int[] tints, float intensity) {
      * 采样某个发光 Block Display 的相机相对中心、包围半径与主发光色，供地面烟雾/扬尘做光晕散射联动。
      * {@code out7} 布局：{@code [cx, cy, cz, radius, r, g, b]}。
      */
-    static boolean sampleCandidateLight(BloomCandidate candidate, float[] out7) {
+    public static boolean sampleCandidateLight(BloomCandidate candidate, float[] out7) {
         if (candidate == null || out7 == null || out7.length < 7) {
             return false;
         }

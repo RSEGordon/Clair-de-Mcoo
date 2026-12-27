@@ -2,7 +2,15 @@
 
 从 `src/main/java/dev/mcoo/irisaddon` 进入。`IrisStageHooks` 是 Mixin 入口，处理世界渲染标志、阴影跳过、诊断探针、重载和销毁。`FinalPassPipeline.render` 是实际绘制顺序，`FrameContext` 集中管理各收集器的启动、帧切换和重置。队列在渲染线程上复用，不复制整帧数据。
 
+## 6.0 扩展接口
+
+Clair 通过 Fabric 的 `clair:extension` 入口加载 [ClairExtension](../src/main/java/dev/mcoo/irisaddon/ClairExtension.java)。扩展先参与配置读取和预设切换，只有 Iris 渲染路径会请求 [ClairRenderExtension](../src/main/java/dev/mcoo/irisaddon/ClairRenderExtension.java)。关闭世界或重建光影管线时，扩展要释放自己的 GPU 资源和跨帧状态。保留的渲染器实例在下次绘制时重新初始化。
+
+面板从 `clair:panel` 获取 [ClairPanelExtension](../src/main/java/dev/mcoo/irisaddon/ui/ClairPanelExtension.java) 提供的页面、SVG 标识和控件绑定。HiOre 控件由本体创建，扩展无需另注册启动入口。可参考 [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/tree/main/src/main/java/dev/mcoo/sillage) 的实现。
+
 ## 一帧里哪些数据还在用？
+
+下列载具绘制步骤仅在载入附属并检测到 FlyMe 后执行。
 
 1. 烟花粒子提取早于 `beginLevelRendering`。`FrameContext.begin()` 重置瞬时光源时要保留 `FireworkLights`，翼尖尾迹和地面痕迹也有独立寿命。
 2. 最终合成前先恢复遗漏的探照灯，按需更新管线共享的 `GpuVoxelGrid`。光束、尾迹、喷焰、点光源和 Bloom 使用同一个网格。
@@ -37,6 +45,6 @@
 
 ## 回归检查
 
-`gradlew build` 包含 `microRayTest`，覆盖旧配置、HDR 光源分类、体素求交、光学采样、PBR、轮胎滑移、加力过渡与凝结尾迹条件。它不创建 OpenGL 上下文。
+`gradlew build` 包含 `microRayTest`，覆盖旧配置、HDR 光源分类、体素求交、光学采样与 PBR。轮胎滑移、加力过渡与凝结尾迹条件由附属的 `vehicleTest` 验证。这些测试均不创建 OpenGL 上下文。
 
 游戏内按同一视角对比：切换光影和世界后检查 HUD 与残影；用玻璃、玩家和实体模型遮挡探照灯；检查刹车印、尾迹和烟尘；组合切换烟花光晕和星芒并测试 AsyncParticles GPU；检查 Voxy 远灯与近距离灯芯；分别订阅 HDR v1 和 v2，在屏幕星芒关闭时验证摄影层。诊断开关为 `-Dmcoo.iris.probe=true` 和 `-Dmcoo.irisaddon.benchLog=true`。

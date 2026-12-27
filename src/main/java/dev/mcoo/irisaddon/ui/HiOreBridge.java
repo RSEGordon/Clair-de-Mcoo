@@ -9,7 +9,7 @@ import net.fabricmc.loader.api.ModContainer;
  *
  * <p>HiOre 26.52.57 起提供 {@code HiOreScreenRegistry} / {@code HiOreHost} 与面板组件；
  * 本模组的配置面板依赖这些 API。未安装 HiOre 或版本偏旧时只记录一条日志并跳过 UI 注册，
- * 光束、Bloom、飞机灯光等所有渲染功能照常工作。</p>
+ * 光束、Bloom 与扩展模块的渲染照常工作。</p>
  *
  * <p>本类可以在没有 HiOre 的客户端安全加载：版本检测只经过 Fabric Loader 元数据。
  * 真正引用 {@code dev.hiore.*} 的 {@link IrisAddonModSwitcher} 与
@@ -17,7 +17,7 @@ import net.fabricmc.loader.api.ModContainer;
  */
 public final class HiOreBridge {
     public static final String MOD_ID = "hiore";
-    /** 面板使用低层 OreBox/OreTabs/OreSlider，需要 HiOre >= 26.52.57。 */
+    /** 面板使用 HiOreHost 和 OreBox，需要 HiOre >= 26.52.57。 */
     private static final int[] MIN_VERSION = {26, 52, 57};
 
     private static final String VERSION = detectVersion();

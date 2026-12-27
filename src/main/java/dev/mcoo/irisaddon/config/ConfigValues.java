@@ -31,6 +31,20 @@ public final class ConfigValues {
         return values;
     }
 
+    /**
+     * Retain settings of absent extensions on save, including when editing a custom preset.
+     * Read the destination, not the last loaded values. The preset and main file may differ.
+     */
+    public static void preserveUnknown(Path destination, StringBuilder out) throws IOException {
+        if (!Files.isRegularFile(destination)) return;
+        Map<String, String> previous = read(destination);
+        out.toString().lines().forEach(line -> {
+            int split = line.indexOf('=');
+            if (split > 0 && !line.startsWith("#")) previous.remove(line.substring(0, split).trim());
+        });
+        previous.forEach((key, value) -> out.append(key).append('=').append(value).append('\n'));
+    }
+
     public static boolean parseOcclusionMode(String raw, boolean fallback) {
         if (raw == null || raw.isBlank()) {
             return fallback;

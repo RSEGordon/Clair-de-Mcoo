@@ -1,7 +1,5 @@
 package dev.mcoo.irisaddon;
 
-import java.util.Set;
-
 import com.mojang.blaze3d.ProjectionType;
 import com.mojang.blaze3d.opengl.GlStateManager;
 import com.mojang.blaze3d.opengl.GlTexture;
@@ -250,21 +248,30 @@ public final class IrisPipelineAccess {
         return resolved;
     }
 
-    /**
-     * 色调映射前，final pass 实际采样的 colortex0 是 main 还是 alt。
-     *
-     * <p>依据：{@code IrisRenderingPipeline} 构造器把
-     * {@code compositeRenderer.getFlippedAtLeastOnceFinal()} 传给 {@code FinalPassRenderer}，
-     * final pass 用它决定所有 colortex 采样 main/alt。因此这里与 final pass 的口径完全一致。</p>
-     */
+    public interface FinalInput {
+        Boolean mcooIris$finalColorAlt();
+    }
+
+    // getFlippedAtLeastOnceFinal() describes writes, not ping-pong parity.
+    // Two writes put the image back on the first texture.
+    private static Boolean finalSide(IrisRenderingPipeline pipeline) {
+        Object renderer = accessor(pipeline).mcooIris$finalPassRenderer();
+        return renderer instanceof FinalInput input ? input.mcooIris$finalColorAlt() : null;
+    }
+
     public static boolean finalColorUsesAlt(IrisRenderingPipeline pipeline) {
-        try {
-            CompositeRenderer composite = compositeRenderer(pipeline);
-            Set<Integer> flipped = composite.getFlippedAtLeastOnceFinal();
-            return flipped.contains(0);
-        } catch (Throwable throwable) {
-            return false;
-        }
+        return Boolean.TRUE.equals(finalSide(pipeline));
+    }
+
+    /** The Body Camera lens is applied by final.fsh. Light and scene must enter
+     * that lens together. Never write to a guessed side or a scaled target. */
+    static int lensInput(IrisRenderingPipeline pipeline, int width, int height) {
+        if (!ShaderLayout.of(pipeline).finalLens()) return -1;
+        Boolean alt = finalSide(pipeline);
+        if (alt == null) return -1;
+        RenderTarget target = renderTargets(pipeline).get(0);
+        if (target == null || target.getWidth() != width || target.getHeight() != height) return -1;
+        return alt ? target.getAltTexture() : target.getMainTexture();
     }
 
     /** 当前是否在 Iris 阴影 pass 内（两个官方/内部判据都检查）。 */

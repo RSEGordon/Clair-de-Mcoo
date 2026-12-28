@@ -1,6 +1,10 @@
 // Beam geometry expressed in camera-relative world space. Ordinary fixtures
 // use kind 0, spheres 1, rectangular faces 2, editable spot cones 3.
+#ifdef MCOO_FIXTURE
+const vec4 uEmitter = vec4(0.0);
+#else
 uniform vec4 uEmitter;     // kind, half width, half height, vertical drop to water
+#endif
 uniform vec4 uPhotometry;  // scatter, shadow strength, shadow softness, samples
 uniform int uBoundary;     // secondary tracer took over at the first interface
 bool isPoint() { return uEmitter.x == 1.0; }
@@ -47,14 +51,54 @@ bool panelInterval(vec3 o, vec3 d, float spread, out float lo, out float hi) {
     return hi>lo;
 }
 
+const float WATER_N = 1.333;
+const float WATER_B = WATER_N*WATER_N - 1.0;
+
+// At fixed receiver XZ, displacement from the interface to the apparent
+// point on the incident ray is depth * (-path.y)/J. Bound this for every
+// lane in the rectangular face. J also gives the physical travel correction.
+vec3 waterSlopes() {
+    float spreadY = uTanHalf*(abs(uSide.y)+abs(uSide2.y));
+    float least = max(0.0,-uAxis.y-spreadY);
+    float most = -uAxis.y+spreadY;
+    float wide = WATER_B*(1.0+2.0*uTanHalf*uTanHalf);
+    return vec3(least*inversesqrt(wide+least*least),
+                min(1.0/WATER_N,most*inversesqrt(WATER_B+most*most)),
+                (WATER_N-1.0)*inversesqrt(wide+most*most));
+}
+
+// Clip the viewing ray to a conservative hull below the interface. Applying
+// the centre ray's shear to the far plane clips divergent rays too early.
+bool wetInterval(vec3 o, vec3 d, out float lo, out float hi) {
+    lo = 0.0;
+    hi = 1e9;
+    float depth = -o.y-uEmitter.w;
+    if (abs(d.y) < 1e-7) { if (depth < 0.0) return false; }
+    else if (d.y > 0.0) hi = depth/d.y;
+    else lo = max(lo,depth/d.y);
+    vec3 limits = waterSlopes();
+    for (int i=0; i<6; ++i) {
+        vec3 n = i<2 ? uAxis : (i<4 ? uSide : uSide2);
+        if ((i&1)!=0) n = -n;
+        if (i>=2) n += uTanHalf*uAxis;
+        float offset = i<2 ? (i==0 ? 0.0 : uConeLen) : (i<4 ? uEmitter.y : uEmitter.z);
+        float k = -n.y*(n.y<0.0 ? limits.y : limits.x);
+        if (i==1) k -= limits.z;
+        float edge = dot(n.xz,o.xz) - n.y*uEmitter.w + offset + k*depth;
+        float speed = dot(n.xz,d.xz) - k*d.y;
+        if (abs(speed)<1e-7) { if (edge<0.0) return false; }
+        else if (speed>0.0) lo = max(lo,-edge/speed);
+        else hi = min(hi,-edge/speed);
+    }
+    return hi>lo;
+}
+
 bool panelBounds(vec3 origin, vec3 ray, out float lo, out float hi) {
     vec3 delta = origin-uApex;
     bool hit = panelInterval(delta,ray,uTanHalf,lo,hi);
     if (uEmitter.w > 0.0) {
-        vec3 wet = refract(uAxis,vec3(0,1,0),1.0/1.333);
-        vec3 shear = (uAxis-wet)/max(-wet.y,.001);
         float a,b;
-        if (panelInterval(delta-shear*(delta.y+uEmitter.w),ray-shear*ray.y,2.0*uTanHalf,a,b)) {
+        if (wetInterval(delta,ray,a,b)) {
             lo = hit ? min(lo,a) : a;
             hi = hit ? max(hi,b) : b;
             hit = true;
@@ -98,16 +142,44 @@ bool emitterCoords(vec3 rel, out float axial, out float radius, out vec2 uv,
         }
     }
     if (below) {
-        vec3 dry = uAxis;
-        for (int i=0; i<2; ++i) {
-            incident = refract(dry,vec3(0,1,0),1.0/1.333);
-            underwater = (-rel.y-uEmitter.w)/max(-incident.y,.001);
-            q = rel+(dry-incident)*underwater;
-            vec2 lane = vec2(dot(q,uSide),dot(q,uSide2)) /
-                max(uEmitter.yz + uTanHalf * max(0.0,dot(q,uAxis)),vec2(.001));
-            lane = clamp(lane,vec2(-1.1),vec2(1.1));
-            dry = normalize(uAxis + uTanHalf*(lane.x*uSide+lane.y*uSide2));
+        // A horizontal interface preserves the azimuth of a ray. Solve for
+        // the apparent height at the receiver's XZ, not a three-dimensional
+        // displacement. This also converges for diverging rectangular faces.
+        float depth = -rel.y-uEmitter.w;
+        vec2 bracket = depth*waterSlopes().xy;
+        float x = clamp(-depth*uAxis.y*inversesqrt(WATER_B+uAxis.y*uAxis.y),
+                        bracket.x,bracket.y);
+        vec2 vertical = vec2(uSide.y,uSide2.y);
+        vec2 localXZ = vec2(dot(rel.xz,uSide.xz),dot(rel.xz,uSide2.xz));
+        float axisXZ = dot(rel.xz,uAxis.xz);
+        vec2 slope = vec2(0);
+        float invJ = 0.0;
+        // Bounded Newton updates. Stop once the apparent depth is stable.
+        // The bracket guards nearly grazing lanes and very small emitters.
+        for (int i=0; i<=5; ++i) {
+            float y = -uEmitter.w-x;
+            float z = axisXZ+uAxis.y*y;
+            vec2 invSize = uTanHalf/max(uEmitter.yz+uTanHalf*max(0.0,z),vec2(.0001));
+            slope = (localXZ+y*vertical)*invSize;
+            float py = uAxis.y+dot(slope,vertical);
+            float norm2 = 1.0+dot(slope,slope);
+            invJ = inversesqrt(WATER_B*norm2+py*py);
+            float error = x + depth*py*invJ;
+            if (i==5 || abs(error)<.00002) break;
+            if (error<0.0) bracket.x = x;
+            else bracket.y = x;
+            vec2 ds = (uAxis.y*slope-vertical)*invSize;
+            float gradient = 1.0 + depth*WATER_B*invJ*invJ*invJ *
+                (dot(ds,vertical)*norm2 - py*dot(slope,ds));
+            x = clamp(x-error/max(gradient,.00001),bracket.x,bracket.y);
         }
+        vec3 path = uAxis+slope.x*uSide+slope.y*uSide2;
+        if (path.y>=0.0) return false;
+        incident = refract(normalize(path),vec3(0,1,0),1.0/WATER_N);
+        underwater = depth/max(-incident.y,.001);
+        // Restore the extra optical path for the forward atlas, range and falloff.
+        q.y = -uEmitter.w-x;
+        q += path*((WATER_N-1.0)*depth*invJ);
     }
     axial = dot(q,uAxis);
     if (axial <= .0001 || axial >= uConeLen) return false;

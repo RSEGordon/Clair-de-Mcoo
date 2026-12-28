@@ -31,7 +31,7 @@ import org.slf4j.LoggerFactory;
  * 按需分配；没有候选时根本不会调用它。Resize / Shaderpack Reload / 世界卸载 /
  * 管线销毁 / 客户端退出都会走 {@link #destroy()} 彻底删除纹理与 FBO。</p>
  *
- * <p>{@link #screenFramebuffer()} 只借用 Minecraft 主渲染目标颜色纹理，
+ * <p>{@link #screenFramebuffer()} 借用 Minecraft 主渲染目标或光影镜头输入颜色纹理，
  * 不拥有、也绝不关闭 MC 的 {@link GpuTexture}；只删除自己创建的 FBO 包装。</p>
  */
 public final class IrisRenderTargets {
@@ -45,6 +45,23 @@ public final class IrisRenderTargets {
     private TextureTarget scratch;
     private GlFramebuffer screenFramebuffer;
     private int screenTextureId = -1;
+    private int lensTexture = -1;
+    private boolean halfDepth;
+    private final PackedDepth full = new PackedDepth();
+    private final PackedDepth opaque = new PackedDepth();
+
+    void beginDepth(ShaderLayout layout) {
+        halfDepth = layout.halfDepth();
+        if (halfDepth) {
+            full.begin();
+            opaque.begin();
+        }
+    }
+
+    int depth(GlTexture texture, boolean translucent) {
+        return halfDepth ? (translucent ? full : opaque).resolve(texture) : texture.glId();
+    }
+
     private int screenWidth = -1;
     private int screenHeight = -1;
     private GlFramebuffer beamFramebuffer;
@@ -425,16 +442,18 @@ public final class IrisRenderTargets {
         sceneColorCopyHeight = -1;
     }
 
-    /**
-     * 取得“最终世界画面”的 FBO：颜色 attachment 直接指向
-     * {@code mainRenderTarget().getColorTexture()} 的底层 GL 纹理。
-     *
-     * <p>只挂颜色附件，<b>不挂</b> Iris 的深度附件：深度遮挡由 fragment shader
-     * 采样 Iris 深度纹理完成，避免 render-scale / 目标尺寸不一致时 FBO incomplete。</p>
-     *
-     * <p>每帧都会校验纹理 GL id / 尺寸；变化时删掉旧 FBO 并重新挂 attachment。
-     * 不传 pipeline 参数是刻意的：这个目标与 Iris / Shaderpack 无关。</p>
-     */
+    // Borrow only the color attachment, never an Iris FBO with a depth
+    // attachment: our shaders need to sample the depth texture while drawing.
+    boolean beginLens(int texture) {
+        if (texture <= 0) return false;
+        lensTexture = texture;
+        return screenFramebuffer() != null;
+    }
+
+    void endLens() {
+        lensTexture = -1;
+    }
+
     public GlFramebuffer screenFramebuffer() {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || minecraft.gameRenderer == null) {
@@ -448,7 +467,7 @@ public final class IrisRenderTargets {
         if (!(colorTexture instanceof GlTexture glTexture)) {
             return null;
         }
-        int textureId = glTexture.glId();
+        int textureId = lensTexture > 0 ? lensTexture : glTexture.glId();
         int targetWidth = mainTarget.width;
         int targetHeight = mainTarget.height;
         if (textureId <= 0 || targetWidth <= 0 || targetHeight <= 0) {
@@ -469,15 +488,19 @@ public final class IrisRenderTargets {
         framebuffer.drawBuffers(new int[]{0});
         framebuffer.readBuffer(0);
         int status = framebuffer.getStatus();
+        if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
+            framebuffer.destroy();
+            LOGGER.warn("光束写入目标不完整，texture={} status={}", textureId, status);
+            return null;
+        }
 
         screenFramebuffer = framebuffer;
         screenTextureId = textureId;
         screenWidth = targetWidth;
         screenHeight = targetHeight;
-        LOGGER.info("[clair_de_mcoo] IrisRenderTargets: 最终画面 FBO 指向 mainRenderTarget 颜色纹理 "
-                        + "(fbo={}, color0={}, {}x{}, format={}, status={}{})",
-                framebuffer.getId(), textureId, targetWidth, targetHeight, colorTexture.getFormat(), status,
-                status == 36053 ? " (FRAMEBUFFER_COMPLETE)" : " (INCOMPLETE)");
+        LOGGER.info("[clair_de_mcoo] IrisRenderTargets: {} (fbo={}, color0={}, {}x{}, FRAMEBUFFER_COMPLETE)",
+                lensTexture > 0 ? "镜头输入 colortex0" : "mainRenderTarget", framebuffer.getId(),
+                textureId, targetWidth, targetHeight);
         return framebuffer;
     }
 
@@ -534,6 +557,9 @@ public final class IrisRenderTargets {
      * 释放全部 GPU 资源。可以在 Iris 管线 destroy 之前调用；owner 已失效时忽略。
      */
     public void destroy() {
+        halfDepth = false;
+        full.destroy();
+        opaque.destroy();
         destroyBloomTargets();
         destroySceneColorCopy();
         destroyScreenFramebuffer();

@@ -6,6 +6,7 @@
   "plugin": "dev.mcoo.irisaddon.mixin.iris.IrisOnlyMixinPlugin",
   "client": [
     "IrisRenderingPipelineAccessor",
+    "FinalPassInputMixin",
     "IrisRenderingPipelineMixin",
     "MinecraftIrisLifecycleMixin",
     "MinecraftTickIrisMixin",

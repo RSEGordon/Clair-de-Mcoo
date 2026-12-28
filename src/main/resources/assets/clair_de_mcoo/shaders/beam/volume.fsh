@@ -625,6 +625,26 @@ void main() {
     float start = dot(camOrigin - uApex, uAxis) + slope * tEnter;
     float end = start + slope * span;
     float ratio = editable ? 1.0 : sqrt((max(start, 0.0) + 1.0) / (max(end, 0.0) + 1.0));
+    // Through the water surface the observer sees a refracted sky,
+    // not an uninterrupted chord of luminous air. Keep the submerged
+    // portion of the chord independent of the sky depth attachment.
+    float eyeWet = isPanel() && uMirrorPass == 0 ? waterFraction(camOrigin, .10) : 0.0;
+    // The edge of Snell's window is at cos(theta) ~= .661. Soften
+    // it over the range of surface slopes rather than drawing a circle.
+    float window = smoothstep(.54, .80, rayDir.y);
+    float airThroughSurface = mix(1.0, .035 + .16*window, eyeWet);
+    // Only an observer above the interface looking down has a dry
+    // prefix. Near-grazing upward rays are wet along the entire chord.
+    float surfaceT = uEmitter.w > 0.0 && rayDir.y < -.00001
+            ? max(0.0, (camOrigin.y-uApex.y+uEmitter.w)/-rayDir.y) : 0.0;
+    // Very near the eye, all directions share essentially the same crest.
+    // Keep a little of that common scatter, then recover the full curtain
+    // continuously. Limit the transition by both water depth and panel size
+    // so a small light or a shallow pool still has a visible shaft.
+    float eyeDepth = max(0.0, uApex.y - camOrigin.y - uEmitter.w);
+    float clearPath = min(10.0, .75 * min(eyeDepth, min(uEmitter.y, uEmitter.z)));
+    float nearField = eyeWet * smoothstep(0.0, 1.0, clearPath);
+    float invPath = 1.0 / max(clearPath, .001);
     float prev = tEnter;
     // The emitter supplies its resolved primary/accent RGB. Keep the warm core
     // and cool rim for white light without tinting user-selected colours twice.
@@ -665,10 +685,10 @@ void main() {
         vec3 rel = p - uApex;
         float axial, rNorm, maxR;
         float immersed = 0.0;
+        vec3 incident = uAxis;
         if (editable) {
             vec2 uv;
             float travel;
-            vec3 incident;
             if (!emitterCoords(rel,axial,rNorm,uv,travel,immersed,incident)) continue;
             maxR = emitterRadius(axial);
             tint = emitterShadow(uv,travel,immersed>0.0,false);
@@ -695,7 +715,7 @@ void main() {
 
         // ---- underwater volumetric scattering + animated caustic curtain ----
         float water = immersed > 0.0 ? 1.0 : waterFraction(p, abs(rayDir.y) * dt);
-        vec3 scatter = vec3(airScatter);
+        vec3 scatter = vec3(airScatter * airThroughSurface);
         // Distance budget is anchored at the lamp mouth plane (uAxialOrigin), NOT
         // at the extended cone-tail bound uAxialStart: otherwise the virtual tail
         // behind a tilted water/glass mouth would restart the axial falloff.
@@ -703,7 +723,19 @@ void main() {
         if (water > 0.0) {
             vec3 waterTint = mix(vec3(1.0), vec3(0.62, 0.94, 1.00), 0.45);
             float wetDistance = immersed > 0.0 ? immersed : distFromStart;
-            float boost = waterScattering(p, wetDistance);
+            float boost;
+            if (immersed > 0.0) {
+                vec2 entry = (p + uCamWorld).xz - incident.xz * immersed;
+                float viewWater = max(t-surfaceT, 0.0);
+                float focus = waveFocus(entry);
+                boost = uWaterScatterBoost * exp(-.032 * immersed - .048 * viewWater) * focus;
+                float separation = smoothstep(.1, 1.0, t * invPath);
+                boost *= mix(1.0, .035 + .90 * separation, nearField);
+                waterTint = vec3(.61, .90, 1.0);
+            } else {
+                boost = waterScattering(p, wetDistance);
+                if (eyeWet > 0.0) boost *= exp(-.048 * eyeWet * t);
+            }
             scatter = mix(scatter, waterTint * boost, water);
         }
 
@@ -848,6 +880,16 @@ void main() {
                     || (sampleWorldVoxel(pSurf + nSurf * 0.15) == 19);
             if (surfInWater) {
                 float causticWeb = 0.55 + 1.15 * waterCaustics(pSurf + uCamWorld);
+                if (wetPath > 0.0) {
+                    vec2 entry = (pSurf + uCamWorld).xz - incident.xz * wetPath;
+                    float viewWater = max(tScene-surfaceT, 0.0);
+                    // Light from a distant receiver also passes through water
+                    // on its way back to the lens, even when volume is zero.
+                    spotTint *= exp(-vec3(.080, .050, .045) * (wetPath + viewWater));
+                    causticWeb *= .82 + .37*waveFocus(entry);
+                } else if (eyeWet > 0.0) {
+                    spotTint *= exp(-vec3(.080, .050, .045) * eyeWet * tScene);
+                }
                 spotTint = mix(spotTint, spotTint * vec3(0.74, 0.96, 1.00), 0.50);
                 spotEnergy *= 1.35 * causticWeb;
             }

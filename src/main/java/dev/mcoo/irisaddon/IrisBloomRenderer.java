@@ -94,10 +94,10 @@ public final class IrisBloomRenderer {
             logDepthUnavailable("深度纹理不可用: " + IrisPipelineAccess.describeTexture(depthTexture));
             return;
         }
-        int depthId = glDepth.glId();
+        int depthId = renderTargets.depth(glDepth, depthTexture == irisTargets.getDepthTexture());
         GpuTexture fullDepthTex = irisTargets.getDepthTexture();
         int fullDepthId = (fullDepthTex instanceof GlTexture glFull && !fullDepthTex.isClosed() && glFull.glId() > 0)
-                ? glFull.glId() : depthId;
+                ? renderTargets.depth(glFull,true) : depthId;
         String depthSource = depthTexture == irisTargets.getDepthTextureNoTranslucents()
                 ? "depthtex1(noTranslucents)" : "depthtex0(scene)";
         if ("depthtex0(scene)".equals(depthSource) && !loggedDepthFallback) {

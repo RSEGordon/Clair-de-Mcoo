@@ -4,7 +4,11 @@ layout(location = 0) in vec3 aPos;
 uniform mat4 uViewProj;
 uniform vec3 uApex;
 uniform float uTanHalf;
+#ifdef MCOO_FIXTURE
+const vec4 uEmitter = vec4(0.0);
+#else
 uniform vec4 uEmitter;
+#endif
 
 // A closed box bounds the parallel beam. The fragment shader clips to the exact cylinder.
 const int boxIndices[36] = int[36](

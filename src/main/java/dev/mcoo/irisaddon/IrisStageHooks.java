@@ -49,6 +49,7 @@ public final class IrisStageHooks {
     private static boolean resourcesReady;
     private static boolean shadowSkipLogged;
     private static volatile boolean inWorldRender;
+    private static IrisRenderingPipeline drawnBeforeLens;
 
     private IrisStageHooks() {
     }
@@ -63,7 +64,9 @@ public final class IrisStageHooks {
     }
 
     public static void onBeginLevelRendering(IrisRenderingPipeline pipeline) {
+        drawnBeforeLens = null;
         inWorldRender = true;
+        RENDER_TARGETS.beginDepth(ShaderLayout.of(pipeline));
         FrameContext.begin();
         if (pipeline == null) {
             return;
@@ -120,15 +123,30 @@ public final class IrisStageHooks {
         }
     }
 
-    /**
-     * final pass（色调映射）之后、HUD 之前：体积光锥 + Block Display Bloom。
-     *
-     * <p>{@code FinalPassRenderer.renderFinalPass()} 完成后，完整 3D 世界画面必然在
-     * {@code mainRenderTarget().getColorTexture()} 中，HUD/GUI 还没绘制，此时 Iris 的
-     * {@code depthtex1} 仍完好。两个 Pass 都写这张纹理，与 Shaderpack 内部 colortex /
-     * ping-pong 完全无关。</p>
-     */
+    /** Only packs with an identified full-screen lens use this hook. */
+    public static void onBeforeFinalPass(IrisRenderingPipeline pipeline) {
+        if (pipeline == null || drawnBeforeLens != null) return;
+        try {
+            RenderTarget target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
+            if (target == null) return;
+            int texture = IrisPipelineAccess.lensInput(pipeline, target.width, target.height);
+            if (texture <= 0 || skipShadowPass()) return;
+            try {
+                if (!RENDER_TARGETS.beginLens(texture)) return;
+                drawnBeforeLens = pipeline;
+                PASSES.render(pipeline, RENDER_TARGETS);
+            } finally {
+                RENDER_TARGETS.endLens();
+            }
+        } catch (RuntimeException | LinkageError error) {
+            logFailure("before final lens", error);
+        }
+    }
+
+    /** Most packs receive the optics here, after tone mapping and before the HUD. */
     public static void onAfterFinalPass(IrisRenderingPipeline pipeline) {
+        boolean rendered = pipeline != null && pipeline == drawnBeforeLens;
+        drawnBeforeLens = null;
         if (pipeline == null) {
             return;
         }
@@ -147,7 +165,7 @@ public final class IrisStageHooks {
                 logFailure("probe render3d+renderScreenOverlay", throwable);
             }
         }
-        PASSES.render(pipeline, RENDER_TARGETS);
+        if (!rendered) PASSES.render(pipeline, RENDER_TARGETS);
     }
 
     private static void logAfterFinalPassDepth(IrisRenderingPipeline pipeline) {
@@ -213,6 +231,7 @@ public final class IrisStageHooks {
     }
 
     private static void releaseAll() {
+        drawnBeforeLens = null;
         LabMaterials.reset();
         IrisBloomCollector.resetCache();
         BlockDisplayPerfCache.reset();
@@ -247,6 +266,9 @@ public final class IrisStageHooks {
                 PROBE.destroy();
                 PASSES.resetBloom();
                 RENDER_TARGETS.destroy();
+                // A reload can occur after beginLevelRendering in probe mode.
+                // Keep the first frame on the new pipeline's depth layout.
+                RENDER_TARGETS.beginDepth(ShaderLayout.of(pipeline));
             }
             lastVersion = version;
             lastPack = pack;
@@ -271,7 +293,7 @@ public final class IrisStageHooks {
                     oldWidth, oldHeight, width, height);
         }
 
-        if (!resourcesReady) {
+        if (!resourcesReady || width != RENDER_TARGETS.width() || height != RENDER_TARGETS.height()) {
             RENDER_TARGETS.ensureScratch(width, height);
             PROBE.ensureInitialized();
             resourcesReady = true;

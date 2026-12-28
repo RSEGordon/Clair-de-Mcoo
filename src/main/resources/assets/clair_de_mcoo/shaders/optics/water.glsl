@@ -13,6 +13,24 @@ float waterCausticCurtain(vec3 worldPos) {
     return clamp(0.78 + 0.57 * smoothstep(0.15, 0.95, curtain), 0.78, 1.35);
 }
 
+// Evaluate a patch on the actual entry plane. A crest and the water
+// column below it use the same phase, even with an oblique light or a
+// moving camera. Integer harmonics close at the 4096-block camera wrap.
+float waveFocus(vec2 entry) {
+    vec2 p = entry * (6.28318530718 / 4096.0);
+    float t = uTime;
+    float swell = sin(dot(p, vec2(129, 77)) - .31*t);
+    float drift = sin(dot(p, vec2(-49, 163)) + .38*t);
+    float a = sin(dot(p, vec2(-217, 488)) + .73*t + 1.9*swell + .63*drift);
+    float b = sin(dot(p, vec2(457, 319)) - .89*t + 1.25*drift - .84*swell);
+    float c = sin(dot(p, vec2(-395, 813)) + 1.17*t - 1.6*b + .85*swell);
+    float ripple = sin(dot(p, vec2(601, 1379)) + 1.53*t + 1.4*b + drift);
+    float convergence = .52*a + .275*b + .145*c + .06*ripple;
+    float shaft = smoothstep(.24, .87, convergence);
+    float crest = smoothstep(.70, 1.09, a + .23*c - .12*drift);
+    return .031 + 3.45*shaft*shaft + 1.20*crest*crest;
+}
+
 /**
  * Animated underwater caustic web on riverbeds / sea floors (0..1).
  * Summed sine interference warped in world XZ and time.

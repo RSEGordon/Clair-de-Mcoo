@@ -7,7 +7,43 @@ import dev.mcoo.irisaddon.IrisPointLightCollector.PointLight;
 import dev.mcoo.irisaddon.graphics.ShaderSource;
 
 final class CompatibilityChecks {
+    private static void shaderLayouts() {
+        String terrain = """
+                vec4 DownscaleProjectionCoord(vec4 pos) {
+                    pos.xy = pos.xy*0.5+0.5; pos.xy *= 0.5;
+                    pos.xy = pos.xy*2.0-1.0; return pos;
+                }
+                void FinalVertexTransformTAA(inout vec4 pos, out vec4 p) {
+                    pos.xyz /= pos.w; pos = DownscaleProjectionCoord(pos);
+                }
+                void main(){FinalVertexTransformTAA(gl_Position, preDownscaleProjPos);}
+                """;
+        String lens = """
+                vec2 fisheyeUV = (centeredCoord + shake - 0.5) * k;
+                color.r = texture2D(colortex0, redUV).r;
+                color.g = texture2D(colortex0, fisheyeUV).g;
+                color.b = texture2D(colortex0, blueUV).b;
+                """;
+        if (ShaderLayout.detect("", "") != ShaderLayout.STANDARD
+                || ShaderLayout.of(null) != ShaderLayout.STANDARD
+                || ShaderLayout.of((ShaderLayout.Provider) () -> null) != ShaderLayout.STANDARD
+                || !ShaderLayout.detect(terrain,lens).equals(new ShaderLayout(true,true))
+                || !ShaderLayout.detect("",lens).equals(new ShaderLayout(true,false))
+                || !ShaderLayout.detect(terrain,"").equals(new ShaderLayout(false,true)))
+            throw new AssertionError("Iris screen / lens layout");
+        for (String t : new String[]{"/*" + terrain + "*/", terrain.replace(" *= 0.5"," *= 0.25"),
+                terrain.replace("pos = Downscale", "// pos = Downscale"), terrain.replace("gl_Position","unused")}) {
+            if (ShaderLayout.detect(t,"").halfDepth()) throw new AssertionError("False packed depth");
+        }
+        for (String f : new String[]{"/*" + lens + "*/", lens.replace("colortex0","colortex3"),
+                lens.replace("color.g","// color.g"), lens.replace("redUV","discarded")}) {
+            if (ShaderLayout.detect("",f).finalLens()) throw new AssertionError("False lens input");
+        }
+        System.out.println("Iris screen, final lens and packed viewport checks passed");
+    }
+
     static void run() throws IOException {
+        shaderLayouts();
         float previous = WorldLightFalloff.gain(32);
         if (previous != 1f || WorldLightFalloff.gain(0) != 1f) throw new AssertionError("Nearby lamp gain");
         for (int d=33; d<=WorldLightFalloff.RANGE; d++) {

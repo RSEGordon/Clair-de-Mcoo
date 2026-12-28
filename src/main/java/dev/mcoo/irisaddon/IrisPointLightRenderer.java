@@ -211,7 +211,7 @@ public final class IrisPointLightRenderer {
             }
             return;
         }
-        int depthId = glDepth.glId();
+        int depthId = renderTargets.depth(glDepth,true);
 
         Matrix4fc projection = IrisPipelineAccess.projection();
         boolean reverseZ = IrisPipelineAccess.reverseZ(pipeline);
@@ -292,7 +292,7 @@ public final class IrisPointLightRenderer {
                 try {
                     var opaque = targets.getDepthTextureNoTranslucents();
                     if (grid != null && grid.isReady() && opaque instanceof GlTexture tex && !tex.isClosed()
-                            && tex.glId() > 0 && tex.glId() != depthId) {
+                            && tex.glId() > 0 && tex.glId() != glDepth.glId()) {
                         var eye = camera.position();
                         matrixBuffer.clear();
                         new Matrix4f(viewMatrix).invert().get(matrixBuffer);
@@ -302,7 +302,7 @@ public final class IrisPointLightRenderer {
                         GL20.glUniform3i(uniformGridBase,grid.texelBaseX(),grid.texelBaseY(),grid.texelBaseZ());
                         GL13.glActiveTexture(GL13.GL_TEXTURE1);
                         previousDepth = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-                        GL11.glBindTexture(GL11.GL_TEXTURE_2D,tex.glId());
+                        GL11.glBindTexture(GL11.GL_TEXTURE_2D,renderTargets.depth(tex,false));
                         GL13.glActiveTexture(GL13.GL_TEXTURE5);
                         previousGrid = GL11.glGetInteger(GL12.GL_TEXTURE_BINDING_3D);
                         GL11.glBindTexture(GL12.GL_TEXTURE_3D,grid.textureId());

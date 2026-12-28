@@ -8,6 +8,8 @@ Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头�
 
 ![棱镜分光、回放布光与激光反射](docs/images/clair-6.jpg)
 
+**[6.0.3 更新说明](docs/release-6.0.3.md)** · 宽面光斜射入水时，可以看到随回放时间变化的光柱。修正部分光影中灯光与鱼眼画面、半幅深度错位的问题。普通灯具单独编译光束程序，保留原有采样精度。
+
 **[6.0.2 更新说明](docs/release-6.0.2.md)** · 减少棱镜出射光里的彩色细线，修复面光源微转时玻璃后方突然变暗的问题。多盏固定光束灯可以复用遮挡图，灯头移出画面后，照进镜头的光仍参与计算。
 
 ## 从 5.x 升级
@@ -28,7 +30,7 @@ Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头�
 - **[探照灯](docs/spotlight-color.md) · Mcoo Lights**。支持[小光束灯、普通光束灯和大摇头灯](docs/images/beam-lamps.jpg)，光锥随灯口尺寸和朝向变化。光束穿过染色玻璃会变色，照到墙面仍能看清纹理。方块和经过的人物会在光斑里投下阴影。
 - **[驾驶与飞行](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) · Clair de Mcoo: Sillage**。配合 Fly Me to the Mcoo 和相应的载具包，体验随动大灯、尾灯流光、轮胎烟尘和凝结尾迹。
 
-**光影兼容性**　S15 夜间驾驶实测使用 Iris 1.11.2、Sodium 0.9.1、Complementary Unbound r5.10.1 和 Euphoria Patches 1.11.6。其他光影的测试范围见[实机记录](docs/verification-4.0.0.md)。PBR 光束倒影需要光影包提供法线和反射数据。
+**光影兼容性**　S15 夜间驾驶实测使用 Iris 1.11.2、Sodium 0.9.1、Complementary Unbound r5.10.1 和 Euphoria Patches 1.11.6。新一轮光束测试见[6.0.3 适配说明](docs/release-6.0.3.md)，另有[载具实机记录](docs/verification-4.0.0.md)。PBR 光束倒影需要光影包提供法线和反射数据。
 
 ## 激光与摄影
 

@@ -23,6 +23,7 @@ import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -393,8 +394,28 @@ public final class IrisProbePass {
             return;
         }
         try {
+            // Flashback and other pack users can leave a larger row length
+            // or a PBO bound. Never read a strided image into a tight buffer.
+            if (GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D) != depthId
+                    || GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH) != depthWidth
+                    || GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT) != depthHeight) {
+                LOGGER.warn("[Clair de Mcoo/probe] depth texture changed before readback, skipping validation");
+                return;
+            }
             FloatBuffer buffer = BufferUtils.createFloatBuffer((int) samples);
-            GL30.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_DEPTH_COMPONENT, GL11.GL_FLOAT, buffer);
+            int pbo = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
+            int[] keys = {GL11.GL_PACK_ALIGNMENT, GL11.GL_PACK_ROW_LENGTH, GL11.GL_PACK_SKIP_ROWS,
+                    GL11.GL_PACK_SKIP_PIXELS, GL11.GL_PACK_SWAP_BYTES};
+            int[] saved = new int[keys.length];
+            for (int i = 0; i < keys.length; i++) saved[i] = GL11.glGetInteger(keys[i]);
+            try {
+                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+                for (int key : keys) GL11.glPixelStorei(key, key == GL11.GL_PACK_ALIGNMENT ? 1 : 0);
+                GL30.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_DEPTH_COMPONENT, GL11.GL_FLOAT, buffer);
+            } finally {
+                for (int i = 0; i < keys.length; i++) GL11.glPixelStorei(keys[i], saved[i]);
+                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbo);
+            }
             float min = Float.POSITIVE_INFINITY;
             float max = Float.NEGATIVE_INFINITY;
             int standardNonSky = 0;

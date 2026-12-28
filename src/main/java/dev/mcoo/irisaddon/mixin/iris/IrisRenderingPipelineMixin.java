@@ -1,6 +1,11 @@
 package dev.mcoo.irisaddon.mixin.iris;
 
 import dev.mcoo.irisaddon.IrisStageHooks;
+import dev.mcoo.irisaddon.ShaderLayout;
+import net.irisshaders.iris.shaderpack.loading.ProgramId;
+import net.irisshaders.iris.shaderpack.programs.ProgramSet;
+import net.irisshaders.iris.shaderpack.programs.ProgramSource;
+import org.spongepowered.asm.mixin.Unique;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -26,7 +31,22 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * 也不能把玩家客户端打崩。Iris 缺席时整个配置由 {@link IrisOnlyMixinPlugin} 拒绝。</p>
  */
 @Mixin(IrisRenderingPipeline.class)
-public abstract class IrisRenderingPipelineMixin {
+public abstract class IrisRenderingPipelineMixin implements ShaderLayout.Provider {
+    @Unique private ShaderLayout mcooIris$layout;
+
+    @Inject(method = "<init>(Lnet/irisshaders/iris/shaderpack/programs/ProgramSet;)V",
+            at = @At("RETURN"), require = 0)
+    private void mcooIris$inspectLayout(ProgramSet programs, CallbackInfo ci) {
+        mcooIris$layout = ShaderLayout.detect(
+                programs.get(ProgramId.Terrain).flatMap(ProgramSource::getVertexSource).orElse(""),
+                programs.get(ProgramId.Final).flatMap(ProgramSource::getFragmentSource).orElse(""));
+    }
+
+    @Override
+    public ShaderLayout mcooIris$layout() {
+        return mcooIris$layout;
+    }
+
     @Inject(method = "beginLevelRendering", at = @At("RETURN"), require = 0)
     private void mcooIris$onBeginLevelRendering(CallbackInfo callbackInfo) {
         IrisStageHooks.onBeginLevelRendering((IrisRenderingPipeline) (Object) this);
@@ -45,6 +65,16 @@ public abstract class IrisRenderingPipelineMixin {
     @Inject(method = "beginTranslucents", at = @At("RETURN"), require = 0)
     private void mcooIris$onAfterDeferredBeforeTranslucents(CallbackInfo callbackInfo) {
         IrisStageHooks.onAfterDeferredBeforeTranslucents((IrisRenderingPipeline) (Object) this);
+    }
+
+    @Inject(
+            method = "finalizeLevelRendering",
+            at = @At(value = "INVOKE",
+                    target = "Lnet/irisshaders/iris/pipeline/FinalPassRenderer;renderFinalPass()V"),
+            require = 0
+    )
+    private void mcooIris$beforeFinalLens(CallbackInfo callbackInfo) {
+        IrisStageHooks.onBeforeFinalPass((IrisRenderingPipeline) (Object) this);
     }
 
     /**

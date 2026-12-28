@@ -87,7 +87,8 @@ public final class VolumetricBeamRenderer {
     private static final String FRAGMENT_SHADER = ShaderSource.load("beam/volume.fsh")
             .replace("BEAM_INTERVALS", Integer.toString(INTERVALS));
 
-    private int program = -1;
+    private BeamProgram general;
+    private BeamProgram fixtures;
     private int resolveProgram = -1;
     private int vao = -1;
     private int vbo = -1;
@@ -129,76 +130,14 @@ public final class VolumetricBeamRenderer {
     private long lastOpticalError;
     private final DynamicOpticalRayPass dynamicOptics = new DynamicOpticalRayPass();
 
-    // Vertex shader uniforms
-    private int uniformViewProj = -1;
-    private int uniformApex = -1;
-    private int uniformSideScaled = -1;
-    private int uniformSide2Scaled = -1;
-    private int uniformAxisScaled = -1;
-    // Fragment shader uniforms
-    private int uniformSceneDepth = -1;
     private final MirrorTiles mirrorTiles = new MirrorTiles();
-    private int uniformMirrorPass, uniformMirrorData, uniformMirrorTiles, uniformHdrCapture;
-    private int uniformFullDepth = -1;
-    private int uniformPromoteFullDepth = -1;
-    private int uniformVoxelTex = -1;
-    private int uniformHasVoxelGrid = -1;
-    private int uniformCamMinusVoxelMin = -1;
-    private int uniformVoxelSize = -1;
-    private int uniformTexelBase = -1;
-    private int uniformOccCutTex = -1;
-    private int uniformOccCol1Tex = -1;
-    private int uniformOccCol2Tex = -1;
-    private int uniformSceneColor = -1;
-    private int uniformInvView = -1;
-    private int uniformSurfaceLightEnabled = -1;
-    private int uniformSurfaceLightIntensity = -1;
-    private int uniformWorldOriginCamRel = -1;
     private static final int LASER_VERTICES = 36;
     // Narrow shafts cover very few mask texels before the three blur levels.
     private static final float LASER_BLOOM_GAIN = 5f;
     private final LaserOptics laserOptics = new LaserOptics();
     private final java.util.ArrayList<VolumetricBeam> laserSources = new java.util.ArrayList<>();
-    private int uniformLaserStartRadius;
-    private int startSurface, startDivider, endSurface, endDivider;
-    private int uniformLaserCoreIntensity;
-    private int uniformLaserBloomGain;
-    private int uniformResolution = -1;
-    private int uniformReverseZ = -1;
-    private int uniformInvProj = -1;
-    private int uniformFogColor = -1;
-    private int uniformSoftDepth = -1;
-    private int uniformIntensity = -1;
-    private int uniformMaxOpacity = -1;
     private final EmitterVisibility emitterVisibility = new EmitterVisibility();
-    private int uniformEmitter, uniformPhotometry, uniformBoundary;
-    private int uniformProfile = -1;
-    private int uniformEdgeSharpness = -1;
-    private int uniformHasOcclusion = -1;
-    private int uniformAxis = -1;
-    private int uniformSide = -1;
-    private int uniformSide2 = -1;
-    private int uniformCosHalf = -1;
-    private int uniformTanHalf = -1;
-    private int uniformConeLen = -1;
-    private int uniformAxialStart = -1;
-    private int uniformAxialOrigin = -1;
-    private int uniformBrightness = -1;
-    private int uniformBaseColor = -1;
-    private int uniformTime = -1;
-    private int uniformWaterScatterBoost = -1;
-    private int uniformBeamUnderwater = -1;
-    private int uniformHasClipPlane = -1;
-    private int uniformClipPlane = -1;
-    private int uniformHasClipPlane2 = -1;
-    private int uniformClipPlane2 = -1;
-    private int uniformGlassInterior = -1;
-    private int uniformCamWorld = -1;
-    private int uniformAxialPathOffset = -1;
-    private int uniformTotalRange = -1;
-    private int uniformApertureRadius = -1;
-    private int uniformNormOverride = -1;
-    private int uniformAspectY = -1;
+
 
     private final FloatBuffer matrixBuffer = BufferUtils.createFloatBuffer(16);
     private final FloatBuffer matrix3Buffer = BufferUtils.createFloatBuffer(9);
@@ -217,112 +156,10 @@ public final class VolumetricBeamRenderer {
             return false;
         }
         try {
-            int vertexShader = compileShader(GL20.GL_VERTEX_SHADER, "mcoo_iris_beam.vsh", VERTEX_SHADER);
-            int fragmentShader = compileShader(GL20.GL_FRAGMENT_SHADER, "mcoo_iris_beam.fsh", FRAGMENT_SHADER);
-            program = linkProgram("mcoo_iris_beam", vertexShader, fragmentShader);
+            general = BeamProgram.create(VERTEX_SHADER, FRAGMENT_SHADER, false);
             resolveProgram = linkProgram("beam resolve",
                     compileShader(GL20.GL_VERTEX_SHADER, "beam resolve vs", ShaderSource.load("optics/composite.vsh")),
                     compileShader(GL20.GL_FRAGMENT_SHADER, "beam resolve fs", ShaderSource.load("beam/resolve.fsh")));
-
-            uniformEmitter = GL20.glGetUniformLocation(program,"uEmitter");
-            uniformPhotometry = GL20.glGetUniformLocation(program,"uPhotometry");
-            uniformBoundary = GL20.glGetUniformLocation(program,"uBoundary");
-            uniformViewProj = GlStateManager._glGetUniformLocation(program, "uViewProj");
-            uniformApex = GlStateManager._glGetUniformLocation(program, "uApex");
-            uniformSideScaled = GlStateManager._glGetUniformLocation(program, "uSideScaled");
-            uniformSide2Scaled = GlStateManager._glGetUniformLocation(program, "uSide2Scaled");
-            uniformAxisScaled = GlStateManager._glGetUniformLocation(program, "uAxisScaled");
-
-            uniformSceneDepth = GlStateManager._glGetUniformLocation(program, "uSceneDepth");
-            uniformMirrorPass = GlStateManager._glGetUniformLocation(program, "uMirrorPass");
-            startSurface = GlStateManager._glGetUniformLocation(program, "uStartSurface");
-            startDivider = GlStateManager._glGetUniformLocation(program, "uStartDivider");
-            endSurface = GlStateManager._glGetUniformLocation(program, "uEndSurface");
-            endDivider = GlStateManager._glGetUniformLocation(program, "uEndDivider");
-            uniformLaserStartRadius = GlStateManager._glGetUniformLocation(program, "uLaserStartRadius");
-            uniformLaserCoreIntensity = GlStateManager._glGetUniformLocation(program, "uLaserCoreIntensity");
-            uniformLaserBloomGain = GlStateManager._glGetUniformLocation(program, "uLaserBloomGain");
-            uniformHdrCapture = GlStateManager._glGetUniformLocation(program, "uHdrCapture");
-            uniformMirrorData = GlStateManager._glGetUniformLocation(program, "uMirrorData");
-            uniformMirrorTiles = GlStateManager._glGetUniformLocation(program, "uMirrorTiles");
-            uniformFullDepth = GlStateManager._glGetUniformLocation(program, "uFullDepth");
-            uniformPromoteFullDepth = GlStateManager._glGetUniformLocation(program, "uPromoteFullDepth");
-            uniformVoxelTex = GlStateManager._glGetUniformLocation(program, "uVoxelTex");
-            uniformHasVoxelGrid = GlStateManager._glGetUniformLocation(program, "uHasVoxelGrid");
-            uniformCamMinusVoxelMin = GlStateManager._glGetUniformLocation(program, "uCamMinusVoxelMin");
-            uniformVoxelSize = GlStateManager._glGetUniformLocation(program, "uVoxelSize");
-            uniformTexelBase = GlStateManager._glGetUniformLocation(program, "uTexelBase");
-            uniformOccCutTex = GlStateManager._glGetUniformLocation(program, "uOccCutTex");
-            uniformOccCol1Tex = GlStateManager._glGetUniformLocation(program, "uOccCol1Tex");
-            uniformOccCol2Tex = GlStateManager._glGetUniformLocation(program, "uOccCol2Tex");
-            uniformSceneColor = GlStateManager._glGetUniformLocation(program, "uSceneColor");
-            uniformInvView = GlStateManager._glGetUniformLocation(program, "uInvView");
-            uniformSurfaceLightEnabled = GlStateManager._glGetUniformLocation(program, "uSurfaceLightEnabled");
-            uniformSurfaceLightIntensity = GlStateManager._glGetUniformLocation(program, "uSurfaceLightIntensity");
-            uniformWorldOriginCamRel = GlStateManager._glGetUniformLocation(program, "uWorldOriginCamRel");
-            uniformResolution = GlStateManager._glGetUniformLocation(program, "uResolution");
-            uniformReverseZ = GlStateManager._glGetUniformLocation(program, "uReverseZ");
-            uniformInvProj = GlStateManager._glGetUniformLocation(program, "uInvProj");
-            uniformFogColor = GlStateManager._glGetUniformLocation(program, "uFogColor");
-            uniformSoftDepth = GlStateManager._glGetUniformLocation(program, "uSoftDepth");
-            uniformIntensity = GlStateManager._glGetUniformLocation(program, "uIntensity");
-            uniformMaxOpacity = GlStateManager._glGetUniformLocation(program, "uMaxOpacity");
-            uniformProfile = GlStateManager._glGetUniformLocation(program, "uProfile");
-            uniformEdgeSharpness = GlStateManager._glGetUniformLocation(program, "uEdgeSharpness");
-            uniformHasOcclusion = GlStateManager._glGetUniformLocation(program, "uHasOcclusion");
-            uniformAxis = GlStateManager._glGetUniformLocation(program, "uAxis");
-            uniformSide = GlStateManager._glGetUniformLocation(program, "uSide");
-            uniformSide2 = GlStateManager._glGetUniformLocation(program, "uSide2");
-            uniformCosHalf = GlStateManager._glGetUniformLocation(program, "uCosHalf");
-            uniformTanHalf = GlStateManager._glGetUniformLocation(program, "uTanHalf");
-            uniformConeLen = GlStateManager._glGetUniformLocation(program, "uConeLen");
-            uniformAxialStart = GlStateManager._glGetUniformLocation(program, "uAxialStart");
-            uniformAxialOrigin = GlStateManager._glGetUniformLocation(program, "uAxialOrigin");
-            uniformBrightness = GlStateManager._glGetUniformLocation(program, "uBrightness");
-            uniformBaseColor = GlStateManager._glGetUniformLocation(program, "uBaseColor");
-            uniformTime = GlStateManager._glGetUniformLocation(program, "uTime");
-            uniformWaterScatterBoost = GlStateManager._glGetUniformLocation(program, "uWaterScatterBoost");
-            uniformBeamUnderwater = GlStateManager._glGetUniformLocation(program, "uBeamUnderwater");
-            uniformHasClipPlane = GlStateManager._glGetUniformLocation(program, "uHasClipPlane");
-            uniformClipPlane = GlStateManager._glGetUniformLocation(program, "uClipPlane");
-            uniformHasClipPlane2 = GlStateManager._glGetUniformLocation(program, "uHasClipPlane2");
-            uniformClipPlane2 = GlStateManager._glGetUniformLocation(program, "uClipPlane2");
-            uniformGlassInterior = GlStateManager._glGetUniformLocation(program, "uGlassInterior");
-            uniformCamWorld = GlStateManager._glGetUniformLocation(program, "uCamWorld");
-            uniformAxialPathOffset = GlStateManager._glGetUniformLocation(program, "uAxialPathOffset");
-            uniformTotalRange = GlStateManager._glGetUniformLocation(program, "uTotalRange");
-            uniformApertureRadius = GlStateManager._glGetUniformLocation(program, "uApertureRadius");
-            uniformNormOverride = GlStateManager._glGetUniformLocation(program, "uNormOverride");
-            uniformAspectY = GlStateManager._glGetUniformLocation(program, "uAspectY");
-
-            if (program <= 0) {
-                throw new IllegalStateException("VolumetricBeamRenderer program creation failed");
-            }
-            if (uniformViewProj < 0 || uniformApex < 0 || uniformSideScaled < 0
-                    || uniformSide2Scaled < 0 || uniformAxisScaled < 0
-                    || uniformSceneDepth < 0 || uniformFullDepth < 0 || uniformVoxelTex < 0
-                    || uniformHasVoxelGrid < 0 || uniformCamMinusVoxelMin < 0
-                    || uniformVoxelSize < 0 || uniformTexelBase < 0
-                    || uniformOccCutTex < 0 || uniformOccCol1Tex < 0
-                    || uniformOccCol2Tex < 0 || uniformLaserBloomGain < 0 || uniformResolution < 0 || uniformReverseZ < 0
-                    || uniformInvProj < 0 || uniformFogColor < 0 || uniformSoftDepth < 0
-                    || startSurface < 0 || startDivider < 0 || endSurface < 0 || endDivider < 0
-                    || uniformLaserStartRadius < 0 || uniformLaserCoreIntensity < 0 || uniformIntensity < 0 || uniformMaxOpacity < 0 || uniformProfile < 0 || uniformEdgeSharpness < 0
-                    || uniformHasOcclusion < 0 || uniformAxis < 0 || uniformSide < 0
-                    || uniformSide2 < 0 || uniformCosHalf < 0 || uniformTanHalf < 0
-                    || uniformConeLen < 0 || uniformAxialStart < 0 || uniformAxialOrigin < 0
-                    || uniformBrightness < 0 || uniformBaseColor < 0
-                    || uniformTime < 0 || uniformWaterScatterBoost < 0 || uniformBeamUnderwater < 0
-                    || uniformHasClipPlane < 0 || uniformClipPlane < 0
-                    || uniformHasClipPlane2 < 0 || uniformClipPlane2 < 0
-                    || uniformGlassInterior < 0 || uniformCamWorld < 0
-                    || uniformAxialPathOffset < 0 || uniformTotalRange < 0
-                    || uniformNormOverride < 0 || uniformAspectY < 0
-                    || uniformSceneColor < 0 || uniformInvView < 0
-                    || uniformSurfaceLightEnabled < 0 || uniformSurfaceLightIntensity < 0
-                    || uniformWorldOriginCamRel < 0) {
-                throw new IllegalStateException("VolumetricBeamRenderer shader uniform missing");
-            }
 
             FloatBuffer cone = buildUnitCone();
             int coneFloats = cone.remaining();
@@ -345,7 +182,7 @@ public final class VolumetricBeamRenderer {
             initialized = true;
             LOGGER.info("VolumetricBeamRenderer: 通用体积光锥程序编译完成（program={}, vao={}, vbo={}, "
                             + "coneFloats={}, coneVertices={}, segments={}, occTex={}/{}/{} {}x{} RGBA32F GL_LINEAR）",
-                    program, vao, vbo, coneFloats, CONE_VERTEX_COUNT, CONE_SEGMENTS,
+                    general.id, vao, vbo, coneFloats, CONE_VERTEX_COUNT, CONE_SEGMENTS,
                     occCutTexture, occCol1Texture, occCol2Texture, occlusionSize, occlusionSize);
             return true;
         } catch (Throwable throwable) {
@@ -511,10 +348,10 @@ public final class VolumetricBeamRenderer {
             logDepthUnavailable("深度纹理不可用: " + IrisPipelineAccess.describeTexture(depthTexture));
             return;
         }
-        int depthId = glDepth.glId();
+        int depthId = renderTargets.depth(glDepth, depthTexture == targets.getDepthTexture());
         GpuTexture fullDepthTexture = targets.getDepthTexture();
         int fullDepthId = (fullDepthTexture instanceof GlTexture glFull && !fullDepthTexture.isClosed() && glFull.glId() > 0)
-                ? glFull.glId() : depthId;
+                ? renderTargets.depth(glFull,true) : depthId;
         String depthSource = depthTexture == targets.getDepthTextureNoTranslucents()
                 ? "depthtex1(noTranslucents)" : "depthtex0(scene)";
         if ("depthtex0(scene)".equals(depthSource) && !loggedDepthFallback) {
@@ -644,60 +481,10 @@ public final class VolumetricBeamRenderer {
             }
             beginBeamState();
             GlStateManager._glBindVertexArray(vao);
-            GlStateManager._glUseProgram(program);
-            matrixBuffer.clear();
-            viewProjection.get(matrixBuffer);
-            GL20.glUniform4f(uniformEmitter,0,0,0,0);
-            GL20.glUniformMatrix4fv(uniformViewProj, false, matrixBuffer);
-            matrixBuffer.clear();
-            inverseProjection.get(matrixBuffer);
-            GL20.glUniformMatrix4fv(uniformInvProj, false, matrixBuffer);
-            matrixBuffer.clear();
-            invView.get(matrixBuffer);
-            GL20.glUniformMatrix4fv(uniformInvView, false, matrixBuffer);
-            GL20.glUniform1i(uniformSceneDepth, 0);
-            GL20.glUniform1i(uniformFullDepth, 6);
-            if (uniformPromoteFullDepth >= 0) {
-                GL20.glUniform1i(uniformPromoteFullDepth, entityDepthAuthoritative ? 0 : 1);
-            }
-            GL20.glUniform1i(uniformMirrorPass, 0);
-            GL20.glUniform1i(uniformMirrorData, 9);
-            GL20.glUniform1i(uniformMirrorTiles, 10);
-            GL20.glUniform1i(uniformVoxelTex, 5);
-            GL20.glUniform1i(uniformHasVoxelGrid, voxelReady ? 1 : 0);
-            if (voxelReady) {
-                GL20.glUniform3f(uniformCamMinusVoxelMin,
-                        (float) (eye.x - voxelGrid.minBlockX()),
-                        (float) (eye.y - voxelGrid.minBlockY()),
-                        (float) (eye.z - voxelGrid.minBlockZ()));
-                GL20.glUniform3i(uniformVoxelSize,
-                        voxelGrid.maxBlockX() - voxelGrid.minBlockX() + 1,
-                        voxelGrid.maxBlockY() - voxelGrid.minBlockY() + 1,
-                        voxelGrid.maxBlockZ() - voxelGrid.minBlockZ() + 1);
-                GL20.glUniform3i(uniformTexelBase,
-                        voxelGrid.texelBaseX(), voxelGrid.texelBaseY(), voxelGrid.texelBaseZ());
-            }
-            GL20.glUniform1i(uniformOccCutTex, 1);
-            GL20.glUniform1i(uniformOccCol1Tex, 2);
-            GL20.glUniform1i(uniformOccCol2Tex, 3);
-            GL20.glUniform1i(uniformSceneColor, 4);
-            GL20.glUniform1i(uniformSurfaceLightEnabled, sceneCopied ? 1 : 0);
-            GL20.glUniform1f(uniformSurfaceLightIntensity, IrisAddonConfig.beamSurfaceLightIntensity());
-            GL20.glUniform2f(uniformResolution, (float) width, (float) height);
-            GL20.glUniform1i(uniformReverseZ, reverseZ ? 1 : 0);
-            GL20.glUniform3f(uniformFogColor, fogColor.x, fogColor.y, fogColor.z);
-            GL20.glUniform1f(uniformSoftDepth, SOFT_DEPTH);
-            GL20.glUniform1f(uniformLaserCoreIntensity, IrisAddonConfig.laserCoreIntensity());
-            GL20.glUniform1f(uniformIntensity, BeamProfile.intensity());
-            GL20.glUniform1f(uniformMaxOpacity, IrisAddonConfig.beamMaxOpacity());
-            GL20.glUniform1f(uniformEdgeSharpness, IrisAddonConfig.beamEdgeSharpness());
-            GL20.glUniform1f(uniformTime,
-                    EditorOptics.time(TIME_ORIGIN_NANOS));
-            GL20.glUniform1f(uniformWaterScatterBoost, IrisAddonConfig.beamWaterScatterBoost());
-            GL20.glUniform3f(uniformCamWorld,
-                    (float) (eye.x - Math.floor(eye.x / 4096.0) * 4096.0),
-                    (float) (eye.y - Math.floor(eye.y / 4096.0) * 4096.0),
-                    (float) (eye.z - Math.floor(eye.z / 4096.0) * 4096.0));
+            float seconds = EditorOptics.time(TIME_ORIGIN_NANOS);
+            BeamProgram pass = candidates.isEmpty() ? general : fixtureProgram();
+            bindFrame(pass, viewProjection, inverseProjection, invView, eye, width, height,
+                    entityDepthAuthoritative, voxelReady, sceneCopied, reverseZ, seconds);
 
             boolean gpuMode = IrisAddonConfig.beamOcclusionGpu() && voxelGrid.isReady();
             // Entity shadow capture may re-enter renderer callbacks. Freeze the batch
@@ -750,7 +537,7 @@ public final class VolumetricBeamRenderer {
                     // failed bake, which may have touched GL state already).
                     IrisPipelineAccess.forceBindFramebuffer(beamTarget);
                     GlStateManager._viewport(0, 0, width, height);
-                    GlStateManager._glUseProgram(program);
+                    GlStateManager._glUseProgram(pass.id);
                     GlStateManager._glBindVertexArray(vao);
                     beginBeamState();
                     if (gpuBaked) {
@@ -764,23 +551,23 @@ public final class VolumetricBeamRenderer {
                         GlStateManager._activeTexture(GL13.GL_TEXTURE0);
                     }
                 }
-                if (drawBeam(beam, eye, farPlane, gpuBaked, null)) {
+                if (drawBeam(pass, beam, eye, farPlane, gpuBaked, null)) {
                     drawnBeams++;
                     if (laserBloom && beam.isLaser()) {
-                        seedBeamBloom(renderTargets, beamTarget, width, height, LASER_VERTICES,
+                        seedBeamBloom(pass, renderTargets, beamTarget, width, height, LASER_VERTICES,
                                 LASER_BLOOM_GAIN * IrisAddonConfig.bloomStrength() * IrisAddonConfig.laserHaloStrength());
                     }
                     if (mirror > 0) {
-                        GL20.glUniform1i(uniformMirrorPass, tileCount > 0 ? 2 : 1);
+                        GL20.glUniform1i(pass.uniformMirrorPass, tileCount > 0 ? 2 : 1);
                         try {
                             if (tileCount > 0) {
                                 GL31.glDrawArraysInstanced(GL11.GL_TRIANGLE_STRIP, 0, 4, tileCount);
                             } else {
                                 GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
-                                HdrLightCapture.replay(uniformHdrCapture, 3);
+                                HdrLightCapture.replay(pass.uniformHdrCapture, 3);
                             }
                         } finally {
-                            GL20.glUniform1i(uniformMirrorPass, 0);
+                            GL20.glUniform1i(pass.uniformMirrorPass, 0);
                         }
                     }
                 }
@@ -807,8 +594,11 @@ public final class VolumetricBeamRenderer {
                     }
                 }
             }
-            // All direct emitter shapes pass through the same Clair program,
-            // including the same scene copy, volume, surface, HDR and bloom taps.
+            if (!editorLights.isEmpty() && pass != general) {
+                pass = general;
+                bindFrame(pass, viewProjection, inverseProjection, invView, eye, width, height,
+                        entityDepthAuthoritative, voxelReady, sceneCopied, reverseZ, seconds);
+            }
             for (var light : editorLights) {
                 boolean transmitted = false;
                 if (light.secondary() && !dynamicOptics.segmentBudgetFull() && voxelReady) {
@@ -818,7 +608,7 @@ public final class VolumetricBeamRenderer {
                         LOGGER.warn("回放灯次级光路失败，保留直射光", failure);
                     }
                 }
-                GlStateManager._glUseProgram(program);
+                GlStateManager._glUseProgram(pass.id);
                 GlStateManager._glBindVertexArray(vao);
                 boolean shadow = editor.grid() != null && light.shadow() > 0;
                 boolean clip = transmitted && light.refract();
@@ -826,19 +616,19 @@ public final class VolumetricBeamRenderer {
                     int atlas = emitterVisibility.bake(editor.grid(), light, width, height, clip);
                     bindTextureUnit(GL13.GL_TEXTURE1, atlas);
                 }
-                GL20.glUniform4f(uniformEmitter,light.kind().ordinal()+1,light.width()*.5f,light.height()*.5f,light.waterDrop());
-                GL20.glUniform4f(uniformPhotometry,light.volume(),light.shadow(),light.softness(),light.samples());
-                GL20.glUniform1i(uniformBoundary,clip ? 1 : 0);
-                if (!drawBeam(light.beam(),eye,farPlane,shadow,light)) continue;
+                GL20.glUniform4f(pass.uniformEmitter,light.kind().ordinal()+1,light.width()*.5f,light.height()*.5f,light.waterDrop());
+                GL20.glUniform4f(pass.uniformPhotometry,light.volume(),light.shadow(),light.softness(),light.samples());
+                GL20.glUniform1i(pass.uniformBoundary,clip ? 1 : 0);
+                if (!drawBeam(pass, light.beam(),eye,farPlane,shadow,light)) continue;
                 drawnBeams++;
                 if (editorBloom && light.volume() > 0)
-                    seedBeamBloom(renderTargets,beamTarget,width,height,3,.15f * IrisAddonConfig.bloomStrength());
+                    seedBeamBloom(pass, renderTargets,beamTarget,width,height,3,.15f * IrisAddonConfig.bloomStrength());
                 if (mirror > 0 && light.reflection() > 0) {
-                    GL20.glUniform1i(uniformMirrorPass,1);
+                    GL20.glUniform1i(pass.uniformMirrorPass,1);
                     try {
                         GlStateManager._drawArrays(GL11.GL_TRIANGLES,0,3);
-                        HdrLightCapture.replay(uniformHdrCapture,3);
-                    } finally { GL20.glUniform1i(uniformMirrorPass,0); }
+                        HdrLightCapture.replay(pass.uniformHdrCapture,3);
+                    } finally { GL20.glUniform1i(pass.uniformMirrorPass,0); }
                 }
             }
             if (dynamicOptics.hasGeometry()) {
@@ -894,6 +684,78 @@ public final class VolumetricBeamRenderer {
         }
     }
 
+    // One frame may contain both real fixtures and editor lights. Bind each
+    // group once, keep the same clock, depth, maps, blend order and FP16 layer.
+    private BeamProgram fixtureProgram() {
+        if (fixtures == null) {
+            try {
+                fixtures = BeamProgram.create(VERTEX_SHADER, FRAGMENT_SHADER, true);
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Fixture specialization unavailable, keeping the shared shader", failure);
+                fixtures = general;
+            }
+        }
+        return fixtures;
+    }
+
+    private void bindFrame(BeamProgram pass, Matrix4fc viewProjection, Matrix4fc inverseProjection,
+                           Matrix4fc invView, Vec3 eye, int width, int height, boolean entityDepthAuthoritative,
+                           boolean voxelReady, boolean sceneCopied, boolean reverseZ, float seconds) {
+        GlStateManager._glUseProgram(pass.id);
+        matrixBuffer.clear();
+        viewProjection.get(matrixBuffer);
+        GL20.glUniform4f(pass.uniformEmitter,0,0,0,0);
+        GL20.glUniformMatrix4fv(pass.uniformViewProj, false, matrixBuffer);
+        matrixBuffer.clear();
+        inverseProjection.get(matrixBuffer);
+        GL20.glUniformMatrix4fv(pass.uniformInvProj, false, matrixBuffer);
+        matrixBuffer.clear();
+        invView.get(matrixBuffer);
+        GL20.glUniformMatrix4fv(pass.uniformInvView, false, matrixBuffer);
+        GL20.glUniform1i(pass.uniformSceneDepth, 0);
+        GL20.glUniform1i(pass.uniformFullDepth, 6);
+        if (pass.uniformPromoteFullDepth >= 0) {
+            GL20.glUniform1i(pass.uniformPromoteFullDepth, entityDepthAuthoritative ? 0 : 1);
+        }
+        GL20.glUniform1i(pass.uniformMirrorPass, 0);
+        GL20.glUniform1i(pass.uniformMirrorData, 9);
+        GL20.glUniform1i(pass.uniformMirrorTiles, 10);
+        GL20.glUniform1i(pass.uniformVoxelTex, 5);
+        GL20.glUniform1i(pass.uniformHasVoxelGrid, voxelReady ? 1 : 0);
+        if (voxelReady) {
+            GL20.glUniform3f(pass.uniformCamMinusVoxelMin,
+                    (float) (eye.x - voxelGrid.minBlockX()),
+                    (float) (eye.y - voxelGrid.minBlockY()),
+                    (float) (eye.z - voxelGrid.minBlockZ()));
+            GL20.glUniform3i(pass.uniformVoxelSize,
+                    voxelGrid.maxBlockX() - voxelGrid.minBlockX() + 1,
+                    voxelGrid.maxBlockY() - voxelGrid.minBlockY() + 1,
+                    voxelGrid.maxBlockZ() - voxelGrid.minBlockZ() + 1);
+            GL20.glUniform3i(pass.uniformTexelBase,
+                    voxelGrid.texelBaseX(), voxelGrid.texelBaseY(), voxelGrid.texelBaseZ());
+        }
+        GL20.glUniform1i(pass.uniformOccCutTex, 1);
+        GL20.glUniform1i(pass.uniformOccCol1Tex, 2);
+        GL20.glUniform1i(pass.uniformOccCol2Tex, 3);
+        GL20.glUniform1i(pass.uniformSceneColor, 4);
+        GL20.glUniform1i(pass.uniformSurfaceLightEnabled, sceneCopied ? 1 : 0);
+        GL20.glUniform1f(pass.uniformSurfaceLightIntensity, IrisAddonConfig.beamSurfaceLightIntensity());
+        GL20.glUniform2f(pass.uniformResolution, (float) width, (float) height);
+        GL20.glUniform1i(pass.uniformReverseZ, reverseZ ? 1 : 0);
+        GL20.glUniform3f(pass.uniformFogColor, fogColor.x, fogColor.y, fogColor.z);
+        GL20.glUniform1f(pass.uniformSoftDepth, SOFT_DEPTH);
+        GL20.glUniform1f(pass.uniformLaserCoreIntensity, IrisAddonConfig.laserCoreIntensity());
+        GL20.glUniform1f(pass.uniformIntensity, BeamProfile.intensity());
+        GL20.glUniform1f(pass.uniformMaxOpacity, IrisAddonConfig.beamMaxOpacity());
+        GL20.glUniform1f(pass.uniformEdgeSharpness, IrisAddonConfig.beamEdgeSharpness());
+        GL20.glUniform1f(pass.uniformTime, seconds);
+        GL20.glUniform1f(pass.uniformWaterScatterBoost, IrisAddonConfig.beamWaterScatterBoost());
+        GL20.glUniform3f(pass.uniformCamWorld,
+                (float) (eye.x - Math.floor(eye.x / 4096.0) * 4096.0),
+                (float) (eye.y - Math.floor(eye.y / 4096.0) * 4096.0),
+                (float) (eye.z - Math.floor(eye.z / 4096.0) * 4096.0));
+    }
+
     // Complementary stores world normals and the square root of the reflection weight in colortex4.
     private static int mirrorTexture(IrisRenderingPipeline pipeline, RenderTargets targets, int w, int h) {
         if (!IrisAddonConfig.beamMirror() || !IrisAddonConfig.pbr() || targets.getRenderTargetCount() <= 4) return 0;
@@ -913,7 +775,7 @@ public final class VolumetricBeamRenderer {
     }
 
     // Replay while this emitter's shadow maps and depth textures are bound.
-    private void seedBeamBloom(IrisRenderTargets targets, GlFramebuffer beamTarget, int width, int height, int vertices, float gain) {
+    private void seedBeamBloom(BeamProgram pass, IrisRenderTargets targets, GlFramebuffer beamTarget, int width, int height, int vertices, float gain) {
         int w = targets.emissionMaskWidth(), h = targets.emissionMaskHeight();
         try {
             GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, targets.emissionMaskFbo());
@@ -923,14 +785,14 @@ public final class VolumetricBeamRenderer {
                 GL30.glClearBufferfv(GL11.GL_COLOR, 0, CLEAR_BEAMS);
                 GlStateManager._colorMask(0, 0x7);
             }
-            GL20.glUniform2f(uniformResolution, w, h);
-            GL20.glUniform1f(uniformLaserBloomGain, gain);
+            GL20.glUniform2f(pass.uniformResolution, w, h);
+            GL20.glUniform1f(pass.uniformLaserBloomGain, gain);
             GlStateManager._blendFuncSeparate(GL11.GL_ONE, GL11.GL_ONE, GL11.GL_ZERO, GL11.GL_ONE);
             GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, vertices);
             targets.laserMaskReady = true;
         } finally {
-            GL20.glUniform1f(uniformLaserBloomGain, 0f);
-            GL20.glUniform2f(uniformResolution, width, height);
+            GL20.glUniform1f(pass.uniformLaserBloomGain, 0f);
+            GL20.glUniform2f(pass.uniformResolution, width, height);
             IrisPipelineAccess.forceBindFramebuffer(beamTarget);
             GlStateManager._viewport(0, 0, width, height);
             beginBeamState();
@@ -952,7 +814,7 @@ public final class VolumetricBeamRenderer {
     }
 
     /** Draw a fixture mesh or an analytic editor emitter with the current shadow map. */
-    private boolean drawBeam(VolumetricBeam beam, Vec3 eye, float farPlane, boolean gpuOcclusionBound, EditorOptics.Emitter light) {
+    private boolean drawBeam(BeamProgram pass, VolumetricBeam beam, Vec3 eye, float farPlane, boolean gpuOcclusionBound, EditorOptics.Emitter light) {
         float brightness = beam.brightness();
         if (!(brightness > 0.0F) || Float.isNaN(brightness)) {
             return false;
@@ -984,17 +846,17 @@ public final class VolumetricBeamRenderer {
         Vector3f side2Scaled = new Vector3f(side2).mul(radiusScale * aspectY);
         Vector3f axisScaled = new Vector3f(axis).mul(renderLength);
 
-        GL20.glUniform3f(uniformApex, apex.x, apex.y, apex.z);
-        GL20.glUniform3f(uniformSideScaled, sideScaled.x, sideScaled.y, sideScaled.z);
-        GL20.glUniform3f(uniformSide2Scaled, side2Scaled.x, side2Scaled.y, side2Scaled.z);
-        GL20.glUniform3f(uniformAxisScaled, axisScaled.x, axisScaled.y, axisScaled.z);
+        GL20.glUniform3f(pass.uniformApex, apex.x, apex.y, apex.z);
+        GL20.glUniform3f(pass.uniformSideScaled, sideScaled.x, sideScaled.y, sideScaled.z);
+        GL20.glUniform3f(pass.uniformSide2Scaled, side2Scaled.x, side2Scaled.y, side2Scaled.z);
+        GL20.glUniform3f(pass.uniformAxisScaled, axisScaled.x, axisScaled.y, axisScaled.z);
 
-        GL20.glUniform3f(uniformAxis, axis.x, axis.y, axis.z);
-        GL20.glUniform3f(uniformSide, side.x, side.y, side.z);
-        GL20.glUniform3f(uniformSide2, side2.x, side2.y, side2.z);
-        GL20.glUniform1f(uniformCosHalf, cosHalf);
-        GL20.glUniform1f(uniformTanHalf, tanHalf);
-        GL20.glUniform1f(uniformConeLen, coneLen);
+        GL20.glUniform3f(pass.uniformAxis, axis.x, axis.y, axis.z);
+        GL20.glUniform3f(pass.uniformSide, side.x, side.y, side.z);
+        GL20.glUniform3f(pass.uniformSide2, side2.x, side2.y, side2.z);
+        GL20.glUniform1f(pass.uniformCosHalf, cosHalf);
+        GL20.glUniform1f(pass.uniformTanHalf, tanHalf);
+        GL20.glUniform1f(pass.uniformConeLen, coneLen);
         float axialOrigin = Math.max(0.0F, -beam.startOffset());
         float axialStart = axialOrigin;
         if (beam.clipPlane() != null) {
@@ -1005,62 +867,62 @@ public final class VolumetricBeamRenderer {
             float mouthR = axialOrigin * tanHalf * Math.max(aspectY, 1.0F);
             axialStart = Math.max(0.0F, axialOrigin - mouthR * 3.5F - 0.5F);
         }
-        GL20.glUniform1f(uniformAxialStart, axialStart);
-        GL20.glUniform1f(uniformAxialOrigin, axialOrigin);
-        GL20.glUniform1f(uniformBrightness, brightness);
-        GL20.glUniform3f(uniformBaseColor, beam.baseR(), beam.baseG(), beam.baseB());
-        GL20.glUniform3f(uniformWorldOriginCamRel,
+        GL20.glUniform1f(pass.uniformAxialStart, axialStart);
+        GL20.glUniform1f(pass.uniformAxialOrigin, axialOrigin);
+        GL20.glUniform1f(pass.uniformBrightness, brightness);
+        GL20.glUniform3f(pass.uniformBaseColor, beam.baseR(), beam.baseG(), beam.baseB());
+        GL20.glUniform3f(pass.uniformWorldOriginCamRel,
                 originCamRel.x, originCamRel.y, originCamRel.z);
-        GL20.glUniform1f(uniformAxialPathOffset, beam.axialPathOffset());
-        GL20.glUniform1f(uniformTotalRange, Math.max(1.0F, beam.totalRange()));
-        GL20.glUniform1f(uniformNormOverride, beam.normOverride());
+        GL20.glUniform1f(pass.uniformAxialPathOffset, beam.axialPathOffset());
+        GL20.glUniform1f(pass.uniformTotalRange, Math.max(1.0F, beam.totalRange()));
+        GL20.glUniform1f(pass.uniformNormOverride, beam.normOverride());
         LaserOptics.Shaft shaft = laserOptics.shaft(beam);
-        GL20.glUniform1f(uniformLaserStartRadius, shaft == null ? 0f : shaft.radius);
+        GL20.glUniform1f(pass.uniformLaserStartRadius, shaft == null ? 0f : shaft.radius);
         if (shaft != null) {
-            uploadJoint(shaft.start, eye, startSurface, startDivider);
-            uploadJoint(shaft.end, eye, endSurface, endDivider);
+            uploadJoint(shaft.start, eye, pass.startSurface, pass.startDivider);
+            uploadJoint(shaft.end, eye, pass.endSurface, pass.endDivider);
         }
         BeamProfile profile = BeamProfile.forLight(beam, light);
-        GL20.glUniform4f(uniformProfile, profile.inner(), profile.focus(), profile.gain(), profile.head());
-        GL20.glUniform1f(uniformApertureRadius, beam.apertureRadius());
-        GL20.glUniform1f(uniformAspectY, aspectY);
-        GL20.glUniform1i(uniformBeamUnderwater, beam.underwater() ? 1 : 0);
+        GL20.glUniform4f(pass.uniformProfile, profile.inner(), profile.focus(), profile.gain(), profile.head());
+        GL20.glUniform1f(pass.uniformApertureRadius, beam.apertureRadius());
+        GL20.glUniform1f(pass.uniformAspectY, aspectY);
+        GL20.glUniform1i(pass.uniformBeamUnderwater, beam.underwater() ? 1 : 0);
         Vector4f clip = beam.clipPlane();
         if (clip != null) {
             float clipW = (float) (clip.x * eye.x + clip.y * eye.y + clip.z * eye.z + clip.w);
-            GL20.glUniform1i(uniformHasClipPlane, 1);
-            GL20.glUniform4f(uniformClipPlane, clip.x, clip.y, clip.z, clipW);
+            GL20.glUniform1i(pass.uniformHasClipPlane, 1);
+            GL20.glUniform4f(pass.uniformClipPlane, clip.x, clip.y, clip.z, clipW);
         } else {
-            GL20.glUniform1i(uniformHasClipPlane, 0);
-            GL20.glUniform4f(uniformClipPlane, 0.0f, 0.0f, 0.0f, 0.0f);
+            GL20.glUniform1i(pass.uniformHasClipPlane, 0);
+            GL20.glUniform4f(pass.uniformClipPlane, 0.0f, 0.0f, 0.0f, 0.0f);
         }
         Vector4f clip2 = beam.clipPlane2();
         if (clip2 != null) {
             float clipW2 = (float) (clip2.x * eye.x + clip2.y * eye.y + clip2.z * eye.z + clip2.w);
-            GL20.glUniform1i(uniformHasClipPlane2, 1);
-            GL20.glUniform4f(uniformClipPlane2, clip2.x, clip2.y, clip2.z, clipW2);
+            GL20.glUniform1i(pass.uniformHasClipPlane2, 1);
+            GL20.glUniform4f(pass.uniformClipPlane2, clip2.x, clip2.y, clip2.z, clipW2);
         } else {
-            GL20.glUniform1i(uniformHasClipPlane2, 0);
-            GL20.glUniform4f(uniformClipPlane2, 0.0f, 0.0f, 0.0f, 0.0f);
+            GL20.glUniform1i(pass.uniformHasClipPlane2, 0);
+            GL20.glUniform4f(pass.uniformClipPlane2, 0.0f, 0.0f, 0.0f, 0.0f);
         }
-        GL20.glUniform1i(uniformGlassInterior, beam.glassInterior() ? 1 : 0);
+        GL20.glUniform1i(pass.uniformGlassInterior, beam.glassInterior() ? 1 : 0);
 
         if (gpuOcclusionBound) {
             // The caller baked + bound this beam's GPU DDA occlusion map already.
-            GL20.glUniform1i(uniformHasOcclusion, 1);
+            GL20.glUniform1i(pass.uniformHasOcclusion, 1);
         } else {
             ConeOcclusion2D.Grid grid = beam.occlusion();
             if (grid != null && grid.size() == occlusionSize) {
-                GL20.glUniform1i(uniformHasOcclusion, 1);
+                GL20.glUniform1i(pass.uniformHasOcclusion, 1);
                 uploadOcclusion(grid);
             } else {
-                GL20.glUniform1i(uniformHasOcclusion, 0);
+                GL20.glUniform1i(pass.uniformHasOcclusion, 0);
             }
         }
 
         int vertices = light != null ? 3 : beam.isLaser() ? LASER_VERTICES : CONE_VERTEX_COUNT;
         GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, vertices);
-        HdrLightCapture.replay(uniformHdrCapture, vertices);
+        HdrLightCapture.replay(pass.uniformHdrCapture, vertices);
         return true;
     }
 
@@ -1247,14 +1109,9 @@ public final class VolumetricBeamRenderer {
     public void destroy() {
         if (resolveProgram > 0) GlStateManager.glDeleteProgram(resolveProgram);
         resolveProgram = -1;
-        if (program != -1) {
-            try {
-                GlStateManager.glDeleteProgram(program);
-            } catch (Throwable ignored) {
-                // GL context may already be destroyed.
-            }
-            program = -1;
-        }
+        if (fixtures != null && fixtures != general) GlStateManager.glDeleteProgram(fixtures.id);
+        if (general != null) GlStateManager.glDeleteProgram(general.id);
+        general = fixtures = null;
         destroyOcclusionTextures();
         // Round 2A: release the 3D voxel texture and the GPU DDA MRT pass completely.
         emitterVisibility.destroy();
@@ -1279,60 +1136,6 @@ public final class VolumetricBeamRenderer {
             }
             vao = -1;
         }
-        uniformViewProj = -1;
-        uniformApex = -1;
-        uniformSideScaled = -1;
-        uniformSide2Scaled = -1;
-        uniformAxisScaled = -1;
-        uniformSceneDepth = -1;
-        uniformFullDepth = -1;
-        uniformVoxelTex = -1;
-        uniformHasVoxelGrid = -1;
-        uniformCamMinusVoxelMin = -1;
-        uniformVoxelSize = -1;
-        uniformTexelBase = -1;
-        uniformOccCutTex = -1;
-        uniformOccCol1Tex = -1;
-        uniformOccCol2Tex = -1;
-        uniformSceneColor = -1;
-        uniformInvView = -1;
-        uniformSurfaceLightEnabled = -1;
-        uniformSurfaceLightIntensity = -1;
-        uniformWorldOriginCamRel = -1;
-        uniformResolution = -1;
-        uniformReverseZ = -1;
-        uniformInvProj = -1;
-        uniformFogColor = -1;
-        uniformSoftDepth = -1;
-        uniformIntensity = -1;
-        uniformMaxOpacity = -1;
-        uniformProfile = -1;
-        uniformEdgeSharpness = -1;
-        uniformHasOcclusion = -1;
-        uniformAxis = -1;
-        uniformSide = -1;
-        uniformSide2 = -1;
-        uniformCosHalf = -1;
-        uniformTanHalf = -1;
-        uniformConeLen = -1;
-        uniformAxialStart = -1;
-        uniformAxialOrigin = -1;
-        uniformBrightness = -1;
-        uniformBaseColor = -1;
-        uniformTime = -1;
-        uniformWaterScatterBoost = -1;
-        uniformBeamUnderwater = -1;
-        uniformHasClipPlane = -1;
-        uniformClipPlane = -1;
-        uniformHasClipPlane2 = -1;
-        uniformClipPlane2 = -1;
-        uniformGlassInterior = -1;
-        uniformCamWorld = -1;
-        uniformAxialPathOffset = -1;
-        uniformTotalRange = -1;
-        uniformApertureRadius = -1;
-        uniformNormOverride = -1;
-        uniformAspectY = -1;
         loggedFirstDraw = false;
         loggedDepthUnavailable = false;
         loggedFallbackProjection = false;

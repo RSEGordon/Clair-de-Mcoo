@@ -127,7 +127,62 @@ public final class MicroVoxelRayChecks {
         System.out.println("MicroVoxelRay passed " + checks + " cases");
     }
 
+    private static void checkTransmission() {
+        // Red and green lights behind clear plus blue glass used to become identical.
+        for (boolean tinted : new boolean[]{true,false}) {
+            if (BeamProfile.glassChannel(0,.9f,true,tinted) != 0
+                    || BeamProfile.glassChannel(.5f,.25f,true,tinted) != .125f
+                    || BeamProfile.glassChannel(.5f,.25f,false,tinted) != (tinted ? .375f : .25f))
+                throw new AssertionError("Editor filter or beacon mixing");
+        }
+        // A planar face must stay flat up to its edge, including off-centre lanes.
+        if (BeamProfile.panelRadius(.75,-.6,2,1,.4) != 0
+                || Math.abs(BeamProfile.panelRadius(1,0,2,1,.4)-1) > 1e-6
+                || BeamProfile.panelRadius(1,1,2,1,.4) < 1.4
+                || BeamProfile.panelRadius(1,1,2,1,0) != 0)
+            throw new AssertionError("Panel edge or rounded corners");
+        // Independently integrate the radial filters from capsule.fsh and surface.fsh.
+        for (boolean surface : new boolean[]{false,true}) {
+            double integral = 0;
+            for (int i=0;i<4096;i++) {
+                double r = (i+.5)*2.4/4096;
+                double x = Math.clamp((r-.55)/(1.44-.55),0.0,1.0);
+                double k = surface ? Math.exp(-2.5*r*r) : Math.exp(-2.2*r*r)*(1-x*x*(3-2*x));
+                integral += 2*Math.PI*r*k*2.4/4096;
+            }
+            for (int n : new int[]{64,384,1024}) {
+                for (float r : new float[]{.11f,.14f,.8f,2.5f}) {
+                    double energy = n*r*r*integral*BeamProfile.panelWeight(3,1,.5f,n,r,surface);
+                    if (Math.abs(energy-8)>.0001) throw new AssertionError("Panel energy "+energy);
+                }
+            }
+        }
+        // The old 1/phi rotation made this circular correlation exactly one.
+        for (int n : new int[]{64,144,256,1024}) {
+            double x=0,y=0;
+            int[] sectors=new int[8];
+            for (int i=0;i<n;i++) {
+                double t=OpticalRaySampling.spectrum(i);
+                if (!(t>=0 && t<1 && t==OpticalRaySampling.spectrum(i))) throw new AssertionError("Spectrum phase");
+                sectors[(int)(8*t)]++;
+                double angle=i*2.399963229728653 + 2*Math.PI*t;
+                x+=Math.cos(angle); y+=Math.sin(angle);
+            }
+            if (Math.hypot(x,y)/n>.12) throw new AssertionError("Colour locked to ray angle");
+            for (int samples:sectors) if (Math.abs(samples-n/8)>2) throw new AssertionError("Uneven spectrum");
+        }
+        for (int b=0;b<=12;b++) {
+            float r=OpticalRaySampling.exitRadius(.2f,30,.01f,b);
+            if ((b<2 ? r!=.2f : !(r>.2f && r<=.5f))
+                    || OpticalRaySampling.exitRadius(.2f,0,.01f,b)!=.2f
+                    || OpticalRaySampling.exitRadius(.2f,30,0,b)!=.2f)
+                throw new AssertionError("Secondary filter changed interface or primary at bounce "+b);
+        }
+        System.out.println("Panel flux, spectral independence and secondary footprint checks passed");
+    }
+
     private static void checkOpticalSampling() {
+        checkTransmission();
         boolean dense = OpticalRaySampling.dense(false, 16, 7180);
         if (!dense || !OpticalRaySampling.dense(dense, 5, 3800)
                 || OpticalRaySampling.dense(false, 5, 3800) || OpticalRaySampling.dense(dense, 1, 7900)

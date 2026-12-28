@@ -19,7 +19,7 @@ public final class EditorShaderChecks {
                 String source = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
                 check(EditorShaders.visibility(source), "void main()", "voxelEntityDistance(surface, wet, bottom, light)",
                         "clairWaterRay(origin, direction, range, result)", "packTint(tint), -t", "octDecode(vUV)",
-                        "140.0/255.0", "vec3(.9216)", "uClip != 2");
+                        "140.0/255.0", "vec3(.9216)", "medium != initial", "uClip != 0 ? clairBoundary(");
                 try {
                     EditorShaders.visibility(source.replace("float voxelDistance(", "float unknown("));
                     throw new AssertionError("Unknown layout accepted");

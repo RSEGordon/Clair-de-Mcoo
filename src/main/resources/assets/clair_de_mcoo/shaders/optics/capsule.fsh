@@ -85,6 +85,8 @@ void main() {
     bool inGlass = (flags & 2) != 0;
     bool freeStart = (flags & 4) != 0;
     bool freeEnd = (flags & 8) != 0;
+    bool filtered = (flags & 16) != 0;
+    float physicalEnd = filtered ? t3.w : r1;
 
     // ---- exact Euclidean scene depth (same glass/player fix as cone pass) ----
     vec2 screenUv = gl_FragCoord.xy / uResolution;
@@ -165,12 +167,16 @@ void main() {
             continue;
         }
         float kernel = exp(-2.2 * dNorm * dNorm) * edgeFade;
+        if (filtered) {
+            float ratio = mix(r0, physicalEnd, s) / r;
+            kernel *= ratio * ratio;
+        }
         float feather = 1.0;
         if (freeStart) {
             feather *= smoothstep(0.0, max(0.15, r0 * 0.5), s * segLen);
         }
         if (freeEnd) {
-            feather *= smoothstep(0.0, max(1.5, r1 * 1.8), (1.0 - s) * segLen);
+            feather *= smoothstep(0.0, max(1.5, physicalEnd * 1.8), (1.0 - s) * segLen);
         }
         float axial = clamp(mix(axialStart, axialEnd, s), 0.0, 1.0);
         float axialFalloff = beamFalloff(axial) * smoothstep(0.0, 0.025, axial);

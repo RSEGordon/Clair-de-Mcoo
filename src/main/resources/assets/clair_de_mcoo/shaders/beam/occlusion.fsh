@@ -242,18 +242,16 @@ void main() {
     int glassLayers = 0;
     int lastGlassCode = -1;
 
-    // maxSteps = 260 strictly enforced even when Snell refraction bends rays.
+    // The initial cell is clamped, and every nextCell is bounds checked
+    // before fetching it. Reuse the exact interface sample on the next step.
+    int code = sampleVoxel(cell);
     for (int i = 0; i < 260; i++) {
-        if (any(lessThan(cell, boxMin)) || any(greaterThanEqual(cell, boxMax))) {
-            break;
-        }
         vec3 relPos = rayPos - uWorldOrigin;
         float axialPos = uAxialOrigin + dot(relPos, uAxis);
         if (axialPos > uConeLen + 0.5) {
             break;
         }
         float dirAxisDot = dot(dir, uAxis);
-        int code = sampleVoxel(cell);
         if (code == 1) {
             cut = axialPos;
             break;
@@ -365,6 +363,7 @@ void main() {
             }
         }
 
+        code = nextCode;
         cell = nextCell;
         rayPos = boundaryPos;
         tMax -= vec3(tStep);

@@ -21,7 +21,7 @@ float clairBoundary(vec3 origin, vec3 direction, float range) {
             if (code > 1) {
                 uint h = texelFetch(VoxelShapes, (code-2)*SHAPE_WORDS).r;
                 if ((h & (1u << 26u)) != 0u) medium = 2;
-                else if (uClip != 2 && (h & SHAPE_OPAQUE) == 0u && (h & SHAPE_FULL) != 0u) medium = 1;
+                else if ((h & SHAPE_OPAQUE) == 0u && (h & SHAPE_FULL) != 0u) medium = 1;
             }
         }
         if (initial < 0) initial = medium;

@@ -35,4 +35,27 @@ record BeamProfile(float inner, float focus, float gain, float head) {
         double lens = 1 + focus * (head > 0 ? 1.28*hotspot - .18 : .36*hotspot - .08);
         return gain * rim * core * lens;
     }
+
+    // Vector3 treats stained glass as a filter. A stack cannot put back
+    // channels missing from the light. Native fixtures retain beacon mixing.
+    static float glassChannel(float incident, float dye, boolean editor, boolean tinted) {
+        if (editor) return incident * dye;
+        return tinted ? .5f * (incident + dye) : dye;
+    }
+
+    // Same expanding rectangle and rounded corners as emitterCoords() in beam/emitter.glsl.
+    // The plateau spans the entire face. Only the spill outside it uses the radial profile.
+    static double panelRadius(double u, double v, double halfWidth, double halfHeight, double spread) {
+        double x = Math.max(0, Math.abs(u)*(halfWidth + spread) - halfWidth);
+        double y = Math.max(0, Math.abs(v)*(halfHeight + spread) - halfHeight);
+        return Math.sqrt(x*x + y*y) / Math.max(.00001, spread);
+    }
+
+    // Each sample represents 1/N of the rectangle. Integrating the two GPU
+    // kernels over a unit-radius disk gives 1.220917 (feathered capsule)
+    // and pi / 2.5 (surface splat). Include the actual minimum filter radius.
+    static float panelWeight(float width, float height, float spread, int count, float radius, boolean surface) {
+        float area = (width + 2*spread) * (height + 2*spread);
+        return area / (count * radius * radius * (surface ? 1.2566371f : 1.2209168f));
+    }
 }

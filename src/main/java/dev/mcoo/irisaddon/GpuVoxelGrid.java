@@ -295,7 +295,9 @@ public final class GpuVoxelGrid {
 
     private void invalidateModelCache() {
         resetGeneration = ++modificationGeneration;
-        dirty.addAll(sections.values());
+        // Keep pending block edits at the front. Bulk refreshes follow the
+        // same distance order as initial uploads instead of hash table order.
+        dirty.addAll(sortScratch);
         blockStateMicroCode.clear();
     }
 
@@ -517,6 +519,32 @@ public final class GpuVoxelGrid {
         }
     }
 
+    // Flashback can replace the entire scene between two encoded frames.
+    // Its optional dependency must not load when playing without the editor.
+    private static final class Export {
+        private static final java.lang.invoke.MethodHandle ACTIVE = find();
+
+        private static java.lang.invoke.MethodHandle find() {
+            if (!net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("flashback")) return null;
+            try {
+                var type = Class.forName("com.moulberry.flashback.Flashback", false, GpuVoxelGrid.class.getClassLoader());
+                return java.lang.invoke.MethodHandles.publicLookup().findStatic(type, "isExporting",
+                        java.lang.invoke.MethodType.methodType(boolean.class));
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                return null;
+            }
+        }
+
+        static boolean active() {
+            if (ACTIVE == null) return false;
+            try {
+                return (boolean) ACTIVE.invokeExact();
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+    }
+
     private void processQueue(ClientLevel level) {
         long started = System.nanoTime();
         int visits = 0;
@@ -530,8 +558,12 @@ public final class GpuVoxelGrid {
                 if (sweepCursor == sortScratch.size()) sweepCursor = 0;
             }
         }
-        while (visits < MAX_VISITS_PER_FRAME && uploads < MAX_UPLOADS_PER_FRAME) {
-            if (visits > 0 && System.nanoTime() - started > BUDGET_NANOS) {
+        // Live playback stays time-budgeted. An export must drain the pending
+        // snapshot before sampling it. Limit retries on failed GL uploads.
+        boolean export = (!dirty.isEmpty() || !queue.isEmpty()) && Export.active();
+        int limit = export ? dirty.size() + queue.size() : MAX_VISITS_PER_FRAME;
+        while (visits < limit && (export || uploads < MAX_UPLOADS_PER_FRAME)) {
+            if (!export && visits > 0 && System.nanoTime() - started > BUDGET_NANOS) {
                 break;
             }
             boolean forced = !dirty.isEmpty();
@@ -545,6 +577,7 @@ public final class GpuVoxelGrid {
             visits++;
 
             long hash = hashSection(level, section);
+            if (section.uploaded && hash == AIR_HASH && section.hash == AIR_HASH) continue;
             if (forced || !section.uploaded || hash != section.hash) {
                 if (uploadSection(level, section)) {
                     section.hash = hash;
@@ -571,19 +604,23 @@ public final class GpuVoxelGrid {
         for (int x = (pos.getX()-1)>>4; x <= (pos.getX()+1)>>4; x++)
             for (int y = (pos.getY()-1)>>4; y <= (pos.getY()+1)>>4; y++)
                 for (int z = (pos.getZ()-1)>>4; z <= (pos.getZ()+1)>>4; z++)
-                    g.markDirty(x,y,z);
+                    g.markDirty(x,y,z,true);
     }
 
     public static void dirtyChunk(ClientLevel world, int x, int z) {
         GpuVoxelGrid g = activeInstance;
         if (g == null || g.level != world) return;
         for (int y = g.minSectionY; y < g.minSectionY + g.windowSectionCount; y++)
-            g.markDirty(x,y,z);
+            g.markDirty(x,y,z,false);
     }
 
-    private void markDirty(int x, int y, int z) {
+    private void markDirty(int x, int y, int z, boolean blockEdit) {
         Section section = sections.get(sectionKey(x,y,z));
-        if (section != null && dirty.add(section)) recordChange(section);
+        if (section == null) return;
+        if (dirty.add(section)) recordChange(section);
+        // A section can already be queued behind thousands of chunk / resource
+        // updates. Promote edits even in that case, without queuing duplicates.
+        if (blockEdit) dirty.addFirst(section);
     }
 
     // A bounded journal makes unchanged frames O(1). Overflow and window shifts fail closed.

@@ -8,6 +8,8 @@ Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头�
 
 ![棱镜分光、回放布光与激光反射](docs/images/clair-6.jpg)
 
+**[6.0.2 更新说明](docs/release-6.0.2.md)** · 减少棱镜出射光里的彩色细线，修复面光源微转时玻璃后方突然变暗的问题。多盏固定光束灯可以复用遮挡图，灯头移出画面后，照进镜头的光仍参与计算。
+
 ## 从 5.x 升级
 
 **开车或飞行时想保留原来的效果，请同时安装 [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/releases/latest)。** 从 6.0 起，车灯、轮胎烟尘、尾焰和凝结尾迹由这个附属提供。两份 JAR 共用一个面板和原有配置。只用灯光与摄影的玩家下载 Clair 即可。

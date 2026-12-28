@@ -123,7 +123,7 @@ final class EmitterVisibility {
             glUniform1i(kind,e.kind().ordinal()+1);
             glUniform1f(spread,beam.tanHalf());
             glUniform1f(drop,e.waterDrop());
-            glUniform1i(clip,clipTransmission ? (e.directGlass() ? 2 : 1) : 0);
+            glUniform1i(clip,clipTransmission ? 1 : 0);
             glUniform1f(reach,beam.range());
             glDrawArrays(GL_TRIANGLES,0,3);
             return texture;

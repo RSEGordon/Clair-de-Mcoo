@@ -39,8 +39,6 @@ final class OpticalRayTracer {
     private static final double IOR_AIR = 1.0;
     private static final double IOR_WATER = 1.333;
     private static final double IOR_GLASS = 1.50;
-    private static final double[] SPECTRAL_IORS = {1.41, 1.455, 1.50, 1.55, 1.60};
-    private static final float SPECTRAL_BRIGHTNESS = 0.36f;
     private static final float SPECTRAL_STRATIFIED_ENERGY = 1.65f;
     /** Gaussian-to-continuum normalisation for the Vogel partition-of-unity kernel. */
     private static final float KERNEL_NORM = 2.7284f;
@@ -117,32 +115,42 @@ final class OpticalRayTracer {
         float[] relativeSplats;
     }
 
+    // Even sub-milliblock moves and slow pans can cross a prism edge. The
+    // geometry probe is independent of animated colour and positive intensity.
+    private static long geometryKey(VolumetricBeam beam) {
+        long h = 0xCBF29CE484222325L;
+        h = mixHash(h, Double.doubleToLongBits(beam.originX()));
+        h = mixHash(h, Double.doubleToLongBits(beam.originY()));
+        h = mixHash(h, Double.doubleToLongBits(beam.originZ()));
+        Vector3f ax = beam.axis();
+        h = mixHash(h, Float.floatToIntBits(ax.x));
+        h = mixHash(h, Float.floatToIntBits(ax.y));
+        h = mixHash(h, Float.floatToIntBits(ax.z));
+        h = mixHash(h, Float.floatToIntBits(beam.range()));
+        h = mixHash(h, Float.floatToIntBits(beam.angleDeg()));
+        h = mixHash(h, Float.floatToIntBits(beam.startOffset()));
+        h = mixHash(h, Float.floatToIntBits(beam.aspectY()));
+        if (beam.sideHint() != null) {
+            h = mixHash(h, Float.floatToIntBits(beam.sideHint().x));
+            h = mixHash(h, Float.floatToIntBits(beam.sideHint().y));
+            h = mixHash(h, Float.floatToIntBits(beam.sideHint().z));
+        }
+        return mixHash(h, LabMaterials.key());
+    }
+
     private static long computeBeamKey(VolumetricBeam beam, int rayCount, float edgeSharpness,
                                        boolean surfaceLightEnabled) {
-        long h = 0xCBF29CE484222325L;
-        h = mixHash(h, Math.round(beam.originX() * 1000.0));
-        h = mixHash(h, Math.round(beam.originY() * 1000.0));
-        h = mixHash(h, Math.round(beam.originZ() * 1000.0));
-        Vector3f ax = beam.axis();
-        h = mixHash(h, Math.round(ax.x * 10000.0f));
-        h = mixHash(h, Math.round(ax.y * 10000.0f));
-        h = mixHash(h, Math.round(ax.z * 10000.0f));
-        h = mixHash(h, Math.round(beam.range() * 100.0f));
-        h = mixHash(h, Math.round(beam.angleDeg() * 100.0f));
-        h = mixHash(h, Math.round(beam.startOffset() * 1000.0f));
-        h = mixHash(h, Math.round(beam.baseR() * 1000.0f));
-        h = mixHash(h, Math.round(beam.baseG() * 1000.0f));
-        h = mixHash(h, Math.round(beam.baseB() * 1000.0f));
-        h = mixHash(h, Math.round(beam.brightness() * 1000.0f));
-        h = mixHash(h, Math.round(IrisAddonConfig.beamIntensity() * 1000.0f));
-        h = mixHash(h, LabMaterials.key());
+        long h = geometryKey(beam);
+        h = mixHash(h, Float.floatToIntBits(beam.baseR()));
+        h = mixHash(h, Float.floatToIntBits(beam.baseG()));
+        h = mixHash(h, Float.floatToIntBits(beam.baseB()));
+        h = mixHash(h, Float.floatToIntBits(beam.brightness()));
+        h = mixHash(h, Float.floatToIntBits(IrisAddonConfig.beamIntensity()));
         h = mixHash(h, rayCount);
-        h = mixHash(h, Math.round(edgeSharpness * 1000.0f));
+        h = mixHash(h, Float.floatToIntBits(edgeSharpness));
         h = mixHash(h, surfaceLightEnabled ? 1L : 0L);
-        h = mixHash(h, Float.floatToIntBits(beam.aspectY()));
         h = mixHash(h, Float.floatToIntBits(beam.totalRange()));
         h = mixHash(h, Float.floatToIntBits(beam.normOverride()));
-        h = mixHash(h, java.util.Objects.hashCode(beam.sideHint()));
         h = mixHash(h, Float.floatToIntBits(IrisAddonConfig.beamSurfaceLightIntensity()));
         h = mixHash(h, IrisAddonConfig.beamEntityOcclusionEnabled() ? 1 : 0);
         h = mixHash(h, beam.ignoreRootEntityId());
@@ -275,7 +283,8 @@ final class OpticalRayTracer {
             cachedLevel = level;
         }
         if (grid == null || !grid.isReady()) return probeOptics(beam,level,grid);
-        long key = computeBeamKey(beam,0,0,false);
+        if (beam == null || !(beam.brightness() > 0) || !Float.isFinite(beam.brightness())) return false;
+        long key = geometryKey(beam);
         Probe old = probes.get(key);
         if (old != null && frameCounter - old.frame() < 32 + OpticalRaySampling.refreshPhase(key)
                 && grid.unchanged(old.generation(),old.bounds())) {
@@ -567,6 +576,7 @@ final class OpticalRayTracer {
         eyeZ = eye.z;
 
         if (level != cachedLevel) {
+            probes.clear();
             beamCache.clear();
             cachedLevel = level;
         }
@@ -597,7 +607,6 @@ final class OpticalRayTracer {
         beamKey = mixHash(beamKey, Float.floatToIntBits(IrisAddonConfig.beamFocus()));
         beamKey = mixHash(beamKey, Float.floatToIntBits(beam.apertureRadius()));
         if (editor != null) {
-            beamKey = mixHash(beamKey, editor.directGlass() ? 1 : 0);
             beamKey = mixHash(beamKey, 0x56335350L + editor.kind().ordinal());
             beamKey = mixHash(beamKey, Float.floatToIntBits(editor.width()));
             beamKey = mixHash(beamKey, Float.floatToIntBits(editor.waterDrop()));
@@ -636,12 +645,6 @@ final class OpticalRayTracer {
         c.tanHalf = beam.tanHalf();
         c.startOffset = beam.startOffset();
         c.editor = editor;
-        if (editor != null && editor.kind() == EditorOptics.Kind.AREA) {
-            c.side = new Vector3f(c.axis).cross(0, 1, 0);
-            if (c.side.lengthSquared() < 1e-6f) c.side.set(1, 0, 0);
-            c.side.normalize();
-            c.side2 = new Vector3f(c.side).cross(c.axis).normalize();
-        }
         c.aspectY = Math.max(0.25f, beam.aspectY());
         c.totalRange = Math.max(1.0f, beam.totalRange());
         c.norm = beam.normOverride() > 0.01f
@@ -746,6 +749,7 @@ final class OpticalRayTracer {
         Vector3f side2 = c.side2;
         float tanHalf = c.tanHalf;
         BeamProfile profile = BeamProfile.forLight(beam, c.editor);
+        c.panel = c.editor != null && c.editor.kind() == EditorOptics.Kind.AREA ? profile : null;
         double mouthR = Math.max(0.0, -c.startOffset) * tanHalf;
         for (int i = 0; i < rayCount; i++) {
             if (segmentCount >= MAX_SEGMENTS) {
@@ -770,13 +774,20 @@ final class OpticalRayTracer {
                 dy = y;
                 dz = ring * DISK_Y[i];
                 weight = 1f;
-            } else if (c.editor != null && c.editor.kind() == EditorOptics.Kind.AREA) {
-                // Independent low-discrepancy face coordinates and direction disk.
-                double x = (radicalInverse(i+1, 2) - .5) * c.editor.width();
-                double y = (radicalInverse(i+1, 3) - .5) * c.editor.height();
+            } else if (c.panel != null) {
+                // Match the origin AND direction of each visibility atlas lane.
+                // An independent disk changes both the density and the shape at a glass edge.
+                c.u = 2*radicalInverse(i+1, 2) - 1;
+                c.v = 2*radicalInverse(i+1, 3) - 1;
+                double x = c.u * .5 * c.editor.width();
+                double y = c.v * .5 * c.editor.height();
                 ox += side.x*x + side2.x*y;
                 oy += side.y*x + side2.y*y;
                 oz += side.z*x + side2.z*y;
+                dx = axis.x + tanHalf * (c.u*side.x + c.v*side2.x);
+                dy = axis.y + tanHalf * (c.u*side.y + c.v*side2.y);
+                dz = axis.z + tanHalf * (c.u*side.z + c.v*side2.z);
+                weight = 1f;
             }
             double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (!(len > 1.0e-9)) continue;
@@ -860,6 +871,10 @@ final class OpticalRayTracer {
         float invSqrtRays;
         float radiusScale;
         float transmissionWeight;
+        int airBounce;
+        double legStart;
+        BeamProfile panel;
+        double u, v;
         int ignoreRoot;
         float globalScale;
         float beamBrightness;
@@ -905,6 +920,13 @@ final class OpticalRayTracer {
         // Only the shared, straight portion is also drawn by the primary cone.
         // Reflections, prism exits and TIR start independent paths at full weight.
         c.diffusePath = s.diffuse;
+        c.airBounce = s.diffuse || s.inWater || s.inGlass ? 0 : s.bounce;
+        // A parallel pane can offset a ray without spreading the bundle.
+        // Its two planar crossings need no additional filtering.
+        RayState incoming = c.initial;
+        if (c.airBounce == 2 && s.dx*incoming.dx + s.dy*incoming.dy + s.dz*incoming.dz > 1 - 1e-10)
+            c.airBounce = 0;
+        c.legStart = s.pathDist;
         c.transmissionWeight = 1.0f - s.primaryShare;
         double ox = s.ox;
         double oy = s.oy;
@@ -1113,18 +1135,10 @@ final class OpticalRayTracer {
             }
             if (inGlass && nextGlass && nextCode >= 3 && nextCode <= 18) {
                 float[] dye = GLASS_DYES[nextCode - 3];
-                float nr;
-                float ng;
-                float nb;
-                if (!glassTinted) {
-                    nr = dye[0];
-                    ng = dye[1];
-                    nb = dye[2];
-                } else {
-                    nr = 0.5f * (cr + dye[0]);
-                    ng = 0.5f * (cg + dye[1]);
-                    nb = 0.5f * (cb + dye[2]);
-                }
+                boolean editor = c.editor != null;
+                float nr = BeamProfile.glassChannel(cr, dye[0], editor, glassTinted);
+                float ng = BeamProfile.glassChannel(cg, dye[1], editor, glassTinted);
+                float nb = BeamProfile.glassChannel(cb, dye[2], editor, glassTinted);
                 if (!glassTinted
                         || Math.abs(nr - cr) + Math.abs(ng - cg) + Math.abs(nb - cb) > 1.0e-4f) {
                     if (bounce > 0) {
@@ -1308,8 +1322,11 @@ final class OpticalRayTracer {
         if (narrow) {
             final int bandCount = 7;
             boolean any = false;
+            // Stratify within each band too. Identical band centres across
+            // all incident samples otherwise resolve into seven thin lines.
+            double phase = OpticalRaySampling.spectrum(s.rayIndex);
             for (int band = 0; band < bandCount; band++) {
-                double tSpec = (band + 0.5) / bandCount;
+                double tSpec = (band + phase) / bandCount;
                 double ior = 1.42 + 0.16 * tSpec;
                 double sinT2b = ior * ior * (1.0 - cosI * cosI);
                 if (sinT2b >= 1.0) {
@@ -1333,7 +1350,7 @@ final class OpticalRayTracer {
             }
             return any;
         }
-        double tSpec = ((s.rayIndex + 0.5) * 0.6180339887498949) % 1.0;
+        double tSpec = OpticalRaySampling.spectrum(s.rayIndex);
         double ior = 1.42 + 0.16 * tSpec;
         double sinT2b = ior * ior * (1.0 - cosI * cosI);
         if (sinT2b >= 1.0) {
@@ -1368,8 +1385,7 @@ final class OpticalRayTracer {
         boolean tir = k <= 0 && from > to;
         double ct = Math.sqrt(Math.max(0, k));
         double reflected = tir ? 1 : clamp(fresnel(from, to, cos, ct) * c.editor.reflection(), 0, 1);
-        boolean directGlass = s.bounce == 0 && glass && !s.inWater && !s.inGlass && c.editor.directGlass();
-        if (s.bounce == 0 && !directGlass) crossedBoundary = true;
+        if (s.bounce == 0) crossedBoundary = true;
         // Keep total internal reflection even with ordinary mirror reflections disabled.
         if (s.energy*reflected > .025) {
             stack.addLast(makeState(x+nx*.002,y+ny*.002,z+nz*.002,
@@ -1377,7 +1393,7 @@ final class OpticalRayTracer {
                     r,g,b,(float)(s.energy*reflected),s.bounce+1,s.inWater,s.inGlass,
                     s.glassNx,s.glassNy,s.glassNz,s.hadGlassTir || (tir && s.inGlass),s.glassTinted,s.rayIndex,s.weight,false));
         }
-        if (directGlass || tir || s.energy*(1-reflected) < .008) return;
+        if (tir || s.energy*(1-reflected) < .008) return;
         if (c.editor.dispersion() && s.inGlass && !water && !glass && remaining > .015
                 && prismExit(-(s.glassNx*nx + s.glassNy*ny + s.glassNz*nz), s.hadGlassTir, cos)) {
             disperse(c, stack, s, s.dx, s.dy, s.dz, nx, ny, nz, x, y, z, path, remaining-.015,
@@ -1686,7 +1702,17 @@ final class OpticalRayTracer {
         float spreadNorm = spreadNorm(c, .5 * (pathStart + pathEnd));
         float rCap0 = capsuleRadius(c, pathStart);
         float rCap1 = capsuleRadius(c, pathEnd);
-        float scale = energy * weight * c.transmissionWeight * c.globalScale * spreadNorm / KERNEL_NORM;
+        if (c.panel != null) {
+            float spread = c.tanHalf * (float)(.5 * (pathStart + pathEnd));
+            float w = c.editor.width(), h = c.editor.height();
+            double r = BeamProfile.panelRadius(c.u, c.v, w*.5, h*.5, spread);
+            weight *= (float)c.panel.weight(r) * BeamProfile.panelWeight(w, h, spread,
+                    c.rayCount, .5f*(rCap0 + rCap1), false);
+        }
+        float scale = energy * weight * c.transmissionWeight * c.globalScale * spreadNorm;
+        if (c.panel == null) scale /= KERNEL_NORM;
+        float filtered = OpticalRaySampling.exitRadius(rCap1, (float)(pathEnd - pathStart),
+                Math.min(.4f, c.tanHalf) * c.invSqrtRays, c.airBounce);
         float rr = clamp01(cr);
         float gg = clamp01(cg);
         float bb = clamp01(cb);
@@ -1698,7 +1724,7 @@ final class OpticalRayTracer {
         segments[o + 4] = (float) (bx - eyeX);
         segments[o + 5] = (float) (by - eyeY);
         segments[o + 6] = (float) (bz - eyeZ);
-        segments[o + 7] = rCap1;
+        segments[o + 7] = filtered;
         segments[o + 8] = rr;
         segments[o + 9] = gg;
         segments[o + 10] = bb;
@@ -1706,9 +1732,11 @@ final class OpticalRayTracer {
         segments[o + 12] = clamp01((float) (pathStart / c.totalRange));
         segments[o + 13] = clamp01((float) (pathEnd / c.totalRange));
         int flags = (inWater ? 1 : 0) | (inGlass ? 2 : 0)
-                | (freeStart ? 4 : 0) | (freeEnd ? 8 : 0);
+                | (freeStart ? 4 : 0) | (freeEnd ? 8 : 0) | (filtered > rCap1 ? 16 : 0);
         segments[o + 14] = (float) flags;
-        segments[o + 15] = (float) pathStart;
+        // The water depth slot is free in air. Keep the unfiltered radius
+        // there so the shader can conserve flux at each sample, not just at the end.
+        segments[o + 15] = filtered > rCap1 ? rCap1 : (float)pathStart;
         segmentCount++;
     }
 
@@ -1728,8 +1756,25 @@ final class OpticalRayTracer {
         float coneR = crossSectionRadius(c, pathEnd);
         float splatRadius = Math.max(0.14f * c.radiusScale, 2.35f * coneR * c.invSqrtRays);
         if (c.diffusePath) splatRadius = Math.max(splatRadius, Math.min(3f, (float)pathEnd * .18f));
+        if (c.panel != null && !c.diffusePath) {
+            float spread = c.tanHalf * (float)pathEnd;
+            float w = c.editor.width(), h = c.editor.height();
+            double r = BeamProfile.panelRadius(c.u, c.v, w*.5, h*.5, spread);
+            double hot = Math.exp(-r*r * (2.0 + 2.2*c.panel.focus()));
+            double rim = 1 - smoothstep01(.46*c.panel.inner(), 1, r);
+            weight *= (float)((.46 + (.49 + .25*c.panel.focus()) * hot) * rim)
+                    * BeamProfile.panelWeight(w, h, spread, c.rayCount, splatRadius, true);
+            atten = (1 - smoothstep01(0, 1, uSurf)) / (1 + .0016 * pathEnd * pathEnd);
+        }
+        float filtered = OpticalRaySampling.exitRadius(splatRadius, (float)(pathEnd - c.legStart),
+                Math.min(.4f, c.tanHalf) * c.invSqrtRays, c.airBounce);
+        if (filtered > splatRadius) {
+            weight *= (splatRadius * splatRadius) / (filtered * filtered);
+            splatRadius = filtered;
+        }
         float scale = energy * weight * c.transmissionWeight * c.beamBrightness
-                * ndotl * (float) atten / SPLAT_NORM;
+                * ndotl * (float) atten;
+        if (c.panel == null || c.diffusePath) scale /= SPLAT_NORM;
         if (scale <= 0.0f) {
             return;
         }

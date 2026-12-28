@@ -6,15 +6,34 @@ final class OpticalRaySampling {
 
     private OpticalRaySampling() {}
 
+    // The Vogel azimuth advances by 1/phi^2 of a turn. A wavelength step
+    // of 1/phi locks colour to azimuth because their sum is exactly one.
+    // Use an independent irrational rotation, fixed across frames.
+    static double spectrum(int index) {
+        double x = (index + .5) * (Math.sqrt(2.0) - 1.0);
+        return x - Math.floor(x);
+    }
+
+    // Filter a diverging set of secondary rays in world space. Keep the
+    // interface sharp and grow only along the outgoing leg. Independent
+    // angular uncertainties add in variance after successive transitions.
+    static float exitRadius(float radius, float length, float slope, int bounce) {
+        if (bounce < 2 || length <= 0 || slope <= 0) return radius;
+        float spacing = 2 * length * slope;
+        float variance = spacing * spacing * Math.min(10, bounce);
+        return Math.min(2.5f * radius, (float)Math.sqrt(radius * radius + variance));
+    }
+
     // Count only lamps producing secondary geometry. Hysteresis avoids switching
     // the sampling grid whenever a single ray or lamp crosses the threshold.
     static boolean dense(boolean previous, int lights, int segments) {
         return previous ? lights >= 4 && segments >= 3072 : lights >= 6 && segments >= 4096;
     }
 
-    // Beam positions are quantized to milliblocks. The low bits of the FNV key
-    // repeat across a whole row of block-aligned lamps, synchronizing cache expiry.
+    // Fold high coordinate bits down as well. Block-aligned lamps can have
+    // almost identical low bits, synchronizing cache expiry across a whole row.
     static int refreshPhase(long key) {
+        key ^= key >>> 32;
         return (int) ((key * 0x9E3779B97F4A7C15L) >>> 60);
     }
 

@@ -8,6 +8,8 @@ Clair de Mcoo adds lighting and lens effects to Iris shaders on **Minecraft Java
 
 ![Prism dispersion, replay lighting and laser reflection](docs/images/clair-6.jpg)
 
+**[6.0.2 release notes (Chinese)](docs/release-6.0.2.md)** · Prism exits show fewer isolated streaks. Small rotations of an area light no longer cause an abrupt change in brightness through glass. Stationary fixtures reuse valid occlusion maps, including lights behind the camera that illuminate the shot.
+
 ## Upgrading from 5.x
 
 **For driving or flying, install [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/releases/latest) alongside Clair.** Starting with 6.0, the add-on supplies vehicle lights, tire smoke, jet exhaust and contrails. Both JARs use the same panel and existing settings. For lighting and photography alone, download Clair.

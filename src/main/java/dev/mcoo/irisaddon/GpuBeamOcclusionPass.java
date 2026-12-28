@@ -71,7 +71,18 @@ public final class GpuBeamOcclusionPass {
         }
     }
     private record Target(int fbo, int[] ids) {}
-    private record Entry(Target target, long generation, AABB bounds) {}
+    private static final class Entry {
+        final Target target;
+        final AABB bounds;
+        long generation;
+        int frame;
+        Entry(Target target, long generation, AABB bounds, int frame) {
+            this.target = target;
+            this.generation = generation;
+            this.bounds = bounds;
+            this.frame = frame;
+        }
+    }
     private final java.util.LinkedHashMap<Key, Entry> maps = new java.util.LinkedHashMap<>(16, .75f, true);
     private final java.util.LinkedHashSet<Key> recent = new java.util.LinkedHashSet<>();
     private Target scratch;
@@ -91,9 +102,11 @@ public final class GpuBeamOcclusionPass {
         Key key = new Key(beam);
         Entry entry = maps.get(key);
         long gen = grid.modificationGeneration();
-        if (entry != null && grid.unchanged(entry.generation(), entry.bounds())) {
-            select(entry.target());
-            if (gen != entry.generation()) maps.put(key, new Entry(entry.target(), gen, entry.bounds()));
+        int frame = VolumetricBeamCollector.frame();
+        if (entry != null && grid.unchanged(entry.generation, entry.bounds)) {
+            select(entry.target);
+            entry.generation = gen;
+            entry.frame = frame;
             hits++;
             return true;
         }
@@ -104,9 +117,13 @@ public final class GpuBeamOcclusionPass {
         }
         Target target;
         if (entry != null) {
-            target = entry.target();
+            target = entry.target;
         } else if (maps.size() >= Math.min(32, (96 << 20) / (size * size * (FULL_COLOR ? 48 : 32)))) {
-            target = maps.pollFirstEntry().getValue().target();
+            // A cyclic scan of N+1 fixed lights would evict every one of N maps
+            // just before reuse. Keep the current and previous frame resident.
+            // Overflow still bakes to scratch at exactly the same resolution.
+            if (frame - maps.firstEntry().getValue().frame <= 1) return false;
+            target = maps.pollFirstEntry().getValue().target;
         } else {
             framebuffer = -1;
             textures = new int[] {-1,-1,-1};
@@ -122,7 +139,7 @@ public final class GpuBeamOcclusionPass {
         }
         select(target);
         double extra = (Math.max(1, beam.aspectY()) * 1.04 - 1) * beam.coneLength() * beam.tanHalf();
-        maps.put(key, new Entry(target, gen, BeamEntityOccluder.coneBounds(beam).inflate(extra + 2)));
+        maps.put(key, new Entry(target, gen, BeamEntityOccluder.coneBounds(beam).inflate(extra + 2), frame));
         return false;
     }
 
@@ -482,7 +499,7 @@ public final class GpuBeamOcclusionPass {
     private void destroyTargets() {
         if (scratch != null) select(scratch);
         scratch = null;
-        for (Entry entry : maps.values()) releaseTarget(entry.target());
+        for (Entry entry : maps.values()) releaseTarget(entry.target);
         maps.clear();
         recent.clear();
         if (framebuffer > 0) {

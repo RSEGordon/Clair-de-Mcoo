@@ -12,6 +12,7 @@ import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Interaction;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -161,6 +162,8 @@ final class OpticalRayTracer {
         return (h ^ v) * 0x100000001B3L;
     }
 
+    private static final PlayerModelPart[] PLAYER_LAYERS = PlayerModelPart.values();
+
     private static long computeEntityPoseHash(List<Entity> list) {
         if (list.isEmpty()) {
             return 0L;
@@ -173,6 +176,12 @@ final class OpticalRayTracer {
             h = mixHash(h, Math.round(e.getZ() * 100.0));
             h = mixHash(h, Math.round(e.getYRot() * 10.0f));
             h = mixHash(h, Math.round(e.getXRot() * 10.0f));
+            if (e instanceof net.minecraft.client.player.AbstractClientPlayer player) {
+                int layers = 0;
+                for (var layer : PLAYER_LAYERS) if (player.isModelPartShown(layer)) layers |= layer.getMask();
+                h = mixHash(h, layers);
+                h = mixHash(h, player.getSkin().body().texturePath().hashCode());
+            }
             if (e instanceof LivingEntity living) {
                 h = mixHash(h, Math.round(living.yBodyRot * 10.0f));
                 h = mixHash(h, Math.round(living.walkAnimation.position() * 100.0f));

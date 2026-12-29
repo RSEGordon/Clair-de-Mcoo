@@ -19,12 +19,14 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.model.Model;
 import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.player.PlayerModel;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.OrderedSubmitNodeCollector;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.block.MovingBlockRenderState;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
+import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives;
@@ -636,7 +638,7 @@ public final class EntityModelShadowPass {
     private static final class CapturedGeometry {
         private float[] data = new float[4096];
         private int size;
-        private int cap = MAX_ENTITY_FLOATS;
+        private final int cap = MAX_ENTITY_FLOATS - MAX_ENTITY_FLOATS % 18;
 
         void addVertex(float x, float y, float z) {
             if (size + 3 > cap) {
@@ -735,9 +737,15 @@ public final class EntityModelShadowPass {
             try {
                 resetQuad();
                 ((Model<S>) model).setupAnim(state);
+                // Only the avatar body uses these UVs. Armour, capes, held items and
+                // other models submitted with the same state have their own textures.
+                if (model instanceof PlayerModel && state instanceof AvatarRenderState avatar)
+                    consumer.skin = SkinShadowMask.forAvatar(avatar);
                 model.renderToBuffer(poseStack, consumer, lightCoords, overlayCoords, color);
-                resetQuad();
             } catch (Throwable ignored) {
+                // Other submitted layers can still be captured.
+            } finally {
+                consumer.skin = null;
                 resetQuad();
             }
         }
@@ -862,9 +870,13 @@ public final class EntityModelShadowPass {
     }
 
     /** Minimal VertexConsumer that records each 4-vertex quad as 2 world-space triangles. */
-    private static final class CaptureConsumer implements VertexConsumer {
+    private static final class CaptureConsumer implements VertexConsumer, SkinShadowMask.VertexSink {
         private final CapturedGeometry geometry;
         private final float[] quad = new float[12];
+        private final float[] uv = new float[8];
+        private final float[] clipped = new float[12];
+        private SkinShadowMask skin;
+        private int clippedSize;
         private int quadVerts;
 
         private CaptureConsumer(CapturedGeometry geometry) {
@@ -879,25 +891,32 @@ public final class EntityModelShadowPass {
                 quad[o + 1] = y;
                 quad[o + 2] = z;
                 quadVerts++;
-                if (quadVerts == 4) {
-                    emitQuadTriangles();
+                if (quadVerts == 4 && skin == null) {
+                    emitQuadTriangles(quad);
                     quadVerts = 0;
                 }
             }
             return this;
         }
 
-        private void emitQuadTriangles() {
-            add(0);
-            add(3);
-            add(6);
-            add(0);
-            add(6);
-            add(9);
+        private void emitQuadTriangles(float[] p) {
+            geometry.addVertex(p[0], p[1], p[2]);
+            geometry.addVertex(p[3], p[4], p[5]);
+            geometry.addVertex(p[6], p[7], p[8]);
+            geometry.addVertex(p[0], p[1], p[2]);
+            geometry.addVertex(p[6], p[7], p[8]);
+            geometry.addVertex(p[9], p[10], p[11]);
         }
 
-        private void add(int offset) {
-            geometry.addVertex(quad[offset], quad[offset + 1], quad[offset + 2]);
+        @Override
+        public void vertex(float x, float y, float z) {
+            clipped[clippedSize++] = x;
+            clipped[clippedSize++] = y;
+            clipped[clippedSize++] = z;
+            if (clippedSize == 12) {
+                emitQuadTriangles(clipped);
+                clippedSize = 0;
+            }
         }
 
         @Override
@@ -912,6 +931,16 @@ public final class EntityModelShadowPass {
 
         @Override
         public VertexConsumer setUv(float u, float v) {
+            // VertexConsumer supplies UV after position, including for the fourth vertex.
+            if (skin != null && quadVerts > 0) {
+                int offset = (quadVerts - 1) * 2;
+                uv[offset] = u;
+                uv[offset + 1] = v;
+                if (quadVerts == 4) {
+                    skin.clip(quad, uv, this);
+                    quadVerts = 0;
+                }
+            }
             return this;
         }
 

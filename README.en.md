@@ -8,6 +8,8 @@ Clair de Mcoo adds lighting and lens effects to Iris shaders on **Minecraft Java
 
 ![Prism dispersion, replay lighting and laser reflection](docs/images/clair-6.jpg)
 
+**[6.0.4 release notes (Chinese)](docs/release-6.0.4.md)** · Transparent pixels in the outer skin layer no longer cast shadows. Tested with both the near 3D mesh and the distant flat overlay in 3D Skin Layers. Fixtures fall back to CPU occlusion when the GPU cannot generate a shadow map.
+
 **[6.0.3 release notes (Chinese)](docs/release-6.0.3.md)** · Downward area lights cast moving shafts through water. The renderer handles a final fisheye pass and a packed depth viewport on recognized Iris pipelines. A separate fixture shader keeps the editor water solver out of ordinary lamp draws.
 
 **[6.0.2 release notes (Chinese)](docs/release-6.0.2.md)** · Prism exits show fewer isolated streaks. Small rotations of an area light no longer cause an abrupt change in brightness through glass. Stationary fixtures reuse valid occlusion maps, including lights behind the camera that illuminate the shot.
@@ -65,7 +67,7 @@ Use JDK 25 and the Gradle Wrapper. Point `-PmodsDir` at a folder with Iris, HiOr
 .\gradlew.bat build "-PmodsDir=C:/mods"
 ```
 
-Gradle reads the version from [VERSION](VERSION) and writes the JARs to `build/libs/`. The `-sources.jar` archive is for development only.
+Gradle reads the version from [VERSION](VERSION) and writes the JARs to `build/libs/`. If either replay dependency is missing or you pass `-PwithoutEditor`, the filename and mod version include `-noeditor`. This build omits the replay integration. The `-sources.jar` archive is for development only.
 
 [Rendering pipeline (Chinese)](docs/render-pipeline.md) · [HDR photography API v2 (Chinese)](docs/hdr-photography-v2.md) · [Java example](docs/examples/ClairPhotoBridgeV2.java) · [Legacy v1 API (Chinese)](docs/hdr-photography-v1.md)
 

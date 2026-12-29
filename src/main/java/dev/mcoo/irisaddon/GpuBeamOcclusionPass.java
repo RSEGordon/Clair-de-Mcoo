@@ -250,7 +250,7 @@ public final class GpuBeamOcclusionPass {
                     requested, requested, MAX_DDA_STEPS);
             return true;
         } catch (Throwable throwable) {
-            LOGGER.error("GPU DDA 遮挡 Pass 初始化失败，遮挡退回 CPU 路径", throwable);
+            LOGGER.error("GPU DDA 遮挡 Pass 初始化失败，本体灯具改用 CPU 遮挡，管线重建后重试", throwable);
             destroy();
             failed = true;
             return false;
@@ -465,9 +465,13 @@ public final class GpuBeamOcclusionPass {
             return true;
         } catch (Throwable throwable) {
             failed = true;
-            LOGGER.error("GPU DDA 烘焙失败，本帧光束退回无 GPU 遮挡", throwable);
+            LOGGER.error("GPU DDA 烘焙失败，本体灯具改用 CPU 遮挡，管线重建后重试", throwable);
             return false;
         }
+    }
+
+    boolean failed() {
+        return failed;
     }
 
     public int cutTexture() {

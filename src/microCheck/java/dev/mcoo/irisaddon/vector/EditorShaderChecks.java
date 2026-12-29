@@ -12,7 +12,24 @@ public final class EditorShaderChecks {
         for (String token : expected) if (!source.contains(token)) throw new AssertionError(token);
     }
 
+    private static void checkWaterPlane() {
+        if (WaterPlaneSamples.supported(.5, .5, 1, 0, 0, 1, 1, 1, (x, z) -> x == 0 && z == 0))
+            throw new AssertionError("Isolated water block accepted as a plane");
+        if (!WaterPlaneSamples.supported(.5, .5, 1, 0, 0, 1, .05, .05,
+                (x, z) -> Math.abs(x) + Math.abs(z) <= 1))
+            throw new AssertionError("Narrow emitter over open water lost its plane");
+        if (WaterPlaneSamples.supported(.95, .5, .6, .8, .8, -.6, 1, 1,
+                (x, z) -> z == 0 && (x == 0 || x == 1)))
+            throw new AssertionError("Two side probes counted the same adjacent water block");
+        if (WaterPlaneSamples.supported(.5, .5, 1, 0, 0, 1, 1, 1, (x, z) -> x != 0 || z != 0))
+            throw new AssertionError("Dry entry cell accepted as a plane");
+        if (!WaterPlaneSamples.supported(-.5, -.5, 1, 0, 0, 2, 10, 10,
+                (x, z) -> x == -1 && (z == -1 || z == 6 || z == -8)))
+            throw new AssertionError("Oblique panel lost its projected sample positions");
+    }
+
     public static void main(String[] args) throws Exception {
+        checkWaterPlane();
         try (var jar = new ZipFile(args[0])) {
             var file = jar.getEntry("assets/vector3/shaders/include/light_voxel.glsl");
             try (var stream = jar.getInputStream(file)) {

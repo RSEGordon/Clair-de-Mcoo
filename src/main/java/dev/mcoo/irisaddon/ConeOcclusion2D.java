@@ -1,6 +1,7 @@
 package dev.mcoo.irisaddon;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +15,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
@@ -78,6 +80,9 @@ public final class ConeOcclusion2D {
     public static final double LAMP_RADIUS = 512.0;
     /** 每 tick 最多重算多少盏灯。 */
     private static final int MAX_BEAMS_PER_TICK = 4;
+    // At most 64 rays per cold lamp while the full-resolution tick job waits.
+    static final int STARTUP_SIZE = 8;
+    private static EntityModelShadowPass playerShadows;
     /** 每 tick 射线计算的软时间预算（纳秒）；超过后本 tick 不再开新灯。 */
     private static final long TICK_BUDGET_NANOS = 3_000_000L;
     /** 同一盏灯的刷新间隔（tick）。 */
@@ -114,15 +119,26 @@ public final class ConeOcclusion2D {
      * 渲染线程每帧对每盏灯调用：登记“这盏灯本帧可见”，必要时排队重算，并返回可用的遮挡图。
      *
      * @return 与当前参数匹配的 {@link Grid}；首次出现 / 参数刚变化时返回 {@code null}
-     *         （此时光束按“只有精确 depthtex1 遮挡”绘制，下一 tick 就会补上）
      */
     public static Grid observe(BlockPos pos, double originX, double originY, double originZ,
                                Vector3f axis, float range, float angleDeg, float startOffset) {
-        return observe(pos, originX, originY, originZ, axis, range, angleDeg, startOffset, 0f);
+        return observe(pos, originX, originY, originZ, axis, range, angleDeg, startOffset, 0f, null);
     }
 
-    static Grid observe(BlockPos pos, double originX, double originY, double originZ,
-                        Vector3f axis, float range, float angleDeg, float startOffset, float parallelRadius) {
+    static Grid forLamp(Minecraft client, BlockPos pos, VolumetricBeam beam) {
+        if (!client.isSameThread() || client.level == null) return null;
+        if (client.level != lastLevel) {
+            clear();
+            lastLevel = client.level;
+        }
+        return observe(pos, beam.originX(), beam.originY(), beam.originZ(), beam.axis(),
+                beam.range(), beam.angleDeg(), beam.startOffset(),
+                beam.isLaser() ? beam.apertureRadius() : 0f, client.level);
+    }
+
+    private static Grid observe(BlockPos pos, double originX, double originY, double originZ,
+                        Vector3f axis, float range, float angleDeg, float startOffset, float parallelRadius,
+                        ClientLevel drawLevel) {
         if (!IrisCompat.shadersActive() || pos == null || axis == null) {
             return null;
         }
@@ -133,16 +149,25 @@ public final class ConeOcclusion2D {
             }
             long key = pos.asLong();
             Entry entry = CACHE.get(key);
-            if (entry == null || entry.parallelRadius != parallelRadius || !entry.matches(originX, originY, originZ, axis, range, angleDeg,
+            int frame = VolumetricBeamCollector.frame();
+            // A return from the GPU path must not resurrect a pre-switch CPU shadow.
+            if (entry == null || frame - entry.lastFrame > 1
+                    || entry.parallelRadius != parallelRadius || !entry.matches(originX, originY, originZ, axis, range, angleDeg,
                     startOffset, gridSize)) {
                 entry = new Entry(originX, originY, originZ, new Vector3f(axis), range, angleDeg,
                         startOffset, gridSize, tickCounter, parallelRadius);
                 CACHE.put(key, entry);
             }
             entry.lastSeenTick = tickCounter;
+            entry.lastFrame = frame;
             if (entry.grid == null || tickCounter >= entry.nextRefreshTick) {
                 entry.nextRefreshTick = tickCounter + REFRESH_INTERVAL_TICKS;
                 enqueue(key);
+            }
+            // Paused replays may not tick. A rotating fixture may change pose
+            // before the full map is ready. Never render either one unoccluded.
+            if (entry.grid == null && drawLevel != null) {
+                entry.grid = cast(drawLevel, entry, STARTUP_SIZE);
             }
             return entry.grid;
         } catch (Throwable throwable) {
@@ -167,6 +192,7 @@ public final class ConeOcclusion2D {
     }
 
     public static void clear() {
+        playerShadows = null;
         CACHE.clear();
         QUEUE.clear();
         QUEUED.clear();
@@ -228,7 +254,7 @@ public final class ConeOcclusion2D {
             if (entry.origin.distanceToSqr(player.getX(), player.getY(), player.getZ()) > maxDistanceSq) {
                 continue;
             }
-            Grid grid = cast(level, entry);
+            Grid grid = cast(level, entry, entry.gridSize);
             if (grid != null) {
                 entry.grid = grid;
             }
@@ -263,8 +289,7 @@ public final class ConeOcclusion2D {
     // Ray grid build
     // ------------------------------------------------------------------
 
-    private static Grid cast(ClientLevel level, Entry entry) {
-        int gridSize = entry.gridSize;
+    private static Grid cast(ClientLevel level, Entry entry, int gridSize) {
         int cellCount = gridSize * gridSize;
         Grid grid = new Grid(gridSize);
         float tanHalf = (float) Math.tan(Math.toRadians(entry.angleDeg * 0.5));
@@ -277,10 +302,18 @@ public final class ConeOcclusion2D {
         float axialOrigin = -entry.startOffset;
         Vec3 origin = entry.origin;
         // Round 4: one query per beam, shared by every disk ray (never per-ray entity search).
+        List<Entity> players = new ArrayList<>();
         List<AABB> entityOccluders = IrisAddonConfig.beamEntityOcclusionEnabled()
                 ? BeamEntityOccluder.collect(level, entry.originX, entry.originY, entry.originZ,
-                        axis, entry.range, entry.angleDeg, entry.startOffset)
+                        axis, entry.range, entry.angleDeg, entry.startOffset, -1, players)
                 : List.of();
+        EntityModelShadowPass silhouettes = null;
+        if (!players.isEmpty()) {
+            if (playerShadows == null) playerShadows = new EntityModelShadowPass();
+            silhouettes = playerShadows;
+            silhouettes.beginFrame(Minecraft.getInstance(), level, BeamEntityOccluder.currentPartialTick());
+            silhouettes.captureEntities(level, players);
+        }
 
         boolean[] valid = new boolean[cellCount];
         float[] cellUx = new float[cellCount];
@@ -299,7 +332,7 @@ public final class ConeOcclusion2D {
                 }
                 valid[cell] = true;
                 castRay(level, origin, axis, side, side2, tanHalf, coneLen, axialOrigin, ux, uy, entry.parallelRadius,
-                        entityOccluders);
+                        entityOccluders, silhouettes);
                 grid.writeCell(cell, HIT[0], HIT[1], HIT[2],
                         HIT[3], HIT[4], HIT[5], HIT[6], HIT[7], HIT[8]);
             }
@@ -373,7 +406,7 @@ public final class ConeOcclusion2D {
      */
     private static void castRay(ClientLevel level, Vec3 origin, Vector3f axis, Vector3f side, Vector3f side2,
                                 float tanHalf, float coneLen, float axialOrigin, float ux, float uy, float parallelRadius,
-                                List<AABB> entityOccluders) {
+                                List<AABB> entityOccluders, EntityModelShadowPass silhouettes) {
         HIT[0] = coneLen;
         HIT[1] = NO_CROSSING;
         HIT[2] = NO_CROSSING;
@@ -404,6 +437,10 @@ public final class ConeOcclusion2D {
         int runningColor = 0xFFFFFF;
         int glassLayers = 0;
         int lastGlassTint = -1;
+        // Trace once per ray, even through several transparent blocks.
+        double playerDistance = silhouettes == null ? Double.POSITIVE_INFINITY :
+                silhouettes.intersectEntities(origin.x, origin.y, origin.z,
+                        direction.x, direction.y, direction.z, maxDistance, -1);
         double progress = 0.0;
         for (int guard = 0; guard <= MAX_RAY_STEPS; guard++) {
             double remaining = maxDistance - progress;
@@ -420,7 +457,7 @@ public final class ConeOcclusion2D {
             double blockDistance = blockHit ? hit.getLocation().distanceTo(origin) : maxDistance;
             // Round 4: entity ray cut happens before the block cut, so players/mobs inside the
             // beam cast a real volumetric silhouette in the CPU 2D path too.
-            double entityDistance = nearestEntityDistance(entityOccluders, from, to, origin);
+            double entityDistance = Math.min(playerDistance, nearestEntityDistance(entityOccluders, from, to, origin));
             if (entityDistance < blockDistance && entityDistance <= maxDistance) {
                 HIT[0] = clamp((float) (axialOrigin + entityDistance * axisCos), 0.0f, coneLen);
                 writeGlassTints(cross0, cross1, color1, color2, glassLayers);
@@ -677,6 +714,7 @@ public final class ConeOcclusion2D {
 
         private Grid grid;
         private int lastSeenTick;
+        private int lastFrame;
         private int nextRefreshTick;
 
         private Entry(double originX, double originY, double originZ, Vector3f axis,

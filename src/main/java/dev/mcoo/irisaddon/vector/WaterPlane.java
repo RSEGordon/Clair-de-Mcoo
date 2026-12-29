@@ -35,19 +35,22 @@ final class WaterPlane {
             double depth = source.y - y - fluid.getOwnHeight();
             if (depth <= .5 + Math.abs(up.y) * light.areaHeight() * .5
                     || depth >= -d.y * light.areaReach()) return 0;
-            // Reject isolated waterlogged blocks and non-planar patches.
-            int matches = 0;
-            for (int i = 0; i < 4; ++i) {
-                Vec3 axis = i < 2 ? right : up;
-                double offset = (i % 2 == 0 ? .35 : -.35) * (i < 2 ? light.areaWidth() : light.areaHeight());
-                double along = (depth + offset * axis.y) / -d.y;
-                pos.set(source.x + offset * axis.x + d.x * along, y, source.z + offset * axis.z + d.z * along);
-                if (!level.hasChunkAt(pos)) continue;
-                var water = level.getFluidState(pos);
-                if (water.is(FluidTags.WATER) && Math.abs(water.getOwnHeight() - fluid.getOwnHeight()) < .05
-                        && !level.getFluidState(pos.above()).is(FluidTags.WATER)) ++matches;
-            }
-            return matches >= 2 ? (float)depth : 0;
+            // Confirm the actual entry cell at the fluid surface, not just the
+            // mid-block probe above. For oblique lights the two can be different.
+            double along = depth / -d.y;
+            double lift = up.y / -d.y;
+            int layer = y;
+            boolean supported = WaterPlaneSamples.supported(
+                    source.x + d.x * along, source.z + d.z * along, right.x, right.z,
+                    up.x + d.x * lift, up.z + d.z * lift, light.areaWidth(), light.areaHeight(),
+                    (sx, sz) -> {
+                        pos.set(sx, layer, sz);
+                        if (!level.hasChunkAt(pos)) return false;
+                        var water = level.getFluidState(pos);
+                        return water.is(FluidTags.WATER) && Math.abs(water.getOwnHeight() - fluid.getOwnHeight()) < .05
+                                && !level.getFluidState(pos.above()).is(FluidTags.WATER);
+                    });
+            return supported ? (float)depth : 0;
         }
         return 0;
     }

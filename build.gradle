@@ -2,8 +2,7 @@ plugins {
     id 'net.fabricmc.fabric-loom' version '1.19.4'
 }
 
-// Version comes from the repository-root VERSION file (single source of truth).
-version = "${file('VERSION').text.trim()}+mc${project.minecraft_version}"
+def baseVersion = file('VERSION').text.trim()
 group = project.maven_group
 
 base {
@@ -60,11 +59,14 @@ def resolveOptionalJar = { String prop, List<String> candidates, String glob ->
 
 def flashbackJar = resolveOptionalJar('flashback_jar', [], '*Flashback-0.43.6*.jar')
 def vectorJar = resolveOptionalJar('vector3_jar', [], '*vector3-*+mc26.2*.jar')
-def withEditor = flashbackJar != null && vectorJar != null
+def withEditor = flashbackJar != null && vectorJar != null && !providers.gradleProperty('withoutEditor').isPresent()
+// A reduced build must never overwrite, or present itself as, the full release.
+def artifactVersion = "${baseVersion}${withEditor ? '' : '-noeditor'}+mc${project.minecraft_version}".toString()
+version = artifactVersion
 if (!withEditor) {
     sourceSets.main.java.exclude '**/irisaddon/vector/**', '**/irisaddon/mixin/vector/**'
     sourceSets.main.resources.exclude 'clair_de_mcoo.vector.mixins.json'
-    logger.lifecycle('[clair_de_mcoo] Building without optional Vector3 editor support')
+    logger.warn("[clair_de_mcoo] ${artifactVersion}: no Flashback/Vector3 support or editorShaderTest")
 }
 processResources {
     inputs.property 'withEditor', withEditor
@@ -190,9 +192,9 @@ tasks.matching { it.name == 'runClient' }.configureEach { task ->
 }
 
 processResources {
-    inputs.property 'version', project.version
+    inputs.property 'version', artifactVersion
     filesMatching('fabric.mod.json') {
-        expand 'version': project.version
+        expand 'version': artifactVersion
     }
 }
 
@@ -210,9 +212,10 @@ tasks.withType(JavaCompile).configureEach {
     options.release = 21
 }
 
+def licenseName = "LICENSE_${base.archivesName.get()}".toString()
 jar {
     from('LICENSE') {
-        rename { "${it}_${project.base.archivesName.get()}" }
+        rename { licenseName }
     }
 }
 

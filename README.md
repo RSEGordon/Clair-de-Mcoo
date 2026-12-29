@@ -8,6 +8,8 @@ Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头�
 
 ![棱镜分光、回放布光与激光反射](docs/images/clair-6.jpg)
 
+**[6.0.4 更新说明](docs/release-6.0.4.md)** · 修复光束扫过玩家时皮肤第二层透明区域留下的遮罩。已验证 3D Skin Layers 的近景立体模型和远景平面模型。GPU 无法生成遮挡图时，灯具会改用 CPU 计算。
+
 **[6.0.3 更新说明](docs/release-6.0.3.md)** · 宽面光斜射入水时，可以看到随回放时间变化的光柱。修正部分光影中灯光与鱼眼画面、半幅深度错位的问题。普通灯具单独编译光束程序，保留原有采样精度。
 
 **[6.0.2 更新说明](docs/release-6.0.2.md)** · 减少棱镜出射光里的彩色细线，修复面光源微转时玻璃后方突然变暗的问题。多盏固定光束灯可以复用遮挡图，灯头移出画面后，照进镜头的光仍参与计算。
@@ -70,7 +72,7 @@ Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头�
 .\gradlew.bat build "-PmodsDir=C:/mods"
 ```
 
-版本号取自 [VERSION](VERSION)，产物位于 `build/libs/`。`-sources.jar` 仅供开发使用。
+版本号取自 [VERSION](VERSION)，产物位于 `build/libs/`。缺少任一回放依赖或传入 `-PwithoutEditor` 时，文件名和模组版本会带有 `-noeditor`，该包不含回放接管功能。`-sources.jar` 仅供开发使用。
 
 [渲染管线](docs/render-pipeline.md) · [HDR 摄影 API v2](docs/hdr-photography-v2.md) · [Java 示例](docs/examples/ClairPhotoBridgeV2.java) · [旧版 v1 接口](docs/hdr-photography-v1.md)
 

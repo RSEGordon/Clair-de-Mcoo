@@ -100,6 +100,15 @@ public final class BeamEntityOccluder {
     public static List<AABB> collect(ClientLevel level, double originX, double originY, double originZ,
                                      Vector3f axis, float range, float angleDeg, float startOffset,
                                      int ignoreRootEntityId) {
+        return collect(level, originX, originY, originZ, axis, range, angleDeg, startOffset,
+                ignoreRootEntityId, null);
+    }
+
+    // CPU disk rays can test skinned players exactly. Do not also give them the
+    // inflated collision boxes, which would fill every gap in the clipped model.
+    static List<AABB> collect(ClientLevel level, double originX, double originY, double originZ,
+                              Vector3f axis, float range, float angleDeg, float startOffset,
+                              int ignoreRootEntityId, List<Entity> players) {
         if (level == null || axis == null || !IrisAddonConfig.beamEntityOcclusionEnabled()) {
             return List.of();
         }
@@ -118,6 +127,10 @@ public final class BeamEntityOccluder {
         }
         List<AABB> boxes = new ArrayList<>(Math.min(entities.size(), MAX_ENTITIES));
         for (Entity entity : entities) {
+            if (players != null && entity instanceof net.minecraft.client.entity.ClientAvatarEntity) {
+                players.add(entity);
+                continue;
+            }
             AABB box = interpolatedBox(entity, partialTick);
             if (box == null) {
                 continue;

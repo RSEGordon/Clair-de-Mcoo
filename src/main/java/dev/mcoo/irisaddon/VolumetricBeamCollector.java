@@ -1,6 +1,7 @@
 package dev.mcoo.irisaddon;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 
 import net.minecraft.core.BlockPos;
@@ -28,6 +29,9 @@ import org.joml.Vector3f;
  */
 public final class VolumetricBeamCollector {
     private static final List<VolumetricBeam> CANDIDATES = new ArrayList<>();
+    // Only real lamp sources have a stable cache key. Traced laser segments and
+    // extension beams must never inherit the source's circular occlusion map.
+    private static final IdentityHashMap<VolumetricBeam, BlockPos> lamps = new IdentityHashMap<>();
     private static volatile boolean stageReady;
     private static int frame;
     private static final java.util.Set<BlockPos> submitted = new java.util.HashSet<>();
@@ -45,7 +49,7 @@ public final class VolumetricBeamCollector {
     }
 
     public static void beginFrame() {
-        CANDIDATES.clear();
+        clear();
         submitted.clear();
         frame++;
     }
@@ -54,6 +58,17 @@ public final class VolumetricBeamCollector {
         if (beam != null) {
             CANDIDATES.add(beam);
         }
+    }
+
+    private static void addLamp(BlockPos pos, VolumetricBeam beam) {
+        BlockPos key = pos.immutable();
+        submitted.add(key);
+        lamps.put(beam, key);
+        add(beam);
+    }
+
+    static BlockPos lampPosition(VolumetricBeam beam) {
+        return lamps.get(beam);
     }
 
     /**
@@ -81,7 +96,6 @@ public final class VolumetricBeamCollector {
     static void addSearchlight(BlockPos pos, double entityX, double entityY, double entityZ,
                                Vector3f localOrigin, Vector3f direction, float range, float angleDeg,
                                float brightnessPercent, float modelScale) {
-        submitted.add(pos.immutable());
         Vector3f axis = new Vector3f(direction).normalize();
         // Lights reports the centre of a lens .0625 * scale blocks deep.
         // Start all paths on its forward face and preserve the configured far plane.
@@ -91,18 +105,9 @@ public final class VolumetricBeamCollector {
         double originZ = entityZ + localOrigin.z() + front * axis.z;
         range -= front;
         float startOffset = SearchlightGeometry.startOffset(modelScale, angleDeg);
-        // GPU 滑窗内（已上传且留有 8 格内边距覆盖灯前染色玻璃）走 GPU 精确 VoxelShape DDA；
-        // 超出 GPU 滑窗（例如 120~208 格远或高空俯视地面机场）或区块尚未上传完成时，
-        // 自动交由 CPU ConeOcclusion2D 兜底，保证远近高低颜色与方块遮挡完全一致！
-        boolean useGpuForLamp = IrisAddonConfig.beamOcclusionGpu()
-                && GpuVoxelGrid.activeCoversForBake(originX, originY, originZ);
-        ConeOcclusion2D.Grid grid = useGpuForLamp
-                ? null
-                : ConeOcclusion2D.observe(pos, originX, originY, originZ,
-                        axis, range, angleDeg, startOffset);
         float brightness = SearchlightGeometry.brightness(modelScale, brightnessPercent);
-        add(new VolumetricBeam(originX, originY, originZ, axis, range, angleDeg, startOffset,
-                1.0f, 1.0f, 1.0f, brightness, grid, -1, false, null, 0f, range, 0f,
+        addLamp(pos, new VolumetricBeam(originX, originY, originZ, axis, range, angleDeg, startOffset,
+                1.0f, 1.0f, 1.0f, brightness, null, -1, false, null, 0f, range, 0f,
                 1f, null, null, false, SearchlightGeometry.apertureRadius(modelScale)));
     }
 
@@ -115,12 +120,8 @@ public final class VolumetricBeamCollector {
                 || !Float.isFinite(range + radius + brightness)
                 || !(red >= 0 && red <= 1 && green >= 0 && green <= 1 && blue >= 0 && blue <= 1)) return;
         Vector3f axis = new Vector3f(direction).normalize();
-        submitted.add(pos.immutable());
-        boolean gpu = IrisAddonConfig.beamOcclusionGpu() && GpuVoxelGrid.activeCoversForBake(x, y, z);
-        ConeOcclusion2D.Grid grid = gpu ? null :
-                ConeOcclusion2D.observe(pos, x, y, z, axis, range, 0f, 0f, radius);
-        add(new VolumetricBeam(x, y, z, axis, range, 0f, 0f, red, green, blue, brightness,
-                grid, -1, false, null, 0f, range, radius, 1f, null, null, false, radius));
+        addLamp(pos, new VolumetricBeam(x, y, z, axis, range, 0f, 0f, red, green, blue, brightness,
+                null, -1, false, null, 0f, range, radius, 1f, null, null, false, radius));
     }
 
     public static List<VolumetricBeam> candidates() {
@@ -154,5 +155,6 @@ public final class VolumetricBeamCollector {
 
     public static void clear() {
         CANDIDATES.clear();
+        lamps.clear();
     }
 }

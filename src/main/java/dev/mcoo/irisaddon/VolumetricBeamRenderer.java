@@ -95,6 +95,7 @@ public final class VolumetricBeamRenderer {
     private int occCutTexture = -1;
     private int occCol1Texture = -1;
     private int occCol2Texture = -1;
+    private float[] startupRow;
     private int occlusionSize = -1;
     private boolean initialized;
     private boolean failed;
@@ -236,6 +237,7 @@ public final class VolumetricBeamRenderer {
         occCol1Texture = createOcclusionTexture("mcoo_beam_occ_col1", size);
         occCol2Texture = createOcclusionTexture("mcoo_beam_occ_col2", size);
         occlusionSize = size;
+        startupRow = new float[size * 4];
         LOGGER.info("光束遮挡纹理已分配：3 张独立 {}×{} RGBA32F（GL_LINEAR / GL_CLAMP_TO_EDGE）", size, size);
     }
 
@@ -274,6 +276,7 @@ public final class VolumetricBeamRenderer {
         occCutTexture = deleteTexture(occCutTexture);
         occCol1Texture = deleteTexture(occCol1Texture);
         occCol2Texture = deleteTexture(occCol2Texture);
+        startupRow = null;
         occlusionSize = -1;
     }
 
@@ -520,8 +523,9 @@ public final class VolumetricBeamRenderer {
                 if (beam == null) {
                     continue;
                 }
-                boolean gpuBaked = false;
-                if (gpuMode && laserOptics.shaft(beam) == null && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
+                boolean mapBound = false;
+                if (gpuMode && !gpuOcclusion.failed() && laserOptics.shaft(beam) == null
+                        && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
                     int entityShadowStatus = EntityModelShadowPass.SHADOW_NONE;
                     if (IrisAddonConfig.beamEntityOcclusionEnabled()) {
                         entityShadowStatus = entityShadowPass.bakeForBeam(beam, minecraft.level);
@@ -530,7 +534,7 @@ public final class VolumetricBeamRenderer {
                             ? entityShadowPass.textureId() : 0;
                     boolean allowEntityBoxFallback =
                             entityShadowStatus == EntityModelShadowPass.SHADOW_FAILED;
-                    gpuBaked = gpuOcclusion.bake(beam, voxelGrid, entityShadowTexture,
+                    mapBound = gpuOcclusion.bake(beam, voxelGrid, entityShadowTexture,
                             allowEntityBoxFallback);
                     // The bake pass rebinds FBO / program / VAO and disables cull, blend
                     // and depth: restore everything the cone draw relies on (also after a
@@ -540,7 +544,7 @@ public final class VolumetricBeamRenderer {
                     GlStateManager._glUseProgram(pass.id);
                     GlStateManager._glBindVertexArray(vao);
                     beginBeamState();
-                    if (gpuBaked) {
+                    if (mapBound) {
                         bindTextureUnit(GL13.GL_TEXTURE1, gpuOcclusion.cutTexture());
                         bindTextureUnit(GL13.GL_TEXTURE2, gpuOcclusion.color1Texture());
                         bindTextureUnit(GL13.GL_TEXTURE3, gpuOcclusion.color2Texture());
@@ -551,7 +555,20 @@ public final class VolumetricBeamRenderer {
                         GlStateManager._activeTexture(GL13.GL_TEXTURE0);
                     }
                 }
-                if (drawBeam(pass, beam, eye, farPlane, gpuBaked, null)) {
+                // Decide after voxel sync and the actual bake, not at collection time.
+                if (!mapBound) {
+                    var pos = VolumetricBeamCollector.lampPosition(beam);
+                    if (pos != null) {
+                        var grid = ConeOcclusion2D.forLamp(minecraft, pos, beam);
+                        if (grid == null || occlusionSize % grid.size() != 0) {
+                            batch.set(i, null); // Neither a direct nor a secondary draw without a valid map.
+                            continue;
+                        }
+                        uploadOcclusion(grid);
+                        mapBound = true;
+                    }
+                }
+                if (drawBeam(pass, beam, eye, farPlane, mapBound, null)) {
                     drawnBeams++;
                     if (laserBloom && beam.isLaser()) {
                         seedBeamBloom(pass, renderTargets, beamTarget, width, height, LASER_VERTICES,
@@ -656,8 +673,8 @@ public final class VolumetricBeamRenderer {
                                 + "target=mainRenderTarget({}x{}) depthSource={} reverseZ={} farPlane={} "
                                 + "occlusionMode={} grid={} surfaceLight={} intensity={} edgeSharpness={} maxOpacity={}",
                         candidates.size() + editorLights.size(), drawnBeams, INTERVALS, width, height, depthSource, reverseZ,
-                        farPlane, gpuMode ? "gpu(3d-voxel-dda)" : "cpu(2d-disk)",
-                        gpuMode ? gpuOcclusion.gridSize() : occlusionSize,
+                        farPlane, gpuMode && !gpuOcclusion.failed() ? "gpu(3d-voxel-dda)" : "cpu(2d-disk)",
+                        gpuMode && !gpuOcclusion.failed() ? gpuOcclusion.gridSize() : occlusionSize,
                         sceneCopied, IrisAddonConfig.beamIntensity(),
                         IrisAddonConfig.beamEdgeSharpness(), IrisAddonConfig.beamMaxOpacity());
             }
@@ -814,7 +831,7 @@ public final class VolumetricBeamRenderer {
     }
 
     /** Draw a fixture mesh or an analytic editor emitter with the current shadow map. */
-    private boolean drawBeam(BeamProgram pass, VolumetricBeam beam, Vec3 eye, float farPlane, boolean gpuOcclusionBound, EditorOptics.Emitter light) {
+    private boolean drawBeam(BeamProgram pass, VolumetricBeam beam, Vec3 eye, float farPlane, boolean mapBound, EditorOptics.Emitter light) {
         float brightness = beam.brightness();
         if (!(brightness > 0.0F) || Float.isNaN(brightness)) {
             return false;
@@ -907,7 +924,7 @@ public final class VolumetricBeamRenderer {
         }
         GL20.glUniform1i(pass.uniformGlassInterior, beam.glassInterior() ? 1 : 0);
 
-        if (gpuOcclusionBound) {
+        if (mapBound) {
             // The caller baked + bound this beam's GPU DDA occlusion map already.
             GL20.glUniform1i(pass.uniformHasOcclusion, 1);
         } else {
@@ -960,20 +977,32 @@ public final class VolumetricBeamRenderer {
     }
 
     private void uploadTextureUnit(int unit, int texture, float[] data, int size) {
-        int expected = size * size * 4;
-        if (data == null || data.length < expected || texture <= 0) {
-            return;
+        if (texture <= 0 || size <= 0 || occlusionSize % size != 0 || data.length < size * size * 4) {
+            throw new IllegalStateException("Invalid CPU occlusion texture or dimensions");
         }
+        int expected = occlusionSize * occlusionSize * 4;
         if (occUploadBuffer.capacity() < expected) {
             occUploadBuffer = BufferUtils.createFloatBuffer(expected);
         }
         occUploadBuffer.clear();
-        occUploadBuffer.put(data, 0, expected);
+        if (size == occlusionSize) {
+            occUploadBuffer.put(data, 0, expected);
+        } else {
+            // Fill the entire shared texture. Nearest replication preserves the
+            // no-glass sentinel and never interpolates distances across a wall.
+            int repeat = occlusionSize / size;
+            for (int y = 0; y < size; y++) {
+                for (int x = 0; x < occlusionSize; x++) {
+                    System.arraycopy(data, 4 * (y * size + x / repeat), startupRow, 4 * x, 4);
+                }
+                for (int i = 0; i < repeat; i++) occUploadBuffer.put(startupRow);
+            }
+        }
         occUploadBuffer.flip();
         GlStateManager._activeTexture(unit);
         GlStateManager._bindTexture(0);
         GlStateManager._bindTexture(texture);
-        GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, size, size,
+        GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, occlusionSize, occlusionSize,
                 GL11.GL_RGBA, GL11.GL_FLOAT, occUploadBuffer);
     }
 

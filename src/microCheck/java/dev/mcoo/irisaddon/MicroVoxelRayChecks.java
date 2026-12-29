@@ -61,6 +61,7 @@ public final class MicroVoxelRayChecks {
     }
 
     public static void main(String[] args) throws java.io.IOException {
+        SkinCutoutChecks.run();
         float[] scales = {.5f, 1f, 1.3f};
         float[] diameters = {.12f, .25f, .38f};
         for (int i = 0; i < scales.length; i++) {

@@ -4,11 +4,11 @@
 
 Clair de Mcoo adds lighting and lens effects to Iris shaders on **Minecraft Java 26.2**. Shine a light through stained glass to cast color on a wall. In Flashback, widen an area light to soften the shadow of a window frame.
 
-[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.5) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.6) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![Prism dispersion, replay lighting and laser reflection](docs/images/clair-6.jpg)
 
-**[6.0.5 release notes (Chinese)](docs/release-6.0.5.md)** · Smoother rendering when approaching a group of lights or turning distant spotlights. Beams share voxel data and skip empty sections. Light still enters the scene from fixtures behind the camera.
+**[6.0.6 release notes (Chinese)](docs/release-6.0.6.md)** · Fixes a second, displaced spyglass appearing with third-person player animations and beam occlusion. The visible item and its shadow now follow the same pose through the lift and hold.
 
 **[6.0.4 release notes (Chinese)](docs/release-6.0.4.md)** · Transparent pixels in the outer skin layer no longer cast shadows. Tested with both the near 3D mesh and the distant flat overlay in 3D Skin Layers. Fixtures fall back to CPU occlusion when the GPU cannot generate a shadow map.
 
@@ -24,7 +24,7 @@ Clair de Mcoo adds lighting and lens effects to Iris shaders on **Minecraft Java
 
 Use **Java 25 or later**, **Fabric Loader 0.19.2 or later**, and builds of Iris and Sodium for Minecraft 26.2. Install Clair on the client only. The server needs no changes.
 
-1. To build 6.0.5 from source, see the developer section below. For a [prebuilt release](https://github.com/RSEGordon/Clair-de-Mcoo/releases/latest), choose the JAR ending in `+mc26.2.jar`.
+1. Download the JAR ending in `+mc26.2.jar` from the [latest release](https://github.com/RSEGordon/Clair-de-Mcoo/releases/latest).
 2. Quit Minecraft and put the JAR in your instance’s `mods/` folder. When upgrading, remove older Clair builds, including test builds. Keep your settings and your original Mcoo Lights and FlyMe files.
 3. Start Minecraft and enable a shader pack in Iris. Clair automatically stops applying its effects when you turn shaders off. You can use the pack as shipped.
 

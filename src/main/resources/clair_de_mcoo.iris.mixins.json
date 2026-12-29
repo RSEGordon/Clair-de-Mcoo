@@ -10,6 +10,7 @@
     "IrisRenderingPipelineMixin",
     "MinecraftIrisLifecycleMixin",
     "MinecraftTickIrisMixin",
+    "SpyglassLayerMixin",
     "VoxelChangesMixin",
     "VoxyMeshLightsMixin",
     "VoxyVisibleLightsMixin",

@@ -17,6 +17,7 @@ public final class IrisAddonPanelIcons {
     static final IconKey INFO = IconKey.of("clair_de_mcoo:info");
 
     static final IconKey SWITCH = IconKey.of("clair_de_mcoo:switch");
+    static final IconKey HUB = IconKey.of("clair_de_mcoo:hub");
     private static boolean registered;
 
     private IrisAddonPanelIcons() {
@@ -62,6 +63,7 @@ public final class IrisAddonPanelIcons {
         register(STARBURST, "ui/starburst");
         register(INFO, "ui/info");
         register(SWITCH, "ui/switch");
+        register(HUB, "ui/hub");
         registered = true;
     }
 }

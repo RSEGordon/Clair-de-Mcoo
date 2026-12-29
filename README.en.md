@@ -4,9 +4,11 @@
 
 Clair de Mcoo adds lighting and lens effects to Iris shaders on **Minecraft Java 26.2**. Shine a light through stained glass to cast color on a wall. In Flashback, widen an area light to soften the shadow of a window frame.
 
-[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.6) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.7) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![Prism dispersion, replay lighting and laser reflection](docs/images/clair-6.jpg)
+
+**[6.0.7 release notes (Chinese)](docs/release-6.0.7.md)** · On HiOre 2.0, open the mod hub directly from the Clair panel using the new button below the mod switcher.
 
 **[6.0.6 release notes (Chinese)](docs/release-6.0.6.md)** · Fixes a second, displaced spyglass appearing with third-person player animations and beam occlusion. The visible item and its shadow now follow the same pose through the lift and hold.
 
@@ -50,7 +52,7 @@ Open **Window → Clair 光线追踪** and enable **接管 Vector3 灯光渲染*
 
 ## Adjust the look
 
-With HiOre 2.0, press **H** and choose **Clair de Mcoo** in the mod hub. Select a category on the left and scroll the settings on the right. The theme button previews a palette until the panel closes.
+With HiOre 2.0, press **H** and choose **Clair de Mcoo** in the mod hub. Select a category on the left and scroll the settings on the right. At the bottom left, use 切换模组 to switch panels or 模组中心 to return to the mod hub. The theme button previews a palette until the panel closes.
 
 ![Clair 6.0 settings without vehicle effects](docs/images/panel-6.jpg)
 

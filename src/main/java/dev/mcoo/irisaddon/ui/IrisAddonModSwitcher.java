@@ -3,6 +3,9 @@ package dev.mcoo.irisaddon.ui;
 import dev.hiore.adapter262.HiOreScreenRegistry;
 import dev.hiore.components.LiteralText;
 import dev.mcoo.irisaddon.McooLightIrisAddon;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.TitleScreen;
 
 /** Registers the optional HiOre drawer and the 2.0 catalog under one id. */
 public final class IrisAddonModSwitcher {
@@ -14,6 +17,26 @@ public final class IrisAddonModSwitcher {
     private static boolean registered;
 
     private IrisAddonModSwitcher() {
+    }
+
+    /** HiOre 1.x only has the drawer. Resolve the optional 2.0 entry before laying out the rail. */
+    static Runnable hubAction() {
+        try {
+            var open = Class.forName("dev.hiore.adapter262.HiOreModHubScreen").getMethod("open", Screen.class);
+            return () -> {
+                Screen parent = Minecraft.getInstance().level == null ? new TitleScreen() : null;
+                try {
+                    open.invoke(null, parent);
+                } catch (ReflectiveOperationException | LinkageError failure) {
+                    McooLightIrisAddon.LOGGER.warn("HiOre 模组中心打开失败", failure);
+                }
+            };
+        } catch (ClassNotFoundException | NoSuchMethodException legacy) {
+            return null;
+        } catch (LinkageError failure) {
+            McooLightIrisAddon.LOGGER.warn("HiOre 模组中心不可用，保留切换模组入口", failure);
+            return null;
+        }
     }
 
     /** 客户端 init 调用一次；失败只记日志，不影响面板/渲染的其它功能。 */

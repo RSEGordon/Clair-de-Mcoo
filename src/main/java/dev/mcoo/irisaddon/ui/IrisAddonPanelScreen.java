@@ -336,22 +336,29 @@ public final class IrisAddonPanelScreen extends Screen {
     private OreWidget navigation(ComponentContext c, float height) {
         var nav = new PanelElements.Surface(c, ColorRole.SURFACE_CARD);
         float inset = PanelElements.NAV_INSET;
+        float gap = 3f, brandHeight = 34f, groupHeight = 13f, actionHeight = 23f, spacerHeight = 1f;
         nav.style().width(NAV_W).height(height).padding(new Insets(PADDING, inset, inset, inset))
-                .direction(LayoutStyle.Direction.COLUMN).gap(3f);
+                .direction(LayoutStyle.Direction.COLUMN).gap(gap);
         float w = NAV_W - 2 * inset;
-        OreBox brand = row(c, w, 34f);
+        OreBox brand = row(c, w, brandHeight);
         brand.style().padding(new Insets(0, 0, 0, PADDING - inset));
         brand.addChild(new OreIcon(c, IrisAddonPanelIcons.RADIANCE, 28, ColorRole.TEXT_PRIMARY));
         brand.addChild(label(c, "Clair de Mcoo", TypeRole.HEADING, w - 32 - (PADDING - inset)));
         nav.addChild(brand);
         int groups = (int) pages.stream().filter(p -> p.group() != null).count();
-        float itemHeight = Math.min(31f, (height - 101f - 16f * groups) / pages.size());
+        Runnable openHub = IrisAddonModSwitcher.hubAction();
+        int actions = openHub == null ? 1 : 2;
+        // Keep both actions visible even at compact height with extension pages.
+        int gaps = 1 + groups + pages.size() + actions; // brand + spacer + rows, minus one
+        float fixedHeight = PADDING + inset + brandHeight + spacerHeight
+                + groupHeight * groups + actionHeight * actions + gap * gaps;
+        float itemHeight = Math.min(31f, (height - fixedHeight) / pages.size());
         for (int index = 0; index < pages.size(); index++) {
             int i = index;
             Page item = pages.get(i);
             String group = item.group();
             if (group != null) {
-                OreBox header = row(c, w, 13f);
+                OreBox header = row(c, w, groupHeight);
                 header.addChild(row(c, 10f, 1f));
                 header.addChild(PanelElements.tint(label(c, group, TypeRole.CAPTION, w-14), ColorRole.TEXT_MUTED));
                 nav.addChild(header);
@@ -360,12 +367,17 @@ public final class IrisAddonPanelScreen extends Screen {
             link.style().width(w).height(itemHeight);
             nav.addChild(link);
         }
-        OreBox spacer = row(c, w, 1f);
+        OreBox spacer = row(c, w, spacerHeight);
         spacer.style().flexGrow(1);
         nav.addChild(spacer);
         var menu = new PanelElements.Link(c, "切换模组", IrisAddonPanelIcons.SWITCH, () -> false, this::openModSwitcher);
-        menu.style().width(w).height(23f);
+        menu.style().width(w).height(actionHeight);
         nav.addChild(menu);
+        if (openHub != null) {
+            var hub = new PanelElements.Link(c, "模组中心", IrisAddonPanelIcons.HUB, () -> false, openHub);
+            hub.style().width(w).height(actionHeight);
+            nav.addChild(hub);
+        }
         return nav;
     }
 

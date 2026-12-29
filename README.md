@@ -4,9 +4,11 @@
 
 Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头效果。把一束光打进染色玻璃，颜色会一直落到墙上。在 Flashback 里拉宽面光源，还能看到窗框的影子随之变软。
 
-[**最新版本**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.6) · [配置速查](docs/settings.md) · [更新记录](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[**最新版本**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.7) · [配置速查](docs/settings.md) · [更新记录](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![棱镜分光、回放布光与激光反射](docs/images/clair-6.jpg)
+
+**[6.0.7 更新说明](docs/release-6.0.7.md)** · 左下角的「切换模组」下方新增「模组中心」。使用 HiOre 2.0 时，可以从 Clair 面板直接返回模组中心。
 
 **[6.0.6 更新说明](docs/release-6.0.6.md)** · 修复第三人称动作下望远镜的重影。开启实体遮挡时，镜筒跟着手抬起，贴眼后的投影也与画面保持一致。
 
@@ -50,7 +52,7 @@ Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头�
 
 ## 调整画面
 
-使用 HiOre 2.0 时，按 **H** 在模组中心打开 **Clair de Mcoo**。左侧选择分类，右侧滚动调整参数。面板跟随模组中心配色，右上角可以临时预览其他主题。
+使用 HiOre 2.0 时，按 **H** 在模组中心打开 **Clair de Mcoo**。左侧选择分类，右侧滚动调整参数。左下角的「切换模组」可以快速切到其他面板，点击「模组中心」可以查看全部模组卡片。面板跟随模组中心配色，右上角可以临时预览其他主题。
 
 ![Clair 6.0 单装时的设置面板](docs/images/panel-6.jpg)
 

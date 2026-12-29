@@ -1,0 +1,105 @@
+6.0.5-rc.2_motion
+[Lamps] 120 frames: cachedModels=1 modelHits=14040 modelBuilds=0 poseHits=14040 collectUs/frame=33
+[OCCLUSION] gpuNear=461 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=117 cpuPendingPages=0 cpuBakeFailure=0 offscreen=22388
+[OCCLUSION] gpuNear=354 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=41064
+[OCCLUSION] gpuNear=384 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=44544
+PAIR605 running
+SWEEP605 begin POTATO grid=16
+[OCCLUSION] gpuNear=228 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=398 cpuBakeFailure=0 offscreen=26448
+SWEEP605 begin LOW grid=32
+[OCCLUSION] gpuNear=204 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=408 cpuBakeFailure=0 offscreen=23664
+SWEEP605 begin MEDIUM grid=64
+[OCCLUSION] gpuNear=12130 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=364 cpuBakeFailure=0 offscreen=21112
+SWEEP605 begin HIGH grid=64
+[OCCLUSION] gpuNear=20475 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=350 cpuBakeFailure=0 offscreen=20300
+[OCCLUSION] gpuNear=20007 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=342 cpuBakeFailure=0 offscreen=19836
+SWEEP605 begin ULTRA grid=128
+[OCCLUSION] gpuNear=19071 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=326 cpuBakeFailure=0 offscreen=18908
+PAIR605 done sweep
+6.0.5-rc.3_motion
+[Lamps] 120 frames: cachedModels=1 modelHits=14040 modelBuilds=0 poseHits=14040 collectUs/frame=37
+[OCCLUSION] gpuNear=449 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=117 cpuPendingPages=0 cpuBakeFailure=0 offscreen=20996
+[OCCLUSION] gpuNear=360 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=41760
+[OCCLUSION] gpuNear=386 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=44776
+PAIR605 running
+SWEEP605 begin POTATO grid=16
+[OCCLUSION] gpuNear=255 gpuFar=453 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=11 cpuBakeFailure=0 offscreen=29580
+SWEEP605 begin LOW grid=32
+[OCCLUSION] gpuNear=217 gpuFar=434 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=25172
+SWEEP605 begin MEDIUM grid=64
+[OCCLUSION] gpuNear=19806 gpuFar=404 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=23432
+SWEEP605 begin HIGH grid=64
+[OCCLUSION] gpuNear=22698 gpuFar=388 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=22504
+SWEEP605 begin ULTRA grid=128
+[OCCLUSION] gpuNear=21996 gpuFar=376 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=21808
+PAIR605 done sweep
+6.0.5-rc.2_turn
+[Lamps] 120 frames: cachedModels=1 modelHits=14040 modelBuilds=0 poseHits=14040 collectUs/frame=35
+[OCCLUSION] gpuNear=247 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=50 cpuPendingPages=0 cpuBakeFailure=0 offscreen=17516
+[OCCLUSION] gpuNear=304 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=35264
+[OCCLUSION] gpuNear=382 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=44312
+PAIR605 running
+SWEEP605 begin POTATO grid=16
+[OCCLUSION] gpuNear=218 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=420 cpuBakeFailure=0 offscreen=25288
+SWEEP605 begin LOW grid=32
+[OCCLUSION] gpuNear=132 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=264 cpuBakeFailure=0 offscreen=15312
+SWEEP605 begin MEDIUM grid=64
+[OCCLUSION] gpuNear=2012 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=312 cpuBakeFailure=0 offscreen=18096
+[OCCLUSION] gpuNear=19305 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=330 cpuBakeFailure=0 offscreen=19140
+SWEEP605 begin HIGH grid=64
+[OCCLUSION] gpuNear=13104 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=224 cpuBakeFailure=0 offscreen=12992
+[OCCLUSION] gpuNear=14742 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=252 cpuBakeFailure=0 offscreen=14616
+SWEEP605 begin ULTRA grid=128
+[OCCLUSION] gpuNear=18486 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=316 cpuBakeFailure=0 offscreen=18328
+PAIR605 done sweep
+6.0.5-rc.3_turn
+[Lamps] 120 frames: cachedModels=1 modelHits=14040 modelBuilds=0 poseHits=14040 collectUs/frame=33
+[OCCLUSION] gpuNear=318 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=117 cpuPendingPages=0 cpuBakeFailure=0 offscreen=19372
+[OCCLUSION] gpuNear=345 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=40020
+[OCCLUSION] gpuNear=397 gpuFar=0 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=46052
+PAIR605 running
+SWEEP605 begin POTATO grid=16
+SWEEP605 begin LOW grid=32
+[OCCLUSION] gpuNear=267 gpuFar=476 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=10 cpuBakeFailure=0 offscreen=30972
+[OCCLUSION] gpuNear=226 gpuFar=452 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=26216
+SWEEP605 begin MEDIUM grid=64
+[OCCLUSION] gpuNear=21190 gpuFar=388 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=22504
+SWEEP605 begin HIGH grid=64
+[OCCLUSION] gpuNear=23049 gpuFar=394 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=22852
+SWEEP605 begin ULTRA grid=128
+[OCCLUSION] gpuNear=22347 gpuFar=382 cpuForced=0 gpuUnavailable=0 cpuPendingSection=0 cpuPendingPages=0 cpuBakeFailure=0 offscreen=22156
+PAIR605 done sweep
+GPU605 frustum PASS rejected=1527 checked vertices=97728
+GPU605 grid=128
+CPU605 ticks=8 peakUs=3036 totalUs=24145
+CPU605 40 steady ticks us old=252363 new=151
+CPU605 ticks=3 peakUs=3037 totalUs=7997
+CPU605 ticks=3 peakUs=3010 totalUs=6207
+CPU605 ticks=7 peakUs=3013 totalUs=6414
+CPU605 ticks=8 peakUs=3036 totalUs=11351
+CPU605 ticks=5 peakUs=1529 totalUs=1536
+CPU605 moving armor stand exact
+CPU605 PASS full equality before, after removal, restored
+GPU605 near 14.5 3.5 512
+GPU605 publish frames=1
+GPU605 near/far changed=18634 max=3.8146973E-6 center=14.5 cross=3.5
+GPU605 publish frames=1
+GPU605 updated=24.500004 cross=3.5 mapHits=0 mapDraws=4 maps=0
+GPU605 publish frames=1
+GPU605 shared pages and eviction PASS
+GPU605 publish frames=101
+GPU605 upper edge and atlas shortage recovery PASS
+GPU605 aiming volume PASS 61 poses with one table
+HDDA605 fixture=0 paged=0 center=107.5 glass=90.5 max=0.0 maxMinor=0.0 outliers=0 nan=0 colorDiff=0.0 maxIndex=0 a/c=150.0/150.0
+HDDA605 gpu elapsed us baseline=739 fast=307
+HDDA605 fixture=0 paged=1 center=107.5 glass=90.5 max=0.0 maxMinor=0.0 outliers=0 nan=0 colorDiff=0.0 maxIndex=0 a/c=150.0/150.0
+HDDA605 gpu elapsed us baseline=821 fast=327
+HDDA605 fixture=1 paged=0 center=54.6111 glass=1000000.0 max=0.0 maxMinor=0.0 outliers=0 nan=0 colorDiff=0.0 maxIndex=0 a/c=75.0/75.0
+HDDA605 gpu elapsed us baseline=334 fast=203
+HDDA605 fixture=1 paged=1 center=54.6111 glass=1000000.0 max=0.0 maxMinor=0.0 outliers=0 nan=0 colorDiff=0.0 maxIndex=0 a/c=75.0/75.0
+HDDA605 gpu elapsed us baseline=377 fast=218
+HDDA605 fixture=2 paged=0 center=180.0 glass=1000000.0 max=0.0 maxMinor=0.0 outliers=0 nan=0 colorDiff=0.0 maxIndex=0 a/c=180.0/180.0
+HDDA605 gpu elapsed us baseline=1667 fast=266
+HDDA605 fixture=2 paged=1 center=180.0 glass=1000000.0 max=0.0 maxMinor=0.0 outliers=0 nan=0 colorDiff=0.0 maxIndex=0 a/c=180.0/180.0
+HDDA605 gpu elapsed us baseline=1776 fast=293
+GPU605 PASS

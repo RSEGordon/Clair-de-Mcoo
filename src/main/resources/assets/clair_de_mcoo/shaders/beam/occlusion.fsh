@@ -6,8 +6,11 @@ layout(location = 1) out vec4 outCol1;
 layout(location = 2) out vec4 outCol2;
 
 uniform sampler3D uVoxelTex;
+uniform sampler3D uEmptySections;
+uniform int uSkipEmptySections;
 uniform sampler2D uShapePalette;
 uniform ivec3 uTexelBase;
+uniform int uLampTable;
 uniform vec3 uBoxMin;
 uniform vec3 uBoxMax;
 uniform vec3 uWorldOrigin;
@@ -54,11 +57,64 @@ const vec3 DYE_COLORS[16] = vec3[16](
     vec3(0.1137, 0.1137, 0.1294)  // 15 black     #1D1D21
 );
 
-/** 1 字节体素编码取回（R8 存储，不用整型采样器）。 */
-int sampleVoxel(ivec3 local) {
-    ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
+int readRG16(ivec3 texel) {
     vec2 rg = texelFetch(uVoxelTex, texel, 0).rg;
     return int(floor(rg.r * 255.0 + 0.5)) + (int(floor(rg.g * 255.0 + 0.5)) << 8);
+}
+
+// Off-window lamps use a 32-cubed section table in the first 32 slices.
+// The CPU publishes the table only after all referenced pages are resident.
+int sampleVoxel(ivec3 local, inout ivec3 page, inout int slot) {
+    if (uLampTable < 0) {
+        ivec3 texel = (local + uTexelBase) & VOXEL_MASK;
+        if (uSkipEmptySections != 0) {
+            ivec3 section = local >> 4;
+            if (any(notEqual(section, page))) {
+                page = section;
+                slot = texelFetch(uEmptySections, texel >> 4, 0).r > 0.5 ? 0 : -1;
+            }
+            if (slot == 0) return 0;
+        }
+        return readRG16(texel);
+    }
+    // DDA traverses many cells in one section. Look up its page only on entry.
+    ivec3 section = local >> 4;
+    if (any(notEqual(section, page))) {
+        ivec3 table = ivec3(uLampTable & 7, uLampTable >> 3, 0) * 32;
+        page = section;
+        slot = readRG16(table + section);
+    }
+    if (slot == 0) return 0;
+    ivec3 base = ivec3(slot & 15, (slot >> 4) & 15, slot >> 8) * 16;
+    return readRG16(base + (local & 15));
+}
+
+// Skip only unit faces strictly inside the known-empty section. The original
+// DDA still crosses the exit face and sees glass or water on the other side.
+// Keep the same crossing budget and let the fine step handle near ties.
+vec3 faceTimes(ivec3 cell, ivec3 faceOffset, vec3 origin, vec3 invDir) {
+    return (vec3(cell + faceOffset) - origin) * invDir;
+}
+
+int skipAirFaces(inout ivec3 cell, inout float t, inout vec3 tMax,
+                 vec3 origin, vec3 invDir, vec3 delta, ivec3 stepDir,
+                 ivec3 faceOffset) {
+    ivec3 within = cell & 15;
+    ivec3 inside = ivec3(stepDir.x > 0 ? 15 - within.x : within.x,
+                        stepDir.y > 0 ? 15 - within.y : within.y,
+                        stepDir.z > 0 ? 15 - within.z : within.z);
+    vec3 tExit = tMax + vec3(inside) * delta;
+    float before = min(tExit.x, min(tExit.y, tExit.z)) - 0.006;
+    ivec3 steps = ivec3(clamp(floor((vec3(before) - tMax) / delta) + 1.0,
+                            vec3(0.0), vec3(inside)));
+    int count = steps.x + steps.y + steps.z;
+    if (count < 3) return 0;
+    cell += steps * stepDir;
+    vec3 last = mix(vec3(-1e20), faceTimes(cell - stepDir, faceOffset, origin, invDir),
+                    greaterThan(steps, ivec3(0)));
+    t = max(last.x, max(last.y, last.z));
+    tMax = faceTimes(cell, faceOffset, origin, invDir);
+    return count;
 }
 
 /**
@@ -217,19 +273,13 @@ void main() {
     ivec3 boxMin = ivec3(floor(uBoxMin + vec3(1.0e-3)));
     ivec3 boxMax = ivec3(ceil(uBoxMax - vec3(1.0e-3)));
     float tStart = tEnter + 1.0e-4;
-    vec3 rayPos = rayOriginWorld + dir * tStart;
-    ivec3 cell = clamp(ivec3(floor(rayPos)), boxMin, boxMax - ivec3(1));
+    float t = tStart;
+    ivec3 cell = clamp(ivec3(floor(rayOriginWorld + dir * t)), boxMin, boxMax - ivec3(1));
 
     ivec3 stepDir = ivec3(dir.x >= 0.0 ? 1 : -1, dir.y >= 0.0 ? 1 : -1, dir.z >= 0.0 ? 1 : -1);
     vec3 delta = abs(invDir);
-    vec3 boundary = vec3(
-        dir.x >= 0.0 ? float(cell.x + 1) : float(cell.x),
-        dir.y >= 0.0 ? float(cell.y + 1) : float(cell.y),
-        dir.z >= 0.0 ? float(cell.z + 1) : float(cell.z));
-    vec3 tMax = vec3(
-        (boundary.x - rayPos.x) / safeDir.x,
-        (boundary.y - rayPos.y) / safeDir.y,
-        (boundary.z - rayPos.z) / safeDir.z);
+    ivec3 faceOffset = max(stepDir, ivec3(0));
+    vec3 tMax = faceTimes(cell, faceOffset, rayOriginWorld, invDir);
 
     float cut = uConeLen;
     float primaryShare = 1.0;
@@ -244,8 +294,18 @@ void main() {
 
     // The initial cell is clamped, and every nextCell is bounds checked
     // before fetching it. Reuse the exact interface sample on the next step.
-    int code = sampleVoxel(cell);
-    for (int i = 0; i < 260; i++) {
+    ivec3 page = ivec3(-1);
+    int slot = 0;
+    int code = sampleVoxel(cell, page, slot);
+    ivec3 skipped = ivec3(-1);
+    int stepLimit = uLampTable < 0 ? 260 : 448;
+    for (int i = 0; i < stepLimit; i++) {
+        if (uSkipEmptySections != 0 && slot == 0 && any(notEqual(page, skipped))) {
+            skipped = page;
+            i += skipAirFaces(cell, t, tMax, rayOriginWorld, invDir, delta, stepDir, faceOffset);
+            if (i >= stepLimit) break;
+        }
+        vec3 rayPos = rayOriginWorld + dir * t;
         vec3 relPos = rayPos - uWorldOrigin;
         float axialPos = uAxialOrigin + dot(relPos, uAxis);
         if (axialPos > uConeLen + 0.5) {
@@ -256,7 +316,7 @@ void main() {
             cut = axialPos;
             break;
         }
-        float tNextCell = min(tMax.x, min(tMax.y, tMax.z));
+        float tNextCell = max(0.0, min(tMax.x, min(tMax.y, tMax.z)) - t);
         if (code >= 20) {
             float subHit = intersectMicroVoxels(code, cell, rayPos, dir, invDir, tNextCell);
             if (subHit >= 0.0) {
@@ -313,8 +373,8 @@ void main() {
         if (any(lessThan(nextCell, boxMin)) || any(greaterThanEqual(nextCell, boxMax))) {
             break;
         }
-        vec3 boundaryPos = rayPos + dir * tStep;
-        int nextCode = sampleVoxel(nextCell);
+        vec3 boundaryPos = rayOriginWorld + dir * tStep;
+        int nextCode = sampleVoxel(nextCell, page, slot);
 
         // Share near-normal glass transmission with OpticalRayTracer. Water and
         // non-parallel exits still terminate the straight path at the interface.
@@ -365,15 +425,8 @@ void main() {
 
         code = nextCode;
         cell = nextCell;
-        rayPos = boundaryPos;
-        tMax -= vec3(tStep);
-        if (axis == 0) {
-            tMax.x += delta.x;
-        } else if (axis == 1) {
-            tMax.y += delta.y;
-        } else {
-            tMax.z += delta.z;
-        }
+        t = tStep;
+        tMax[axis] = (float(cell[axis] + faceOffset[axis]) - rayOriginWorld[axis]) * invDir[axis];
     }
 
     // v1.11.0: true 3D articulated entity model light-space shadow map.

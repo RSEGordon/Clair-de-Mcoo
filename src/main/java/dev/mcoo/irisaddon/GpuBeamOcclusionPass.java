@@ -75,6 +75,7 @@ public final class GpuBeamOcclusionPass {
         final Target target;
         final AABB bounds;
         long generation;
+        long volumeVersion;
         int frame;
         Entry(Target target, long generation, AABB bounds, int frame) {
             this.target = target;
@@ -87,15 +88,60 @@ public final class GpuBeamOcclusionPass {
     private final java.util.LinkedHashSet<Key> recent = new java.util.LinkedHashSet<>();
     private Target scratch;
     private long hits, draws;
+    private static final boolean BENCH_LOG = Boolean.getBoolean("mcoo.irisaddon.benchLog");
+    private long statsStart;
+    private long nearGpu, farGpu, cpuForced, gpuUnavailable, waitingSection, waitingPages, bakeFailure, offscreen;
+    private boolean reusedMap;
+
+    void recordOffscreen() {
+        if (BENCH_LOG) offscreen++;
+    }
+
+    boolean reusedMap() { return reusedMap; }
+
+    void recordLamp(boolean bound, boolean paged, boolean eligible, boolean inWindow, boolean covered) {
+        if (!BENCH_LOG) return;
+        if (bound) {
+            if (paged) farGpu++;
+            else nearGpu++;
+        } else if (!IrisAddonConfig.beamOcclusionGpu()) cpuForced++;
+        else if (!eligible) gpuUnavailable++;
+        else if (covered || paged) bakeFailure++;
+        else if (inWindow) waitingSection++;
+        else waitingPages++;
+    }
+
+    // A light with no secondary rays never reaches the dynamic optics logger.
+    void reportRoutes() {
+        if (!BENCH_LOG) return;
+        long now = System.nanoTime();
+        if (statsStart == 0) statsStart = now;
+        if (now - statsStart < 2_000_000_000L) return;
+        LOGGER.info("[OCCLUSION] gpuNear={} gpuFar={} cpuForced={} gpuUnavailable={} cpuPendingSection={} cpuPendingPages={} cpuBakeFailure={} offscreen={}",
+                nearGpu, farGpu, cpuForced, gpuUnavailable, waitingSection, waitingPages, bakeFailure, offscreen);
+        nearGpu = farGpu = cpuForced = gpuUnavailable = waitingSection = waitingPages = bakeFailure = 0;
+        offscreen = 0;
+        statsStart = now;
+    }
+
     private static final boolean FULL_COLOR = Boolean.getBoolean("mcoo.irisaddon.fullColor32");
     private static final boolean NO_CACHE = Boolean.getBoolean("mcoo.irisaddon.noMapCache");
+    private final boolean skipEmptySections;
+
+    public GpuBeamOcclusionPass() {
+        this(!Boolean.getBoolean("mcoo.irisaddon.noEmptySectionSkip"));
+    }
+
+    GpuBeamOcclusionPass(boolean skipEmptySections) {
+        this.skipEmptySections = skipEmptySections;
+    }
 
     private void select(Target target) {
         framebuffer = target.fbo();
         textures = target.ids();
     }
 
-    private boolean selectMap(VolumetricBeam beam, GpuVoxelGrid grid, boolean eligible) {
+    private boolean selectMap(VolumetricBeam beam, GpuVoxelGrid grid, boolean eligible, long version) {
         if (scratch == null) scratch = new Target(framebuffer, textures);
         select(scratch);
         if (!eligible || NO_CACHE) return false;
@@ -103,7 +149,8 @@ public final class GpuBeamOcclusionPass {
         Entry entry = maps.get(key);
         long gen = grid.modificationGeneration();
         int frame = VolumetricBeamCollector.frame();
-        if (entry != null && grid.unchanged(entry.generation, entry.bounds)) {
+        if (entry != null && entry.volumeVersion == version
+                && (version != 0 || grid.unchanged(entry.generation, entry.bounds))) {
             select(entry.target);
             entry.generation = gen;
             entry.frame = frame;
@@ -139,7 +186,9 @@ public final class GpuBeamOcclusionPass {
         }
         select(target);
         double extra = (Math.max(1, beam.aspectY()) * 1.04 - 1) * beam.coneLength() * beam.tanHalf();
-        maps.put(key, new Entry(target, gen, BeamEntityOccluder.coneBounds(beam).inflate(extra + 2), frame));
+        Entry next = new Entry(target, gen, BeamEntityOccluder.coneBounds(beam).inflate(extra + 2), frame);
+        next.volumeVersion = version;
+        maps.put(key, next);
         return false;
     }
 
@@ -158,6 +207,7 @@ public final class GpuBeamOcclusionPass {
     private int uniformShapePalette = -1;
     private int uniformTexelBase = -1;
     private int uniformBoxMin = -1;
+    private int uniformLampTable = -1;
     private int uniformBoxMax = -1;
     private int uniformWorldOrigin = -1;
     private int uniformAxis = -1;
@@ -174,7 +224,7 @@ public final class GpuBeamOcclusionPass {
     private int uniformEntityCount = -1;
     private final int[] uniformEntityMin = new int[BeamEntityOccluder.MAX_ENTITIES];
     private final int[] uniformEntityMax = new int[BeamEntityOccluder.MAX_ENTITIES];
-    private int uniformEntityShadowTex = -1;
+    private int uniformEntityShadowTex = -1, uniformEmptySections = -1, uniformSkipEmptySections = -1;
     private int uniformHasEntityShadow = -1;
 
     /**
@@ -199,6 +249,9 @@ public final class GpuBeamOcclusionPass {
                 uniformShapePalette = GlStateManager._glGetUniformLocation(program, "uShapePalette");
                 uniformTexelBase = GlStateManager._glGetUniformLocation(program, "uTexelBase");
                 uniformBoxMin = GlStateManager._glGetUniformLocation(program, "uBoxMin");
+                uniformLampTable = GlStateManager._glGetUniformLocation(program, "uLampTable");
+                uniformEmptySections = GlStateManager._glGetUniformLocation(program, "uEmptySections");
+                uniformSkipEmptySections = GlStateManager._glGetUniformLocation(program, "uSkipEmptySections");
                 uniformBoxMax = GlStateManager._glGetUniformLocation(program, "uBoxMax");
                 uniformWorldOrigin = GlStateManager._glGetUniformLocation(program, "uWorldOrigin");
                 uniformAxis = GlStateManager._glGetUniformLocation(program, "uAxis");
@@ -222,6 +275,7 @@ public final class GpuBeamOcclusionPass {
                             program, "uEntityMax[" + i + "]");
                 }
                 if (program <= 0 || uniformVoxelTex < 0 || uniformShapePalette < 0 || uniformTexelBase < 0 || uniformBoxMin < 0
+                        || uniformLampTable < 0 || uniformEmptySections < 0 || uniformSkipEmptySections < 0
                         || uniformBoxMax < 0 || uniformWorldOrigin < 0 || uniformAxis < 0
                         || uniformSide < 0 || uniformSide2 < 0 || uniformAspectY < 0 || uniformParallelRadius < 0 || uniformTanHalf < 0
                         || uniformConeLen < 0 || uniformAxialOrigin < 0 || uniformRefractionEnabled < 0
@@ -317,19 +371,29 @@ public final class GpuBeamOcclusionPass {
      */
     public boolean bake(VolumetricBeam beam, GpuVoxelGrid grid,
                         int entityShadowTexture, boolean allowEntityBoxFallback) {
+        return bake(beam, grid, entityShadowTexture, allowEntityBoxFallback, null);
+    }
+
+    boolean bake(VolumetricBeam beam, GpuVoxelGrid grid, int entityShadowTexture,
+                 boolean allowEntityBoxFallback, LampVoxelPages.Volume volume) {
+        reusedMap = false;
         if (beam == null || grid == null || !grid.isReady()) {
             return false;
         }
         // 灯口在 GPU 3D 体素滑窗外（例如水平 >120 格、高空俯视地面机场，或所在区块段尚未上传完）时返回 false，
         // 让调用方无缝回落到覆盖更远的 CPU ConeOcclusion2D，避免突然丢失染色与遮挡！
-        if (!grid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
+        if (volume == null && !grid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
             return false;
         }
         if (!ensureInitialized(IrisAddonConfig.beamGridSize())) {
             return false;
         }
         try {
-            if (selectMap(beam, grid, entityShadowTexture <= 0 && !allowEntityBoxFallback)) return true;
+            if (selectMap(beam, grid, entityShadowTexture <= 0 && !allowEntityBoxFallback,
+                    volume == null ? 0 : volume.version)) {
+                reusedMap = true;
+                return true;
+            }
             draws++;
             long started = System.nanoTime();
             Vector3f axis = new Vector3f(beam.axis()).normalize();
@@ -343,18 +407,23 @@ public final class GpuBeamOcclusionPass {
             }
             float coneLen = beam.coneLength();
             float axialOrigin = -beam.startOffset();
-            float originX = (float) (beam.originX() - grid.minBlockX());
-            float originY = (float) (beam.originY() - grid.minBlockY());
-            float originZ = (float) (beam.originZ() - grid.minBlockZ());
-            float boxMaxX = grid.maxBlockX() - grid.minBlockX() + 1;
-            float boxMaxY = grid.maxBlockY() - grid.minBlockY() + 1;
-            float boxMaxZ = grid.maxBlockZ() - grid.minBlockZ() + 1;
+            int minX = volume == null ? grid.minBlockX() : volume.x * 16;
+            int minY = volume == null ? grid.minBlockY() : volume.y * 16;
+            int minZ = volume == null ? grid.minBlockZ() : volume.z * 16;
+            float originX = (float) (beam.originX() - minX);
+            float originY = (float) (beam.originY() - minY);
+            float originZ = (float) (beam.originZ() - minZ);
+            float boxMaxX = volume == null ? grid.maxBlockX() - minX + 1 : volume.nx * 16;
+            float boxMaxY = volume == null ? grid.maxBlockY() - minY + 1 : volume.ny * 16;
+            float boxMaxZ = volume == null ? grid.maxBlockZ() - minZ + 1 : volume.nz * 16;
 
             int previousFramebuffer = GlStateManager._getInteger(GL30.GL_FRAMEBUFFER_BINDING);
             int[] viewport = new int[4];
             GL11.glGetIntegerv(GL11.GL_VIEWPORT, viewport);
             int previousProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
             int previousVao = GlStateManager._getInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+            int emptyTexture = volume == null && skipEmptySections ? grid.emptySections.texture() : 0;
+            int previousEmpty = 0;
             Minecraft minecraft = Minecraft.getInstance();
             boolean hasEntityShadow = entityShadowTexture > 0;
             List<AABB> entityBoxes = (!hasEntityShadow && allowEntityBoxFallback && minecraft != null)
@@ -372,6 +441,9 @@ public final class GpuBeamOcclusionPass {
 
                 GlStateManager._glUseProgram(program);
                 GL20.glUniform1i(uniformVoxelTex, grid.textureUnit());
+                GL20.glUniform1i(uniformLampTable, volume == null ? -1 : volume.table);
+                GL20.glUniform1i(uniformEmptySections, EmptyVoxelSections.UNIT);
+                GL20.glUniform1i(uniformSkipEmptySections, skipEmptySections && (volume != null || emptyTexture > 0) ? 1 : 0);
                 GL20.glUniform1i(uniformShapePalette, grid.shapePaletteUnit());
                 GL20.glUniform3i(uniformTexelBase,
                         grid.texelBaseX(), grid.texelBaseY(), grid.texelBaseZ());
@@ -392,9 +464,9 @@ public final class GpuBeamOcclusionPass {
                 if (clipPlane != null) {
                     // Shader ray coordinates are relative to the voxel window's min corner;
                     // shift the world plane constant into that local frame.
-                    float clipW = (float) (clipPlane.x * grid.minBlockX()
-                            + clipPlane.y * grid.minBlockY()
-                            + clipPlane.z * grid.minBlockZ() + clipPlane.w);
+                    float clipW = (float) (clipPlane.x * minX
+                            + clipPlane.y * minY
+                            + clipPlane.z * minZ + clipPlane.w);
                     GL20.glUniform1i(uniformHasClipPlane, 1);
                     GL20.glUniform4f(uniformClipPlaneWorld,
                             clipPlane.x, clipPlane.y, clipPlane.z, clipW);
@@ -418,7 +490,12 @@ public final class GpuBeamOcclusionPass {
                 }
 
                 GlStateManager._activeTexture(GL13.GL_TEXTURE0 + grid.textureUnit());
-                GL11.glBindTexture(GL12.GL_TEXTURE_3D, grid.textureId());
+                GL11.glBindTexture(GL12.GL_TEXTURE_3D, volume == null ? grid.textureId() : grid.lampPages.texture());
+                if (emptyTexture > 0) {
+                    GlStateManager._activeTexture(GL13.GL_TEXTURE0 + EmptyVoxelSections.UNIT);
+                    previousEmpty = GL11.glGetInteger(GL12.GL_TEXTURE_BINDING_3D);
+                    GL11.glBindTexture(GL12.GL_TEXTURE_3D, emptyTexture);
+                }
                 if (hasEntityShadow) {
                     GlStateManager._activeTexture(GL13.GL_TEXTURE0 + EntityModelShadowPass.TEXTURE_UNIT);
                     GlStateManager._bindTexture(0);
@@ -430,6 +507,10 @@ public final class GpuBeamOcclusionPass {
                 GlStateManager._glBindVertexArray(vao);
                 GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
             } finally {
+                if (emptyTexture > 0) {
+                    GlStateManager._activeTexture(GL13.GL_TEXTURE0 + EmptyVoxelSections.UNIT);
+                    GL11.glBindTexture(GL12.GL_TEXTURE_3D, previousEmpty);
+                }
                 GlStateManager._activeTexture(GL13.GL_TEXTURE0 + EntityModelShadowPass.TEXTURE_UNIT);
                 GlStateManager._bindTexture(0);
                 GlStateManager._activeTexture(GL13.GL_TEXTURE0 + grid.shapePaletteUnit());

@@ -128,6 +128,8 @@ public final class VolumetricBeamRenderer {
                     .thenComparingDouble(VolumetricBeam::range)
                     .thenComparingDouble(VolumetricBeam::angleDeg));
     private final java.util.ArrayList<VolumetricBeam> batch = new java.util.ArrayList<>();
+    private final BeamFrustum beamFrustum = new BeamFrustum();
+    private static final boolean NO_BEAM_FRUSTUM = Boolean.getBoolean("mcoo.irisaddon.noBeamFrustum");
     private long lastOpticalError;
     private final DynamicOpticalRayPass dynamicOptics = new DynamicOpticalRayPass();
 
@@ -518,46 +520,69 @@ public final class VolumetricBeamRenderer {
                 }
             }
             int drawCount = batch.size();
+            beamFrustum.set(viewProjection);
             for (int i = 0; i < drawCount; i++) {
                 VolumetricBeam beam = batch.get(i);
                 if (beam == null) {
                     continue;
                 }
+                boolean direct = NO_BEAM_FRUSTUM || beam.isLaser() || inView(beam, eye, farPlane);
+                if (!direct) gpuOcclusion.recordOffscreen();
+                // Offscreen cones can still reflect into the viewport. Leave all
+                // sources in the batch for the independent secondary tracer.
+                if (!direct && mirror <= 0) continue;
                 boolean mapBound = false;
-                if (gpuMode && !gpuOcclusion.failed() && laserOptics.shaft(beam) == null
-                        && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ())) {
+                var pos = VolumetricBeamCollector.lampPosition(beam);
+                boolean eligible = gpuMode && !gpuOcclusion.failed() && laserOptics.shaft(beam) == null;
+                boolean covered = eligible && voxelGrid.coversForBake(beam.originX(), beam.originY(), beam.originZ());
+                LampVoxelPages.Volume volume = null;
+                boolean inWindow = covered || (eligible && pos != null
+                        && voxelGrid.inBakeWindow(beam.originX(), beam.originY(), beam.originZ()));
+                if (eligible && !covered && pos != null) {
+                    if (inWindow) {
+                        voxelGrid.prioritizeLamp(beam);
+                    } else {
+                        volume = voxelGrid.lampPages.request(pos, beam);
+                    }
+                }
+                if (covered || volume != null) {
                     int entityShadowStatus = EntityModelShadowPass.SHADOW_NONE;
+                    boolean entityTouchedGpu = false;
                     if (IrisAddonConfig.beamEntityOcclusionEnabled()) {
                         entityShadowStatus = entityShadowPass.bakeForBeam(beam, minecraft.level);
+                        entityTouchedGpu = entityShadowPass.touchedGpu();
                     }
                     int entityShadowTexture = entityShadowStatus == EntityModelShadowPass.SHADOW_TEXTURE
                             ? entityShadowPass.textureId() : 0;
                     boolean allowEntityBoxFallback =
                             entityShadowStatus == EntityModelShadowPass.SHADOW_FAILED;
                     mapBound = gpuOcclusion.bake(beam, voxelGrid, entityShadowTexture,
-                            allowEntityBoxFallback);
+                            allowEntityBoxFallback, volume);
                     // The bake pass rebinds FBO / program / VAO and disables cull, blend
                     // and depth: restore everything the cone draw relies on (also after a
                     // failed bake, which may have touched GL state already).
-                    IrisPipelineAccess.forceBindFramebuffer(beamTarget);
-                    GlStateManager._viewport(0, 0, width, height);
-                    GlStateManager._glUseProgram(pass.id);
-                    GlStateManager._glBindVertexArray(vao);
-                    beginBeamState();
+                    boolean restoreGpu = !gpuOcclusion.reusedMap() || entityTouchedGpu;
+                    if (restoreGpu) {
+                        IrisPipelineAccess.forceBindFramebuffer(beamTarget);
+                        GlStateManager._viewport(0, 0, width, height);
+                        GlStateManager._glUseProgram(pass.id);
+                        GlStateManager._glBindVertexArray(vao);
+                        beginBeamState();
+                    }
                     if (mapBound) {
                         bindTextureUnit(GL13.GL_TEXTURE1, gpuOcclusion.cutTexture());
                         bindTextureUnit(GL13.GL_TEXTURE2, gpuOcclusion.color1Texture());
                         bindTextureUnit(GL13.GL_TEXTURE3, gpuOcclusion.color2Texture());
                     }
-                    if (voxelReady) {
+                    if (voxelReady && restoreGpu) {
                         GlStateManager._activeTexture(GL13.GL_TEXTURE5);
                         GL11.glBindTexture(GL12.GL_TEXTURE_3D, voxelGrid.textureId());
                         GlStateManager._activeTexture(GL13.GL_TEXTURE0);
                     }
                 }
+                if (pos != null) gpuOcclusion.recordLamp(mapBound, volume != null, eligible, inWindow, covered);
                 // Decide after voxel sync and the actual bake, not at collection time.
                 if (!mapBound) {
-                    var pos = VolumetricBeamCollector.lampPosition(beam);
                     if (pos != null) {
                         var grid = ConeOcclusion2D.forLamp(minecraft, pos, beam);
                         if (grid == null || occlusionSize % grid.size() != 0) {
@@ -568,9 +593,9 @@ public final class VolumetricBeamRenderer {
                         mapBound = true;
                     }
                 }
-                if (drawBeam(pass, beam, eye, farPlane, mapBound, null)) {
-                    drawnBeams++;
-                    if (laserBloom && beam.isLaser()) {
+                if (drawBeam(pass, beam, eye, farPlane, mapBound, null, direct)) {
+                    if (direct) drawnBeams++;
+                    if (direct && laserBloom && beam.isLaser()) {
                         seedBeamBloom(pass, renderTargets, beamTarget, width, height, LASER_VERTICES,
                                 LASER_BLOOM_GAIN * IrisAddonConfig.bloomStrength() * IrisAddonConfig.laserHaloStrength());
                     }
@@ -590,6 +615,7 @@ public final class VolumetricBeamRenderer {
                 }
             }
             // No secondary probe, material lookup or trace may interrupt primary draws.
+            gpuOcclusion.reportRoutes();
             dynamicOptics.beginFrame(primaryCount + editorLights.size());
             dynamicOptics.mapStats = gpuOcclusion;
 
@@ -636,7 +662,7 @@ public final class VolumetricBeamRenderer {
                 GL20.glUniform4f(pass.uniformEmitter,light.kind().ordinal()+1,light.width()*.5f,light.height()*.5f,light.waterDrop());
                 GL20.glUniform4f(pass.uniformPhotometry,light.volume(),light.shadow(),light.softness(),light.samples());
                 GL20.glUniform1i(pass.uniformBoundary,clip ? 1 : 0);
-                if (!drawBeam(pass, light.beam(),eye,farPlane,shadow,light)) continue;
+                if (!drawBeam(pass, light.beam(),eye,farPlane,shadow,light,true)) continue;
                 drawnBeams++;
                 if (editorBloom && light.volume() > 0)
                     seedBeamBloom(pass, renderTargets,beamTarget,width,height,3,.15f * IrisAddonConfig.bloomStrength());
@@ -830,8 +856,19 @@ public final class VolumetricBeamRenderer {
         GL20.glUniform4f(uniform, (float)normal.x, (float)normal.y, (float)normal.z, (float)normal.dot(offset));
     }
 
-    /** Draw a fixture mesh or an analytic editor emitter with the current shadow map. */
-    private boolean drawBeam(BeamProgram pass, VolumetricBeam beam, Vec3 eye, float farPlane, boolean mapBound, EditorOptics.Emitter light) {
+    private boolean inView(VolumetricBeam beam, Vec3 eye, float farPlane) {
+        var axis = beam.axis();
+        double inv = 1.0 / Math.sqrt((double)axis.x*axis.x + (double)axis.y*axis.y + (double)axis.z*axis.z);
+        double dx = axis.x*inv, dy = axis.y*inv, dz = axis.z*inv;
+        double length = Math.max(MIN_RENDER_LENGTH, Math.min(beam.coneLength(), farPlane * FAR_PLANE_MARGIN));
+        return beamFrustum.intersects(beam.originX()-eye.x + beam.startOffset()*dx,
+                beam.originY()-eye.y + beam.startOffset()*dy, beam.originZ()-eye.z + beam.startOffset()*dz,
+                dx, dy, dz, length, length * beam.tanHalf() * Math.max(1.0, beam.aspectY()));
+    }
+
+    /** Prepare fixture uniforms and optionally draw the primary mesh. */
+    private boolean drawBeam(BeamProgram pass, VolumetricBeam beam, Vec3 eye, float farPlane,
+                             boolean mapBound, EditorOptics.Emitter light, boolean direct) {
         float brightness = beam.brightness();
         if (!(brightness > 0.0F) || Float.isNaN(brightness)) {
             return false;
@@ -937,9 +974,11 @@ public final class VolumetricBeamRenderer {
             }
         }
 
-        int vertices = light != null ? 3 : beam.isLaser() ? LASER_VERTICES : CONE_VERTEX_COUNT;
-        GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, vertices);
-        HdrLightCapture.replay(pass.uniformHdrCapture, vertices);
+        if (direct) {
+            int vertices = light != null ? 3 : beam.isLaser() ? LASER_VERTICES : CONE_VERTEX_COUNT;
+            GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, vertices);
+            HdrLightCapture.replay(pass.uniformHdrCapture, vertices);
+        }
         return true;
     }
 

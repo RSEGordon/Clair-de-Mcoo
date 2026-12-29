@@ -259,12 +259,18 @@ public final class EntityModelShadowPass {
      * {@link #SHADOW_TEXTURE} when {@link #textureId()} is ready, or
      * {@link #SHADOW_FAILED} so the caller can fall back to AABB boxes.
      */
+    private boolean touchedGpu;
+
+    boolean touchedGpu() { return touchedGpu; }
+
     public int bakeForBeam(VolumetricBeam beam, ClientLevel level) {
+        touchedGpu = false;
         if (beam == null || level == null || !IrisAddonConfig.beamEntityOcclusionEnabled()) {
             return SHADOW_NONE;
         }
         if (!frameActive) {
             // Defensive: normally VolumetricBeamRenderer calls beginFrame() once per frame.
+            touchedGpu = true;
             beginFrame(Minecraft.getInstance(), level, BeamEntityOccluder.currentPartialTick());
         }
         List<Entity> entities;
@@ -276,6 +282,7 @@ public final class EntityModelShadowPass {
         if (entities.isEmpty()) {
             return SHADOW_NONE;
         }
+        touchedGpu = true;
         try {
             long started = System.nanoTime();
             if (!ensureInitialized()) {
@@ -409,10 +416,17 @@ public final class EntityModelShadowPass {
                                     double dx, double dy, double dz,
                                     double maxDist, int ignoreRootEntityId,
                                     Vector3f outNormal) {
+        return intersectSnapshot(entityTriangles.values(), ox, oy, oz, dx, dy, dz, maxDist, ignoreRootEntityId, outNormal);
+    }
+
+    // A multi-tick disk retains its own pose, even when another lamp starts capture.
+    static double intersectSnapshot(Collection<EntityTriangles> triangles, double ox, double oy, double oz,
+                                    double dx, double dy, double dz, double maxDist,
+                                    int ignoreRootEntityId, Vector3f outNormal) {
         if (outNormal != null) {
             outNormal.set(0.0f, 0.0f, 0.0f);
         }
-        if (entityTriangles.isEmpty() || !(maxDist > 0.0)
+        if (triangles.isEmpty() || !(maxDist > 0.0)
                 || !Double.isFinite(ox) || !Double.isFinite(oy) || !Double.isFinite(oz)
                 || !Double.isFinite(dx) || !Double.isFinite(dy) || !Double.isFinite(dz)) {
             return Double.POSITIVE_INFINITY;
@@ -422,7 +436,7 @@ public final class EntityModelShadowPass {
         double bestNx = 0.0;
         double bestNy = 0.0;
         double bestNz = 0.0;
-        for (EntityTriangles entity : entityTriangles.values()) {
+        for (EntityTriangles entity : triangles) {
             if (ignoreRootEntityId >= 0 && entity.rootEntityId() == ignoreRootEntityId) {
                 continue;
             }
@@ -502,7 +516,7 @@ public final class EntityModelShadowPass {
         return best;
     }
 
-    private static boolean rayHitsAabb(AABB box, double ox, double oy, double oz,
+    static boolean rayHitsAabb(AABB box, double ox, double oy, double oz,
                                        double dx, double dy, double dz, double maxDist) {
         double tMin = 0.0;
         double tMax = maxDist;

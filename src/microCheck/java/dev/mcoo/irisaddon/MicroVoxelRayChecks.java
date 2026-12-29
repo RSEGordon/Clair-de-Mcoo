@@ -60,8 +60,61 @@ public final class MicroVoxelRayChecks {
         System.out.println("Laser aperture and critical angles passed");
     }
 
+    private static void checkLampSections() {
+        var random = new java.util.Random(605);
+        int probes = 0;
+        for (int fixture = 0; fixture < 200; fixture++) {
+            double x = random.nextDouble(-2e6, 2e6), y = random.nextDouble(-64, 320);
+            double z = random.nextDouble(-2e6, 2e6);
+            double yaw = random.nextDouble(2 * Math.PI);
+            double pitch = fixture % 10 == 0 ? Math.PI / 2 : random.nextDouble(-1.57, 1.57);
+            double dx = Math.cos(yaw)*Math.cos(pitch), dy = Math.sin(pitch), dz = Math.sin(yaw)*Math.cos(pitch);
+            double range = random.nextDouble(10, 200);
+            double mouth = fixture % 4 == 0 ? .03125 : .25;
+            double slope = fixture % 4 == 0 ? 0 : Math.tan(random.nextDouble(.13, .525));
+            var mask = new BeamSectionMask(x, y, z, dx, dy, dz, range, mouth*1.04, slope*1.04);
+            for (int i = 0; i < 1024; i++) {
+                double t = i % 4 == 0 ? range : random.nextDouble(range);
+                double r = (mouth + slope*t) * (i % 3 == 0 ? 1.04 : random.nextDouble(1.04));
+                double angle = random.nextDouble(2 * Math.PI);
+                double u = r*Math.cos(angle), v = r*Math.sin(angle);
+                double px = x + t*dx - u*Math.sin(yaw) - v*dy*Math.cos(yaw);
+                double py = y + t*dy + v*Math.cos(pitch);
+                double pz = z + t*dz + u*Math.cos(yaw) - v*dy*Math.sin(yaw);
+                if (!mask.touches((int)Math.floor(px/16), (int)Math.floor(py/16), (int)Math.floor(pz/16)))
+                    throw new AssertionError("Dropped illuminated section at " + px + "," + py + "," + pz);
+                probes++;
+            }
+        }
+        var thin = new BeamSectionMask(0, 0, 0, 0, 0, -1, 200, .04, 0);
+        if (thin.touches(5, 0, -4) || thin.touches(0, 0, 4) || thin.touches(0, 0, -20))
+            throw new AssertionError("Distant section should be skipped");
+        var aim = new BeamSectionMask(-18.1, 205.8, 129.95, 0, 0, -1, 195, .28, .28).withAimMargin();
+        for (double angle : new double[]{-.074, -.036, 0, .036, .074}) {
+            var turn = new BeamSectionMask(-18.18, 205.81, 129.93, Math.sin(angle), 0,
+                    -Math.cos(angle), 195, .28, .28);
+            if (!aim.covers(turn)) throw new AssertionError("Small lamp movement must reuse the table");
+            for (int i = 0; i <= 195; i++) {
+                double radius = turn.mouth() + i * turn.slope();
+                for (int k = 0; k < 64; k++) {
+                    double theta = Math.PI * k / 32, u = Math.cos(theta) * radius, v = Math.sin(theta) * radius;
+                    double x = turn.ox() + turn.dx() * i + u * Math.cos(angle);
+                    double y = turn.oy() + v;
+                    double z = turn.oz() + turn.dz() * i + u * Math.sin(angle);
+                    if (!aim.touches((int)Math.floor(x/16), (int)Math.floor(y/16), (int)Math.floor(z/16)))
+                        throw new AssertionError("Turning lamp dropped a covered section");
+                }
+            }
+        }
+        if (aim.covers(new BeamSectionMask(-18, 206, 130, .1, 0, -Math.sqrt(.99), 195, .28, .28)))
+            throw new AssertionError("Large movement must invalidate the table");
+        System.out.println("Off-window beam coverage passed " + probes + " points");
+        System.out.println("Turning lamp coverage passed " + (5 * 196 * 64) + " points");
+    }
+
     public static void main(String[] args) throws java.io.IOException {
         SkinCutoutChecks.run();
+        checkLampSections();
         float[] scales = {.5f, 1f, 1.3f};
         float[] diameters = {.12f, .25f, .38f};
         for (int i = 0; i < scales.length; i++) {

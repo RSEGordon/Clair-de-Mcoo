@@ -4,9 +4,11 @@
 
 Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头效果。把一束光打进染色玻璃，颜色会一直落到墙上。在 Flashback 里拉宽面光源，还能看到窗框的影子随之变软。
 
-[**下载最新版**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/latest) · [配置速查](docs/settings.md) · [更新记录](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[**最新版本**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.5) · [配置速查](docs/settings.md) · [更新记录](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![棱镜分光、回放布光与激光反射](docs/images/clair-6.jpg)
+
+**[6.0.5 更新说明](docs/release-6.0.5.md)** · 减少靠近灯阵、远处灯头转动时的卡顿。多盏灯可以共享遮挡数据，光线能跳过整段空气。灯头在身后时，照进画面的光束仍然可见。
 
 **[6.0.4 更新说明](docs/release-6.0.4.md)** · 修复光束扫过玩家时皮肤第二层透明区域留下的遮罩。已验证 3D Skin Layers 的近景立体模型和远景平面模型。GPU 无法生成遮挡图时，灯具会改用 CPU 计算。
 
@@ -22,7 +24,7 @@ Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头�
 
 需要 **Java 25 或更高版本**、**Fabric Loader 0.19.2 或更高版本**，以及适配 Minecraft 26.2 的 Iris 和 Sodium。只装在客户端，服务器无需安装。
 
-1. 从 [Releases](https://github.com/RSEGordon/Clair-de-Mcoo/releases/latest) 下载文件名以 `+mc26.2.jar` 结尾的运行版。
+1. 6.0.5 提供源码，构建方法见下方开发者部分。使用 [已编译的版本](https://github.com/RSEGordon/Clair-de-Mcoo/releases/latest) 时，选择文件名以 `+mc26.2.jar` 结尾的运行版。
 2. 退出游戏，把 JAR 放进当前实例的 `mods/`。升级时移除旧版 Clair 和测试包，保留配置、Mcoo Lights 和 FlyMe 原版文件。
 3. 启动游戏，在 Iris 中选中并启用光影包。关闭光影后，Clair 会停止增强渲染。无需修改光影包。
 

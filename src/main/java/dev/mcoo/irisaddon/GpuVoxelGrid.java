@@ -144,6 +144,8 @@ public final class GpuVoxelGrid {
     private BlockStateModelSet blockStateModelSet;
     private Object lastModelSet;
 
+    final LampVoxelPages lampPages = new LampVoxelPages(this);
+    final EmptyVoxelSections emptySections = new EmptyVoxelSections();
     private final Map<Long, Section> sections = new ConcurrentHashMap<>();
     private final ArrayDeque<Section> queue = new ArrayDeque<>();
     private final List<Section> sortScratch = new ArrayList<>(SECTIONS_X * SECTIONS_Y * SECTIONS_Z);
@@ -294,6 +296,7 @@ public final class GpuVoxelGrid {
     }
 
     private void invalidateModelCache() {
+        lampPages.clear();
         resetGeneration = ++modificationGeneration;
         // Keep pending block edits at the front. Bulk refreshes follow the
         // same distance order as initial uploads instead of hash table order.
@@ -441,6 +444,8 @@ public final class GpuVoxelGrid {
                 rebuildWindow(level, chunkX, chunkZ, sectionY);
             }
             processQueue(level);
+            emptySections.sync();
+            lampPages.sync(level);
             if (shapePaletteDirty && shapePaletteTexture > 0) {
                 uploadShapePalette();
             }
@@ -580,6 +585,7 @@ public final class GpuVoxelGrid {
             if (section.uploaded && hash == AIR_HASH && section.hash == AIR_HASH) continue;
             if (forced || !section.uploaded || hash != section.hash) {
                 if (uploadSection(level, section)) {
+                    emptySections.set(section.texelX(this), section.texelY(this), section.texelZ(this), hash == AIR_HASH);
                     section.hash = hash;
                     section.uploaded = true;
                     uploads++;
@@ -599,17 +605,22 @@ public final class GpuVoxelGrid {
     private long lastAuditTick = Long.MIN_VALUE;
 
     public static void dirtyBlock(ClientLevel world, BlockPos pos) {
+        ConeOcclusion2D.changed(world, pos.getX(), pos.getY(), pos.getZ(), false);
         GpuVoxelGrid g = activeInstance;
         if (g == null || g.level != world) return;
         for (int x = (pos.getX()-1)>>4; x <= (pos.getX()+1)>>4; x++)
             for (int y = (pos.getY()-1)>>4; y <= (pos.getY()+1)>>4; y++)
-                for (int z = (pos.getZ()-1)>>4; z <= (pos.getZ()+1)>>4; z++)
+                for (int z = (pos.getZ()-1)>>4; z <= (pos.getZ()+1)>>4; z++) {
+                    g.lampPages.changed(x, y, z);
                     g.markDirty(x,y,z,true);
+                }
     }
 
     public static void dirtyChunk(ClientLevel world, int x, int z) {
+        ConeOcclusion2D.changed(world, x << 4, 0, z << 4, true);
         GpuVoxelGrid g = activeInstance;
         if (g == null || g.level != world) return;
+        g.lampPages.changed(x, Integer.MIN_VALUE, z);
         for (int y = g.minSectionY; y < g.minSectionY + g.windowSectionCount; y++)
             g.markDirty(x,y,z,false);
     }
@@ -672,30 +683,7 @@ public final class GpuVoxelGrid {
         if (texture <= 0) {
             return false;
         }
-        LevelChunkSection chunkSection = sectionOf(level, section);
-        if (chunkSection == null || chunkSection.hasOnlyAir()) {
-            Arrays.fill(staging, (byte) 0);
-        } else {
-            PalettedContainer<BlockState> states = chunkSection.getStates();
-            int baseX = section.chunkX * SECTION;
-            int baseY = section.sectionY * SECTION;
-            int baseZ = section.chunkZ * SECTION;
-            for (int y = 0; y < SECTION; y++) {
-                for (int z = 0; z < SECTION; z++) {
-                    int row = SECTION * (y + SECTION * z);
-                    for (int x = 0; x < SECTION; x++) {
-                        BlockState state = states.get(x, y, z);
-                        int code = encode(level, state, baseX + x, baseY + y, baseZ + z);
-                        int dst = (row + x) << 1;
-                        staging[dst] = (byte) (code & 0xFF);
-                        staging[dst + 1] = (byte) ((code >>> 8) & 0xFF);
-                    }
-                }
-            }
-        }
-        uploadBuffer.clear();
-        uploadBuffer.put(staging);
-        uploadBuffer.flip();
+        encodeSection(level, sectionOf(level, section), section.chunkX, section.sectionY, section.chunkZ);
         GlStateManager._activeTexture(GL13.GL_TEXTURE0 + TEXTURE_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, texture);
         resetUnpackState();
@@ -718,6 +706,34 @@ public final class GpuVoxelGrid {
         uploadedBytes += SECTION * SECTION * SECTION * 2L;
         recordChange(section);
         return true;
+    }
+
+    // Both GPU paths share the same block encoding and model palette.
+    ByteBuffer encodeSection(ClientLevel level, LevelChunkSection chunkSection, int cx, int cy, int cz) {
+        if (chunkSection == null || chunkSection.hasOnlyAir()) {
+            Arrays.fill(staging, (byte) 0);
+        } else {
+            PalettedContainer<BlockState> states = chunkSection.getStates();
+            int baseX = cx * SECTION;
+            int baseY = cy * SECTION;
+            int baseZ = cz * SECTION;
+            for (int y = 0; y < SECTION; y++) {
+                for (int z = 0; z < SECTION; z++) {
+                    int row = SECTION * (y + SECTION * z);
+                    for (int x = 0; x < SECTION; x++) {
+                        BlockState state = states.get(x, y, z);
+                        int code = encode(level, state, baseX + x, baseY + y, baseZ + z);
+                        int dst = (row + x) << 1;
+                        staging[dst] = (byte) (code & 0xFF);
+                        staging[dst + 1] = (byte) ((code >>> 8) & 0xFF);
+                    }
+                }
+            }
+        }
+        uploadBuffer.clear();
+        uploadBuffer.put(staging);
+        uploadBuffer.flip();
+        return uploadBuffer;
     }
 
     private static BlockStateModelSet resolveBlockStateModelSet() {
@@ -881,7 +897,7 @@ public final class GpuVoxelGrid {
     }
 
     /** Clear any stale pixel-unpack state left by engine/mod uploads (row length/skip rows). */
-    private static void resetUnpackState() {
+    static void resetUnpackState() {
         GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
         GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
         GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
@@ -987,19 +1003,27 @@ public final class GpuVoxelGrid {
      * </ul>
      */
     public boolean coversForBake(double worldX, double worldY, double worldZ) {
+        if (!inBakeWindow(worldX, worldY, worldZ)) return false;
+        Section section = sections.get(sectionKey(floorToInt(worldX) >> 4, floorToInt(worldY) >> 4, floorToInt(worldZ) >> 4));
+        return section != null && section.uploaded;
+    }
+
+    boolean inBakeWindow(double worldX, double worldY, double worldZ) {
         if (!isReady()) {
             return false;
         }
         if (worldX < minBlockX + BAKE_MARGIN || worldX > maxBlockX + 1.0 - BAKE_MARGIN
                 || worldZ < minBlockZ + BAKE_MARGIN || worldZ > maxBlockZ + 1.0 - BAKE_MARGIN
-                || worldY < minBlockY || worldY > maxBlockY + 1.0) {
+                || worldY < minBlockY || worldY >= maxBlockY + 1.0) {
             return false;
         }
-        int cx = floorToInt(worldX) >> 4;
-        int cy = floorToInt(worldY) >> 4;
-        int cz = floorToInt(worldZ) >> 4;
-        Section section = sections.get(sectionKey(cx, cy, cz));
-        return section != null && section.uploaded;
+        return true;
+    }
+
+    void prioritizeLamp(VolumetricBeam beam) {
+        Section section = sections.get(sectionKey(floorToInt(beam.originX()) >> 4,
+                floorToInt(beam.originY()) >> 4, floorToInt(beam.originZ()) >> 4));
+        if (section != null && !section.uploaded) dirty.add(section);
     }
 
     public int textureId() {
@@ -1078,6 +1102,7 @@ public final class GpuVoxelGrid {
     }
 
     private void resetWindow() {
+        lampPages.clear();
         dirty.clear();
         resetGeneration = ++modificationGeneration;
         windowValid = false;
@@ -1103,6 +1128,8 @@ public final class GpuVoxelGrid {
 
     /** 删除 3D 纹理（世界卸载 / 管线销毁 / 客户端退出）。 */
     public void destroy() {
+        lampPages.destroy();
+        emptySections.destroy();
         if (texture > 0) {
             try {
                 GlStateManager._deleteTexture(texture);

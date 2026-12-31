@@ -42,8 +42,22 @@ final class CompatibilityChecks {
         System.out.println("Iris screen, final lens and packed viewport checks passed");
     }
 
+    private static void checkSmoothstepEdges() {
+        // GLSL leaves smoothstep undefined if edge0 >= edge1.
+        var literalEdges = java.util.regex.Pattern.compile(
+                "\\bsmoothstep\\s*\\(\\s*(-?[0-9.]+)\\s*,\\s*(-?[0-9.]+)\\s*,");
+        for (String name : new String[]{"lighting/point.fsh", "beam/volume.fsh", "beam/occlusion.fsh"}) {
+            var match = literalEdges.matcher(ShaderSource.load(name));
+            while (match.find()) {
+                if (Float.parseFloat(match.group(1)) >= Float.parseFloat(match.group(2)))
+                    throw new AssertionError("Unordered smoothstep edges in " + name + " " + match.group());
+            }
+        }
+    }
+
     static void run() throws IOException {
         shaderLayouts();
+        checkSmoothstepEdges();
         float previous = WorldLightFalloff.gain(32);
         if (previous != 1f || WorldLightFalloff.gain(0) != 1f) throw new AssertionError("Nearby lamp gain");
         for (int d=33; d<=WorldLightFalloff.RANGE; d++) {

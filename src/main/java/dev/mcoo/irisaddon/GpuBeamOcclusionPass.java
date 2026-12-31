@@ -21,13 +21,13 @@ import org.slf4j.LoggerFactory;
 /**
  * 纯 OpenGL 3.3 GPU DDA 遮挡 / 染色图烘焙 Pass（Round 2A）。
  *
- * <p>维护一个可复用的 {@code G×G} MRT FBO（{@code G = beam.gridSize}，默认 64，可选
- * 32 / 64 / 128；尺寸变化自动重建），3 个 {@code RGBA32F} 颜色附件：</p>
+ * <p>维护一个可复用的 {@code G×G} MRT FBO（{@code G = 4 * beam.gridSize}），3 个颜色附件：</p>
  * <ul>
  *   <li>{@code color0} ({@code uOccCutTex})：{@code (cut, cross0, cross1, primaryShare)}；</li>
  *   <li>{@code color1} ({@code uOccCol1Tex})：{@code (col1.rgb, splitDepth)}，主光束在此深度后与折射光路分摊能量；</li>
- *   <li>{@code color2} ({@code uOccCol2Tex})：{@code (col2.rgb, 1.0)}。</li>
+ *   <li>{@code color2} ({@code uOccCol2Tex})：{@code (col2.rgb, entityDepth)}。</li>
  * </ul>
+ * <p>实体部分覆盖时，color0.a 编码为 -(2 * 覆盖样本数 + primaryShare)，保留原方块深度。</p>
  *
  * <p>全屏三角形片元着色器对每一条射线执行 <b>Amanatides &amp; Woo 3D 网格 DDA</b>：
  * 从灯口沿 {@code normalize(axis + tanHalf*(ux*side + uy*side2))} 步进
@@ -227,17 +227,16 @@ public final class GpuBeamOcclusionPass {
     private int uniformEntityShadowTex = -1, uniformEmptySections = -1, uniformSkipEmptySections = -1;
     private int uniformHasEntityShadow = -1;
 
-    /**
-     * 确保程序 / FBO / 3 张 RGBA32F 附件就绪；{@code gridSize} 变化时重建附件。
-     */
+    static int mapSize(int gridSize) {
+        int base = gridSize <= 0 ? IrisAddonConfig.DEFAULT_GRID_SIZE : gridSize;
+        return Math.clamp(base * 4, 64, 512);
+    }
+
     public boolean ensureInitialized(int gridSize) {
         if (failed) {
             return false;
         }
-        int baseGrid = gridSize <= 0 ? IrisAddonConfig.DEFAULT_GRID_SIZE : gridSize;
-        // GPU 4× 超采样（默认 64 -> 256×256，128 -> 512×512）：把墙面实体/方块阴影与彩色玻璃
-        // 投影分辨率提升 16 倍，彻底消除低分辨率遮挡图的锯齿台阶，同时显存仅 3~12 MB。
-        int requested = Math.max(64, Math.min(512, baseGrid * 4));
+        int requested = mapSize(gridSize);
         try {
             if (program <= 0) {
                 int vertexShader = GlShaders.compile(GL20.GL_VERTEX_SHADER,

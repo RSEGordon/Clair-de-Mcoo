@@ -144,23 +144,43 @@ float waterFraction(vec3 p, float verticalSpan) {
  * causing blocky staircases and seam glitches on stained-glass edges.
  */
 void evalOccTexel(ivec2 tc, ivec2 maxTc, float axial, float shadowLow, float shadowHigh,
-                  out float vis, out vec3 tint) {
+                  out float vis, out vec3 tint, out float coverage) {
     ivec2 c = clamp(tc, ivec2(0), maxTc);
     vec4 occ = texelFetch(uOccCutTex, c, 0);
     vis = 1.0 - smoothstep(occ.r + shadowLow, occ.r + shadowHigh, axial);
+    // The common case has no filtered edge, split or glass in front of
+    // this sample. Exit before the extra fetches inside the ray marching loop.
+    coverage = vis;
+    tint = vec3(1.0);
+    if (occ.a == 1.0 && axial <= occ.g - 0.18) return;
+    // Only partial entity silhouettes need an extra fetch. Test the entity
+    // and the block independently so that thin items cannot leak light through walls.
+    if (occ.a < 0.0) {
+        float hits = floor(-0.5 * occ.a);
+        occ.a = -occ.a - 2.0 * hits;
+        float z = texelFetch(uOccCol2Tex, c, 0).a;
+        float entityVis = 1.0 - smoothstep(z + shadowLow, z + shadowHigh, axial);
+        vis = mix(vis, min(vis, entityVis), 0.25 * hits);
+        coverage = vis;
+    }
     // Keep full power upstream of the pane. The legacy CPU map always has a=1.
     if (occ.a < 1.0) {
         float split = texelFetch(uOccCol1Tex, c, 0).a;
         vis *= mix(1.0, occ.a, smoothstep(split - 0.18, split + 0.18, axial));
     }
     // Crossing distances are ordered. Only fetch a layer when it contributes.
-    tint = vec3(1.0);
     if (axial <= occ.g - 0.18) return;
     float k0 = smoothstep(occ.g - 0.18, occ.g + 0.18, axial);
     tint = mix(tint, texelFetch(uOccCol1Tex, c, 0).rgb, k0);
     if (axial <= occ.b - 0.18) return;
     float k1 = smoothstep(occ.b - 0.18, occ.b + 0.18, axial);
     tint = mix(tint, texelFetch(uOccCol2Tex, c, 0).rgb, k1);
+}
+
+void evalOccTexel(ivec2 tc, ivec2 maxTc, float axial, float shadowLow, float shadowHigh,
+                  out float vis, out vec3 tint) {
+    float coverage;
+    evalOccTexel(tc, maxTc, axial, shadowLow, shadowHigh, vis, tint, coverage);
 }
 
 /** Post-evaluation 2x2 bilinear filter for volumetric ray-marching samples. */
@@ -261,9 +281,8 @@ vec4 bsplineWeights(float t) {
 }
 
 /**
- * Post-evaluation 4x4 Cubic B-Spline filter for deferred surface projection:
- * completely eliminates grid staircases, jagged corners, and NO_CROSSING snaps
- * on both stained-glass colors and cast shadows on walls/floors.
+ * Filter visibility and stained-glass tint with a 4x4 cubic B-spline after
+ * evaluating each tap's subpixel coverage and depth transitions.
  */
 void sampleOccSmoothSurface(vec2 occUv, float axial, float shadowBias,
                             out float vis, out vec3 tint) {
@@ -280,16 +299,16 @@ void sampleOccSmoothSurface(vec2 occUv, float axial, float shadowBias,
         float wRow = wy[dy + 1];
         for (int dx = -1; dx <= 2; dx++) {
             float w = wRow * wx[dx + 1];
-            float v;
+            float v, coverage;
             vec3 c;
             evalOccTexel(base + ivec2(dx, dy), maxTc, axial,
-                    shadowBias, shadowBias + 1.0, v, c);
-            sumVis += v * w;
-            sumTint += c * w;
+                    shadowBias, shadowBias + 1.0, v, c, coverage);
+            sumVis += coverage * w;
+            sumTint += c * (v * w);
         }
     }
-    vis = sumVis;
-    tint = sumTint;
+    vis = clamp(sumVis, 0.0, 1.0);
+    tint = sumTint / max(sumVis, 1e-6);
 }
 
 // Work in the radial plane to avoid subtracting two large squared distances.
@@ -853,9 +872,9 @@ void main() {
                 spotTint *= rawTint;
             }
             vec3 toLight = -incident;
-            float ndotl = surfaceOk
-                    ? max(0.0, dot(nSurf, toLight))
-                    : (0.45 * shadowVis);
+            // At depth discontinuities use a neutral incidence estimate.
+            // The final resolve already accounts for the visible fraction.
+            float ndotl = surfaceOk ? max(0.0, dot(nSurf, toLight)) : 0.45;
             float edgeStart = clamp(uEdgeSharpness, 0.30, 0.92);
             // A focused centre over a broad feathered spill, independent of the fog rim.
             float focus = exp(-rNormSurf * rNormSurf * mix(4.5, 2.8, edgeStart));
@@ -873,8 +892,8 @@ void main() {
             float distAtten = (1.0 - smoothstep(0.0, 1.0, uSurf))
                     / (1.0 + 0.0016 * trueSurfDist * trueSurfDist);
             if (isPoint()) rimSpot = 1.0;
-            float spotEnergy = ndotl * rimSpot * distAtten * shadowVis * uBrightness;
-            if (laser) spotEnergy = ndotl * rimSpot * shadowVis * uBrightness * 2.0;
+            float spotEnergy = ndotl * rimSpot * distAtten * uBrightness;
+            if (laser) spotEnergy = ndotl * rimSpot * uBrightness * 2.0;
             // ---- animated underwater caustics on riverbeds / sea floors ----
             bool surfInWater = wetPath>0.0 || (uBeamUnderwater != 0)
                     || (sampleWorldVoxel(pSurf + nSurf * 0.15) == 19);
@@ -895,7 +914,9 @@ void main() {
             }
             vec3 spotLight = spotTint * spotEnergy * uSurfaceLightIntensity;
 
-            litDelta = spotResponse(texture(uSceneColor, screenUv).rgb, spotLight, uHdrCapture);
+            // Resolve the lit fraction after highlight rolloff. A high-power
+            // lamp must not turn a partly covered pixel into a fully lit one.
+            litDelta = shadowVis * spotResponse(texture(uSceneColor, screenUv).rgb, spotLight, uHdrCapture);
         }
     }
 

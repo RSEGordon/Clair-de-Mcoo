@@ -4,9 +4,11 @@
 
 Clair de Mcoo adds lighting and lens effects to Iris shaders on **Minecraft Java 26.2**. Shine a light through stained glass to cast color on a wall. In Flashback, widen an area light to soften the shadow of a window frame.
 
-[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.8) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.9) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![Prism dispersion, replay lighting and laser reflection](docs/images/clair-6.jpg)
+
+**[6.0.9 release notes (Chinese)](docs/release-6.0.9.md)** · Smoother shadows for players and held items, improved edge shading under bright lamps, and a more portable vehicle halo shader.
 
 **[6.0.8 release notes (Chinese)](docs/release-6.0.8.md)** · Adjust beam and surface brightness independently in Clair and in Flashback when Clair renders Vector3 lights. Held items now cast shadows that follow third-person poses and respect texture transparency.
 

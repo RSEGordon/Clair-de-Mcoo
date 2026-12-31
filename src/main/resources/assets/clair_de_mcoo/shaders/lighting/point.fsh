@@ -160,8 +160,8 @@ void main() {
         // Automotive area-lamp lens profile (headlights, taillights, brake, turn, reverse):
         // fills the full physical housing smoothly instead of shrinking into a tiny bead!
         float haloR = sqrt(haloR2);
-        float lensBody = smoothstep(0.56, 0.14, haloR) * windowH;
-        float lensCore = smoothstep(0.32, 0.0, haloR) * windowH;
+        float lensBody = (1.0 - smoothstep(0.14, 0.56, haloR)) * windowH;
+        float lensCore = (1.0 - smoothstep(0.0, 0.32, haloR)) * windowH;
         float lensBloom = exp(-haloR2 * 2.9) * windowH;
         float wideHaze = exp(-haloR2 * 1.15) * windowH;
         vec3 lensCenterTint = mix(vividColor, vec3(1.0), 0.44 * (1.0 - 0.35 * sat));

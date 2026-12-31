@@ -64,7 +64,7 @@ import org.slf4j.LoggerFactory;
  * model is extracted through MC 26.2's {@link EntityRenderDispatcher#extractEntity(Entity, float)}
  * and submitted with a lightweight CPU-only {@link SubmitNodeCollector} that captures every
  * transformed model / block / item / custom-geometry quad as world-space triangles. The
- * triangles are rasterized in ONE {@code glDrawArrays} call into a reusable 256×256
+ * triangles are rasterized in ONE {@code glDrawArrays} call into a reusable 2×2-per-ray
  * {@code GL_R32F} + {@code GL_DEPTH_COMPONENT24} light-space shadow map viewed from the
  * searchlight apex. Each texel stores the exact axial distance from the apex to the nearest
  * entity model triangle along that ray, matching {@link GpuBeamOcclusionPass}'s UV disk
@@ -73,7 +73,6 @@ import org.slf4j.LoggerFactory;
 public final class EntityModelShadowPass {
     private static final Logger LOGGER = LoggerFactory.getLogger(McooLightIrisAddon.MOD_ID);
 
-    public static final int SHADOW_SIZE = 256;
     /** Dedicated texture unit for the entity shadow map (unit 7 is the block micro palette). */
     public static final int TEXTURE_UNIT = 8;
 
@@ -106,6 +105,7 @@ public final class EntityModelShadowPass {
     private int framebuffer = -1;
     private int colorTexture = -1;
     private int depthRenderbuffer = -1;
+    private int shadowSize;
     private boolean failed;
     private boolean loggedFailure;
 
@@ -992,85 +992,89 @@ public final class EntityModelShadowPass {
     // Light-space depth/axial shadow map rasterization
     // ------------------------------------------------------------------
 
+    private void createResources() {
+        int vertexShader = GlShaders.compile(GL20.GL_VERTEX_SHADER,
+                "mcoo_entity_shadow.vsh", VERTEX_SHADER);
+        int fragmentShader = GlShaders.compile(GL20.GL_FRAGMENT_SHADER,
+                "mcoo_entity_shadow.fsh", FRAGMENT_SHADER);
+        program = GlShaders.link("mcoo_entity_shadow", vertexShader, fragmentShader);
+        uniformApex = GlStateManager._glGetUniformLocation(program, "uApex");
+        uniformAxis = GlStateManager._glGetUniformLocation(program, "uAxis");
+        uniformSide = GlStateManager._glGetUniformLocation(program, "uSide");
+        uniformSide2 = GlStateManager._glGetUniformLocation(program, "uSide2");
+        uniformParallelRadius = GlStateManager._glGetUniformLocation(program, "uParallelRadius");
+        uniformTanHalf = GlStateManager._glGetUniformLocation(program, "uTanHalf");
+        uniformAspectY = GlStateManager._glGetUniformLocation(program, "uAspectY");
+        uniformNear = GlStateManager._glGetUniformLocation(program, "uNear");
+        uniformFar = GlStateManager._glGetUniformLocation(program, "uFar");
+        if (program <= 0 || uniformApex < 0 || uniformAxis < 0 || uniformSide < 0
+                || uniformSide2 < 0 || uniformParallelRadius < 0 || uniformTanHalf < 0 || uniformAspectY < 0
+                || uniformNear < 0 || uniformFar < 0) {
+            throw new IllegalStateException("entity shadow program/uniforms missing");
+        }
+        vao = GlStateManager._glGenVertexArrays();
+        vbo = GlStateManager._glGenBuffers();
+        if (vao <= 0 || vbo <= 0) {
+            throw new IllegalStateException("entity shadow VAO/VBO creation failed");
+        }
+        GlStateManager._glBindVertexArray(vao);
+        GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
+        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, MAX_COMBINED_FLOATS * Float.BYTES,
+                GL15.GL_STREAM_DRAW);
+        GlStateManager._vertexAttribPointer(0, 3, GL11.GL_FLOAT, false, 3 * Float.BYTES, 0L);
+        GlStateManager._enableVertexAttribArray(0);
+        GlStateManager._glBindVertexArray(0);
+        GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+
+        colorTexture = GlStateManager._genTexture();
+        if (colorTexture <= 0) {
+            throw new IllegalStateException("entity shadow glGenTextures returned 0");
+        }
+        GlStateManager._activeTexture(GL13.GL_TEXTURE0 + TEXTURE_UNIT);
+        GlStateManager._bindTexture(0);
+        GlStateManager._bindTexture(colorTexture);
+        GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+        GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+        GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+        GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+        depthRenderbuffer = GL30.glGenRenderbuffers();
+        if (depthRenderbuffer <= 0) {
+            throw new IllegalStateException("entity shadow glGenRenderbuffers returned 0");
+        }
+        framebuffer = GlStateManager.glGenFramebuffers();
+        if (framebuffer <= 0) {
+            throw new IllegalStateException("entity shadow glGenFramebuffers returned 0");
+        }
+    }
+
     private boolean ensureInitialized() {
-        if (program > 0 && framebuffer > 0 && colorTexture > 0 && depthRenderbuffer > 0
-                && vao > 0 && vbo > 0) {
-            return true;
-        }
-        if (failed) {
-            return false;
-        }
+        if (failed) return false;
+        // Each occlusion texel consumes its own 2x2 footprint in occlusion.fsh.
+        int requested = 2 * GpuBeamOcclusionPass.mapSize(IrisAddonConfig.beamGridSize());
+        if (shadowSize == requested) return true;
+
         int previousFramebuffer = GlStateManager._getInteger(GL30.GL_FRAMEBUFFER_BINDING);
         try {
-            int vertexShader = GlShaders.compile(GL20.GL_VERTEX_SHADER,
-                    "mcoo_entity_shadow.vsh", VERTEX_SHADER);
-            int fragmentShader = GlShaders.compile(GL20.GL_FRAGMENT_SHADER,
-                    "mcoo_entity_shadow.fsh", FRAGMENT_SHADER);
-            program = GlShaders.link("mcoo_entity_shadow", vertexShader, fragmentShader);
-            uniformApex = GlStateManager._glGetUniformLocation(program, "uApex");
-            uniformAxis = GlStateManager._glGetUniformLocation(program, "uAxis");
-            uniformSide = GlStateManager._glGetUniformLocation(program, "uSide");
-            uniformSide2 = GlStateManager._glGetUniformLocation(program, "uSide2");
-            uniformParallelRadius = GlStateManager._glGetUniformLocation(program, "uParallelRadius");
-            uniformTanHalf = GlStateManager._glGetUniformLocation(program, "uTanHalf");
-            uniformAspectY = GlStateManager._glGetUniformLocation(program, "uAspectY");
-            uniformNear = GlStateManager._glGetUniformLocation(program, "uNear");
-            uniformFar = GlStateManager._glGetUniformLocation(program, "uFar");
-            if (program <= 0 || uniformApex < 0 || uniformAxis < 0 || uniformSide < 0
-                    || uniformSide2 < 0 || uniformParallelRadius < 0 || uniformTanHalf < 0 || uniformAspectY < 0
-                    || uniformNear < 0 || uniformFar < 0) {
-                throw new IllegalStateException("entity shadow program/uniforms missing");
-            }
-            vao = GlStateManager._glGenVertexArrays();
-            vbo = GlStateManager._glGenBuffers();
-            if (vao <= 0 || vbo <= 0) {
-                throw new IllegalStateException("entity shadow VAO/VBO creation failed");
-            }
-            GlStateManager._glBindVertexArray(vao);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
-            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, MAX_COMBINED_FLOATS * Float.BYTES,
-                    GL15.GL_STREAM_DRAW);
-            GlStateManager._vertexAttribPointer(0, 3, GL11.GL_FLOAT, false, 3 * Float.BYTES, 0L);
-            GlStateManager._enableVertexAttribArray(0);
-            GlStateManager._glBindVertexArray(0);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-
-            colorTexture = GlStateManager._genTexture();
-            if (colorTexture <= 0) {
-                throw new IllegalStateException("entity shadow glGenTextures returned 0");
-            }
+            if (program <= 0) createResources();
             GlStateManager._activeTexture(GL13.GL_TEXTURE0 + TEXTURE_UNIT);
-            GlStateManager._bindTexture(0);
             GlStateManager._bindTexture(colorTexture);
-            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
-            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
-            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
-            GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
             GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
             GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
             GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
             GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
             GL12.glPixelStorei(GL12.GL_UNPACK_IMAGE_HEIGHT, 0);
             GL12.glPixelStorei(GL12.GL_UNPACK_SKIP_IMAGES, 0);
-            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_R32F, SHADOW_SIZE, SHADOW_SIZE,
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_R32F, requested, requested,
                     0, GL11.GL_RED, GL11.GL_FLOAT, (FloatBuffer) null);
             GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
             GlStateManager._bindTexture(0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
 
-            depthRenderbuffer = GL30.glGenRenderbuffers();
-            if (depthRenderbuffer <= 0) {
-                throw new IllegalStateException("entity shadow glGenRenderbuffers returned 0");
-            }
             GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, depthRenderbuffer);
             GL30.glRenderbufferStorage(GL30.GL_RENDERBUFFER, org.lwjgl.opengl.GL14.GL_DEPTH_COMPONENT24,
-                    SHADOW_SIZE, SHADOW_SIZE);
+                    requested, requested);
             GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, 0);
 
-            framebuffer = GlStateManager.glGenFramebuffers();
-            if (framebuffer <= 0) {
-                throw new IllegalStateException("entity shadow glGenFramebuffers returned 0");
-            }
             GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
             GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
             GlStateManager._glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0,
@@ -1084,7 +1088,8 @@ public final class EntityModelShadowPass {
                         + Integer.toHexString(status));
             }
             LOGGER.info("实体模型光空间阴影图 Pass 就绪：{}×{} GL_R32F + GL_DEPTH_COMPONENT24"
-                            + "（轴向距离，单次 draw call）", SHADOW_SIZE, SHADOW_SIZE);
+                            + "（轴向距离，单次 draw call）", requested, requested);
+            shadowSize = requested;
             return true;
         } catch (Throwable throwable) {
             if (!loggedFailure) {
@@ -1124,7 +1129,7 @@ public final class EntityModelShadowPass {
         try {
             GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
             GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
-            GlStateManager._viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+            GlStateManager._viewport(0, 0, shadowSize, shadowSize);
             GlStateManager._disableScissorTest();
             GlStateManager._disableBlend(0);
             GlStateManager._enableDepthTest();
@@ -1167,6 +1172,7 @@ public final class EntityModelShadowPass {
     }
 
     public void destroy() {
+        shadowSize = 0;
         sceneDepth.destroy();
         if (program > 0) {
             try {

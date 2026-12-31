@@ -13,7 +13,7 @@
 | `beam.edgeSharpness` | `0.72` | 边缘锐度，0.30–0.92 |
 | `beam.maxOpacity` | `0.68` | 光束不透明度上限，0.20–0.90 |
 | `beam.occlusionMode` | `gpu` | 遮挡计算，可选 gpu 或 cpu |
-| `beam.gridSize` | `64` | 遮挡采样网格边长，可选 16、32、64、128 |
+| `beam.gridSize` | `64` | 遮挡采样网格边长，可选 16、32、64、128。GPU 模式下，实体投影贴图边长分别为 128、256、512、1024 像素 |
 | `beam.entityOcclusionEnabled` | `true` | 实体遮挡，建议驾驶时保留 |
 | `beam.surfaceLightEnabled` | `true` | 墙面与地面的光斑 |
 | `beam.surfaceLightIntensity` | `1.0` | 墙面、地面和人物等表面的光斑亮度，0–3.0。设为 0 可单独保留光束 |

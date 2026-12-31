@@ -429,13 +429,26 @@ void main() {
         tMax[axis] = (float(cell[axis] + faceOffset[axis]) - rayOriginWorld[axis]) * invDir[axis];
     }
 
-    // v1.11.0: true 3D articulated entity model light-space shadow map.
-    // The shadow map stores the exact axial distance from the beam apex to the
-    // nearest entity model triangle along this ray (same normalized disk UV).
+    // Rasterize four entity samples per DDA ray. Compare each against the
+    // block first: averaging depth with the clear value would invent blockers.
+    float entityDepth = 1.0;
     if (uHasEntityShadow != 0) {
-        float entCut = texture(uEntityShadowTex, vUV).r;
-        if (entCut > uAxialOrigin + 0.05 && entCut < cut) {
-            cut = entCut;
+        ivec2 p = 2 * ivec2(gl_FragCoord.xy);
+        vec4 z = vec4(texelFetch(uEntityShadowTex, p, 0).r,
+                      texelFetch(uEntityShadowTex, p + ivec2(1,0), 0).r,
+                      texelFetch(uEntityShadowTex, p + ivec2(0,1), 0).r,
+                      texelFetch(uEntityShadowTex, p + ivec2(1,1), 0).r);
+        vec4 hits = vec4(greaterThan(z, vec4(uAxialOrigin + 0.05))) * vec4(lessThan(z, vec4(cut)));
+        float count = dot(hits, vec4(1.0));
+        z = mix(vec4(cut), z, hits);
+        float nearest = min(min(z.x, z.y), min(z.z, z.w));
+        if (count == 4.0) {
+            cut = nearest;
+        } else if (count > 0.0) {
+            // Keep the block cutoff for the uncovered rays. A negative tag
+            // carries both the 1..3 hit count and the glass share in [0,1].
+            entityDepth = nearest;
+            primaryShare = -(2.0 * count + primaryShare);
         }
     }
 
@@ -463,5 +476,5 @@ void main() {
 
     outCut = vec4(cut, cross0, cross1, primaryShare);
     outCol1 = vec4(glassLayers >= 1 ? liftBeaconColor(color1) : vec3(1.0), splitDepth);
-    outCol2 = vec4(glassLayers >= 2 ? liftBeaconColor(color2) : vec3(1.0), 1.0);
+    outCol2 = vec4(glassLayers >= 2 ? liftBeaconColor(color2) : vec3(1.0), entityDepth);
 }

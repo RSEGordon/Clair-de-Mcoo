@@ -13,7 +13,7 @@ Clair creates `config/clair_de_mcoo.properties` in your instance on first launch
 | `beam.edgeSharpness` | `0.72` | Edge sharpness, 0.30–0.92 |
 | `beam.maxOpacity` | `0.68` | Maximum opacity, 0.20–0.90 |
 | `beam.occlusionMode` | `gpu` | Occlusion backend, gpu or cpu |
-| `beam.gridSize` | `64` | Occlusion grid size, 16, 32, 64 or 128 |
+| `beam.gridSize` | `64` | Occlusion grid size, 16, 32, 64 or 128. In GPU mode these select 128, 256, 512 or 1024 pixels per side for the entity shadow map |
 | `beam.entityOcclusionEnabled` | `true` | Entity occlusion. Keep enabled for driving. |
 | `beam.surfaceLightEnabled` | `true` | Surface illumination |
 | `beam.surfaceLightIntensity` | `1.0` | Brightness on walls, floors and entities, 0–3.0. Set to 0 to keep only the volumetric beam |

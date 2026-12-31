@@ -9,6 +9,8 @@ import java.util.function.Supplier;
 /**
  * Fabric entrypoint "clair:panel". Modules supply page contents, not HiOre screens.
  * The host owns icons, scrolling, layout, theme, refresh, presets and persistence.
+ * Supply a tightly cropped monochrome assets/&lt;mod id&gt;/ui/brand.svg to opt in
+ * to a HiOre launcher that opens the first page from this provider.
  */
 public interface ClairPanelExtension {
     record Page(String group, String title, String description, String icon,

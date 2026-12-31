@@ -59,7 +59,7 @@
 
 ## FlyMe 车辆与飞机
 
-Clair 6.x 需要搭配 [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) 才能使用「飞行特效」和「地面特效」。附属读取同一份配置中的 `flyme.*` 键。[查看全部 30 项载具配置](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/blob/main/docs/settings.md)
+Clair 6.x 需要搭配 [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) 才能使用「飞行特效」和「地面特效」。从 Clair 6.0.10 和 Sillage 1.1.1 起，点击 HiOre 模组中心的跑车标志可直接打开「飞行特效」。两个入口共用一份配置，附属读取其中的 `flyme.*` 键。[查看载具配置](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/blob/main/docs/settings.md)
 
 ## 常见问题
 

@@ -10,6 +10,7 @@ import dev.hiore.components.IconSpec;
 public final class IrisAddonPanelIcons {
     static final IconKey ADVANCED = IconKey.of("clair_de_mcoo:advanced");
     public static final IconKey RADIANCE = IconKey.of("clair_de_mcoo:radiance");
+    static final IconKey HUB_LOGO = IconKey.of("clair_de_mcoo:hub_logo");
     static final IconKey LASER = IconKey.of("clair_de_mcoo:laser");
     static final IconKey BEAM = IconKey.of("clair_de_mcoo:beam");
     static final IconKey BLOOM = IconKey.of("clair_de_mcoo:bloom");
@@ -40,6 +41,10 @@ public final class IrisAddonPanelIcons {
         try (var in = IrisAddonPanelIcons.class.getResourceAsStream(path)) {
             if (in == null) throw new java.io.IOException(path);
             String svg = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            if (key.equals(HUB_LOGO)) {
+                // The hub provides its own padding. Keep the original margin in the panel and drawer.
+                svg = svg.replace("viewBox=\"0 0 1024 1024\"", "viewBox=\"168 168 688 688\"");
+            }
             IconRegistry.class.getMethod("registerSvg", IconKey.class, String.class).invoke(null, key, svg);
         } catch (NoSuchMethodException oldVersion) {
             // The text label is sufficient on clients without SVG support.
@@ -56,6 +61,7 @@ public final class IrisAddonPanelIcons {
     static void ensureRegistered() {
         if (registered) return;
         register(RADIANCE, "clair-white");
+        register(HUB_LOGO, "clair-white");
         register(BEAM, "ui/beam");
         register(ADVANCED, "ui/advanced");
         register(LASER, "ui/laser");

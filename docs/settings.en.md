@@ -59,7 +59,7 @@ Missing reflection and refraction keys inherit the corresponding beam settings o
 
 ## FlyMe cars and aircraft
 
-Install [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) with Clair 6.x to enable the flight and ground pages. The add-on reads the original `flyme.*` keys in the same file. [All 30 settings](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/blob/main/docs/settings.en.md)
+Install [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) with Clair 6.x to enable the flight and ground pages. Starting with Clair 6.0.10 and Sillage 1.1.1, select the car icon in the HiOre mod hub to open the flight page directly. Both entries share the same settings file. Sillage reads the `flyme.*` keys. [Vehicle settings](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/blob/main/docs/settings.en.md)
 
 ## Troubleshooting
 

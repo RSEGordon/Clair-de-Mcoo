@@ -58,7 +58,8 @@ public final class IrisRenderTargets {
         }
     }
 
-    int depth(GlTexture texture, boolean translucent) {
+    /** Full-viewport depth for this frame. Pass true for depthtex0, false for depthtex1. */
+    public int depth(GlTexture texture, boolean translucent) {
         return halfDepth ? (translucent ? full : opaque).resolve(texture) : texture.glId();
     }
 

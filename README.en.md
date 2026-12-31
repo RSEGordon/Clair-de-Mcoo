@@ -4,9 +4,11 @@
 
 Clair de Mcoo adds lighting and lens effects to Iris shaders on **Minecraft Java 26.2**. Shine a light through stained glass to cast color on a wall. In Flashback, widen an area light to soften the shadow of a window frame.
 
-[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.9) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.10) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![Prism dispersion, replay lighting and laser reflection](docs/images/clair-6.jpg)
+
+**[6.0.10 release notes (Chinese)](docs/release-6.0.10.md)** · HiOre now shows matching circular icons. With Sillage 1.1.1 installed, its card opens the flight effects page directly.
 
 **[6.0.9 release notes (Chinese)](docs/release-6.0.9.md)** · Smoother shadows for players and held items, improved edge shading under bright lamps, and a more portable vehicle halo shader.
 

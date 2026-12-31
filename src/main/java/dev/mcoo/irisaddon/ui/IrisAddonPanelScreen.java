@@ -26,7 +26,9 @@ import dev.hiore.theme.TypeRole;
 import dev.mcoo.irisaddon.IrisAddonConfig;
 import dev.mcoo.irisaddon.IrisCompat;
 import dev.mcoo.irisaddon.McooLightIrisAddon;
+import dev.mcoo.irisaddon.ui.IrisAddonModSwitcher.Brand;
 import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
@@ -102,17 +104,28 @@ public final class IrisAddonPanelScreen extends Screen {
     private String flashNotice;
     private long flashUntilNanos;
 
-    private record Page(String group, String title, String intro, IconKey icon, OreBox body) {}
+    private record Page(String group, String title, String intro, IconKey icon, OreBox body, Brand brand) {
+        Page(String group, String title, String intro, IconKey icon, OreBox body) {
+            this(group, title, intro, icon, body, IrisAddonModSwitcher.CLAIR);
+        }
+    }
     private final List<Page> pages = new ArrayList<>();
-    private final List<ClairPanelExtension> extensions =
-            FabricLoader.getInstance().getEntrypoints("clair:panel", ClairPanelExtension.class);
+    private final List<EntrypointContainer<ClairPanelExtension>> extensions =
+            FabricLoader.getInstance().getEntrypointContainers("clair:panel", ClairPanelExtension.class);
+    private String initialScreen;
+    private Consumer<Brand> showBrand;
     private int page;
     private int pendingPage = -1;
     private boolean saved;
     private final IrisAddonTheme theme = new IrisAddonTheme();
 
     public IrisAddonPanelScreen() {
+        this(IrisAddonModSwitcher.SCREEN_ID);
+    }
+
+    public IrisAddonPanelScreen(String screenId) {
         super(Component.literal("Clair de Mcoo"));
+        initialScreen = screenId;
     }
 
     @Override
@@ -151,7 +164,7 @@ public final class IrisAddonPanelScreen extends Screen {
 
     private void openModSwitcher() {
         if (this.host != null) {
-            this.host.openModSwitcher(IrisAddonModSwitcher.SCREEN_ID);
+            this.host.openModSwitcher(pages.get(page).brand().id());
         }
     }
 
@@ -310,13 +323,24 @@ public final class IrisAddonPanelScreen extends Screen {
         pages.add(new Page(null, "镜头星芒", "用光圈叶片和亮度阈值调整高光的形状",
                 IrisAddonPanelIcons.STARBURST, starburstPage(context)));
         for (var extension : extensions) {
-            for (var item : extension.pages()) {
+            Brand brand = IrisAddonModSwitcher.brand(extension.getProvider().getMetadata().getId());
+            for (var item : extension.getEntrypoint().pages()) {
                 pages.add(new Page(item.group(), item.title(), item.description(),
-                        IrisAddonPanelIcons.extensionIcon(item.icon()), extensionPage(context, item)));
+                        IrisAddonPanelIcons.extensionIcon(item.icon()), extensionPage(context, item), brand));
             }
         }
         pages.add(new Page(null, "关于模组", "查看当前版本和已加载的联动模组",
                 IrisAddonPanelIcons.INFO, aboutPage(context)));
+        // Resolve by owner once so resizing preserves the user's last page.
+        if (initialScreen != null) {
+            for (int i = 0; i < pages.size(); i++) {
+                if (initialScreen.equals(pages.get(i).brand().id())) {
+                    page = i;
+                    break;
+                }
+            }
+            initialScreen = null;
+        }
         if (page >= pages.size()) page = 0;
         float innerHeight = panelHeight - 2 * PADDING;
         OreWidget frame = theme.switchable()
@@ -342,8 +366,19 @@ public final class IrisAddonPanelScreen extends Screen {
         float w = NAV_W - 2 * inset;
         OreBox brand = row(c, w, brandHeight);
         brand.style().padding(new Insets(0, 0, 0, PADDING - inset));
-        brand.addChild(new OreIcon(c, IrisAddonPanelIcons.RADIANCE, 28, ColorRole.TEXT_PRIMARY));
-        brand.addChild(label(c, "Clair de Mcoo", TypeRole.HEADING, w - 32 - (PADDING - inset)));
+        OreBox mark = row(c, 28, 28);
+        OreLabel name = label(c, "", TypeRole.HEADING, w - 32 - (PADDING - inset));
+        brand.addChild(mark);
+        brand.addChild(name);
+        showBrand = owner -> {
+            if (!mark.children().isEmpty()) mark.removeChild(mark.children().get(0));
+            // Clair's artwork includes a margin. Extension marks already fill their viewBox.
+            int size = owner == IrisAddonModSwitcher.CLAIR ? 28 : 19;
+            mark.style().padding(Insets.uniform((28 - size) / 2f));
+            mark.addChild(new OreIcon(c, owner.icon(), size, ColorRole.TEXT_PRIMARY));
+            name.setText(new LiteralText(owner.name()));
+        };
+        showBrand.accept(pages.get(page).brand());
         nav.addChild(brand);
         int groups = (int) pages.stream().filter(p -> p.group() != null).count();
         Runnable openHub = IrisAddonModSwitcher.hubAction();
@@ -451,6 +486,7 @@ public final class IrisAddonPanelScreen extends Screen {
         }
         this.root.addChild(nextPage);
         this.currentPage = nextPage;
+        if (pages.get(page).brand() != pages.get(next).brand()) showBrand.accept(pages.get(next).brand());
         this.page = next;
         heading.setText(new LiteralText(pages.get(next).title()));
         intro.setText(new LiteralText(pages.get(next).intro()));
@@ -736,7 +772,7 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(centerLabel(context, irisStatusLine(), TypeRole.LABEL));
         body.addChild(centerLabel(context, "Mcoo Lights " + modLabel("mcoo_lights"), TypeRole.LABEL));
         for (var extension : extensions) {
-            for (var mod : extension.relatedMods()) {
+            for (var mod : extension.getEntrypoint().relatedMods()) {
                 body.addChild(centerLabel(context, mod.name() + " " + modLabel(mod.id()), TypeRole.LABEL));
             }
         }

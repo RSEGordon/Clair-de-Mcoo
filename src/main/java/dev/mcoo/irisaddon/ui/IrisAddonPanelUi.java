@@ -16,6 +16,10 @@ public final class IrisAddonPanelUi {
 
     /** 打开面板；HiOre 不可用或创建失败时返回 false（按键事件会继续放行）。 */
     public static boolean open() {
+        return open(McooLightIrisAddon.MOD_ID);
+    }
+
+    static boolean open(String screenId) {
         if (!HiOreBridge.available()) {
             if (!unavailableLogged) {
                 unavailableLogged = true;
@@ -27,7 +31,7 @@ public final class IrisAddonPanelUi {
         }
         try {
             Class<?> type = Class.forName("dev.mcoo.irisaddon.ui.IrisAddonPanelScreen");
-            Object screen = type.getConstructor().newInstance();
+            Object screen = type.getConstructor(String.class).newInstance(screenId);
             Minecraft.getInstance().setScreenAndShow((Screen) screen);
             return true;
         } catch (Throwable throwable) {

@@ -1,6 +1,6 @@
 package dev.mcoo.irisaddon.mixin.client;
 
-import dev.mcoo.irisaddon.ui.IrisAddonPanelIcons;
+import dev.mcoo.irisaddon.ui.IrisAddonModSwitcher;
 import net.fabricmc.loader.api.FabricLoader;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -17,11 +17,12 @@ abstract class HiOreHubMixin {
             target = "Ldev/hiore/components/scene/ToolHubScene$Tool;<init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ldev/hiore/components/IconKey;ZLjava/lang/Runnable;Ljava/lang/Runnable;)V"))
     private void clair$decorateCard(Args args) {
         String id = args.get(0);
-        if (!"clair_de_mcoo".equals(id)) return;
+        var icon = IrisAddonModSwitcher.hubIcon(id);
+        if (icon == null) return;
         if (id.equals(args.get(2))) {
             FabricLoader.getInstance().getModContainer(id).ifPresent(mod ->
                     args.set(2, mod.getMetadata().getDescription()));
         }
-        if (args.get(3) == null) args.set(3, IrisAddonPanelIcons.RADIANCE);
+        if (args.get(3) == null) args.set(3, icon);
     }
 }

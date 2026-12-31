@@ -140,19 +140,19 @@ final class OpticalRayTracer {
     }
 
     private static long computeBeamKey(VolumetricBeam beam, int rayCount, float edgeSharpness,
-                                       boolean surfaceLightEnabled) {
+                                       boolean surfaceLightEnabled, BeamBrightness levels) {
         long h = geometryKey(beam);
         h = mixHash(h, Float.floatToIntBits(beam.baseR()));
         h = mixHash(h, Float.floatToIntBits(beam.baseG()));
         h = mixHash(h, Float.floatToIntBits(beam.baseB()));
         h = mixHash(h, Float.floatToIntBits(beam.brightness()));
-        h = mixHash(h, Float.floatToIntBits(IrisAddonConfig.beamIntensity()));
+        h = mixHash(h, Float.floatToIntBits(levels.beam()));
         h = mixHash(h, rayCount);
         h = mixHash(h, Float.floatToIntBits(edgeSharpness));
         h = mixHash(h, surfaceLightEnabled ? 1L : 0L);
         h = mixHash(h, Float.floatToIntBits(beam.totalRange()));
         h = mixHash(h, Float.floatToIntBits(beam.normOverride()));
-        h = mixHash(h, Float.floatToIntBits(IrisAddonConfig.beamSurfaceLightIntensity()));
+        h = mixHash(h, Float.floatToIntBits(levels.surface()));
         h = mixHash(h, IrisAddonConfig.beamEntityOcclusionEnabled() ? 1 : 0);
         h = mixHash(h, beam.ignoreRootEntityId());
         return h;
@@ -611,7 +611,8 @@ final class OpticalRayTracer {
                     BeamEntityOccluder.isBeamOccluder(e,origin,beam.ignoreRootEntityId(),tick))
                 : List.of();
         long entityHash = computeEntityPoseHash(occluders);
-        long beamKey = mixHash(computeBeamKey(beam, baseRays, edgeSharpCfg, surfEnabledCfg), rayCount);
+        BeamBrightness levels = editor == null ? BeamBrightness.current() : editor.brightness();
+        long beamKey = mixHash(computeBeamKey(beam, baseRays, edgeSharpCfg, surfEnabledCfg, levels), rayCount);
         beamKey = mixHash(beamKey, Float.floatToIntBits(IrisAddonConfig.beamSoftness()));
         beamKey = mixHash(beamKey, Float.floatToIntBits(IrisAddonConfig.beamFocus()));
         beamKey = mixHash(beamKey, Float.floatToIntBits(beam.apertureRadius()));
@@ -663,12 +664,11 @@ final class OpticalRayTracer {
         c.baseG = clamp01(beam.baseG());
         c.baseB = clamp01(beam.baseB());
         c.ignoreRoot = beam.ignoreRootEntityId();
-        float intensity = BeamProfile.intensity();
-        c.globalScale = intensity * brightness / c.norm;
+        c.globalScale = levels.radiance() * brightness / c.norm;
         if (editor != null) c.globalScale *= editor.volume();
-        c.beamBrightness = brightness;
-        c.surfaceLightIntensity = IrisAddonConfig.beamSurfaceLightIntensity();
-        c.surfaceLightEnabled = IrisAddonConfig.beamSurfaceLightEnabled();
+        // Native and replay splats share a target. Scale each before adding them.
+        c.surfaceBrightness = brightness * levels.surface();
+        c.surfaceLightEnabled = surfEnabledCfg && levels.surface() > 0;
 
         // Capture all real animated entity model triangles along the beam region.
         if (c.entities != null && IrisAddonConfig.beamEntityOcclusionEnabled()) {
@@ -886,8 +886,7 @@ final class OpticalRayTracer {
         double u, v;
         int ignoreRoot;
         float globalScale;
-        float beamBrightness;
-        float surfaceLightIntensity;
+        float surfaceBrightness;
         boolean surfaceLightEnabled;
         int currentRaySegments;
     }
@@ -1781,7 +1780,7 @@ final class OpticalRayTracer {
             weight *= (splatRadius * splatRadius) / (filtered * filtered);
             splatRadius = filtered;
         }
-        float scale = energy * weight * c.transmissionWeight * c.beamBrightness
+        float scale = energy * weight * c.transmissionWeight * c.surfaceBrightness
                 * ndotl * (float) atten;
         if (c.panel == null || c.diffusePath) scale /= SPLAT_NORM;
         if (scale <= 0.0f) {

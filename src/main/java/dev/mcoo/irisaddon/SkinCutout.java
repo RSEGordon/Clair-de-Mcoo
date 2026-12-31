@@ -1,8 +1,9 @@
 package dev.mcoo.irisaddon;
 
 import java.util.BitSet;
+import java.util.function.IntPredicate;
 
-/** Nearest-filtered player skin coverage. Reuse the same clipped faces in every shadow path. */
+/** Nearest-filtered skin or item coverage. Reuse the clipped faces in every shadow path. */
 final class SkinCutout {
     @FunctionalInterface
     interface VertexSink { void vertex(float x, float y, float z); }
@@ -11,11 +12,15 @@ final class SkinCutout {
     private final BitSet solid;
 
     SkinCutout(int width, int height, int[] pixels) {
+        // Vanilla entityTranslucent discards alpha < 0.1 before applying lighting.
+        this(width, height, i -> (pixels[i] >>> 24) >= 26);
+    }
+
+    SkinCutout(int width, int height, IntPredicate covered) {
         this.width = width;
         this.height = height;
         solid = new BitSet(width * height);
-        // Vanilla entityTranslucent discards alpha < 0.1 before applying lighting.
-        for (int i = 0; i < pixels.length; i++) if ((pixels[i] >>> 24) >= 26) solid.set(i);
+        for (int i = 0; i < width * height; i++) if (covered.test(i)) solid.set(i);
     }
 
     boolean opaque(float u, float v) {

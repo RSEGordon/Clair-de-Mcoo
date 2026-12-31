@@ -130,7 +130,6 @@ public final class DynamicOpticalRayPass {
     private int uCompMaxOpacity = -1;
     private int uCompFogColor = -1;
     private int uCompSurfaceLightEnabled = -1;
-    private int uCompSurfaceLightIntensity = -1;
 
     private static final boolean BENCH_LOG = Boolean.getBoolean("mcoo.irisaddon.benchLog");
     private long benchStartNanos;
@@ -261,7 +260,6 @@ public final class DynamicOpticalRayPass {
             uCompMaxOpacity = GlStateManager._glGetUniformLocation(programComposite, "uMaxOpacity");
             uCompFogColor = GlStateManager._glGetUniformLocation(programComposite, "uFogColor");
             uCompSurfaceLightEnabled = GlStateManager._glGetUniformLocation(programComposite, "uSurfaceLightEnabled");
-            uCompSurfaceLightIntensity = GlStateManager._glGetUniformLocation(programComposite, "uSurfaceLightIntensity");
 
             if (programCapsule <= 0 || programSurface <= 0 || programComposite <= 0
                     || uCapSegData < 0 || uCapViewProj < 0 || uCapSceneDepth < 0
@@ -278,8 +276,7 @@ public final class DynamicOpticalRayPass {
                     || uCompRadianceTex < 0 || uCompSurfaceLitTex < 0 || uCompSceneColor < 0
                     || uCompSceneDepth < 0 || uCompInvProj < 0 || uCompReverseZ < 0
                     || uCompResolution < 0 || uCompHalfRes < 0 || uCompMaxOpacity < 0
-                    || uCompFogColor < 0 || uCompSurfaceLightEnabled < 0
-                    || uCompSurfaceLightIntensity < 0) {
+                    || uCompFogColor < 0 || uCompSurfaceLightEnabled < 0) {
                 throw new IllegalStateException("dynamic optical shader uniform missing");
             }
 
@@ -704,8 +701,6 @@ public final class DynamicOpticalRayPass {
                 }
             }
             GL20.glUniform1i(uCompSurfaceLightEnabled, surfaceOn ? 1 : 0);
-            GL20.glUniform1f(uCompSurfaceLightIntensity,
-                    IrisAddonConfig.beamSurfaceLightIntensity());
             GlStateManager._glBindVertexArray(vaoEmpty);
             GlStateManager._drawArrays(GL11.GL_TRIANGLES, 0, 3);
             HdrLightCapture.replay(uCompHdrCapture, 3);

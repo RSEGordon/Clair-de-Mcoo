@@ -9,9 +9,18 @@ public final class EditorOptics {
     public record Emitter(VolumetricBeam beam, Kind kind, float edge,
                           float width, float height, float volume, float reflection,
                           boolean refract, boolean dispersion, float diffuse, int rays, int bounces, float waterDrop,
-                          float shadow, float softness, int samples, boolean allowStraightGlass) {
-        // Keep the 6.0 constructor shape for existing integrations. Transmission
-        // is now chosen per ray, independent of the emitter's centre voxel.
+                          float shadow, float softness, int samples, boolean allowStraightGlass,
+                          BeamBrightness brightness) {
+        // Preserve the 6.0 constructor for existing integrations.
+        public Emitter(VolumetricBeam beam, Kind kind, float edge, float width, float height,
+                       float volume, float reflection, boolean refract, boolean dispersion, float diffuse,
+                       int rays, int bounces, float waterDrop, float shadow, float softness, int samples,
+                       boolean allowStraightGlass) {
+            this(beam, kind, edge, width, height, volume, reflection, refract, dispersion, diffuse,
+                    rays, bounces, waterDrop, shadow, softness, samples, allowStraightGlass, BeamBrightness.current());
+        }
+
+        public boolean hasVolume() { return volume > 0 && brightness.beam() > 0; }
         public boolean secondary() { return rays > 0 && (reflection > 0 || refract || diffuse > 0); }
     }
     /** The five borrowed buffers live in Vector3. Clair owns all lighting and render targets. */

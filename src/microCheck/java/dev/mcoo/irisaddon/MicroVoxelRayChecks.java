@@ -19,6 +19,18 @@ public final class MicroVoxelRayChecks {
         }
     }
 
+    private static void checkBeamBrightness() {
+        var wall = new BeamBrightness(0, 1);
+        var air = new BeamBrightness(1, 0);
+        if (wall.radiance() != 0 || wall.surface() != 1
+                || air.radiance() != .55f || air.surface() != 0)
+            throw new AssertionError("Beam and surface brightness must be independent");
+        if (!new BeamBrightness(-1, 4).equals(new BeamBrightness(0, 3))
+                || !new BeamBrightness(Float.NaN, Float.POSITIVE_INFINITY).equals(new BeamBrightness(1, 1)))
+            throw new AssertionError("Invalid brightness limits");
+        System.out.println("Independent beam and surface brightness passed");
+    }
+
     private static void checkBeamProfile() {
         for (float sharp : new float[]{.3f, .92f})
             for (float soft : new float[]{0, .38f, 1})
@@ -139,6 +151,7 @@ public final class MicroVoxelRayChecks {
             throw new AssertionError("Moving-head gain or dimmer response");
         System.out.println("Small, standard and moving-head searchlight checks passed");
         CompatibilityChecks.run();
+        checkBeamBrightness();
         checkBeamProfile();
         checkLaser();
         checkOpticalSampling();

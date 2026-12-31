@@ -680,7 +680,7 @@ public final class IrisAddonConfig {
     }
 
     public static void setBeamIntensity(float value) {
-        beamIntensity = clamp(value, 0.1f, 3.0f, 1.0f);
+        beamIntensity = clamp(value, 0.0f, 3.0f, 1.0f);
     }
 
     public static void setBeamEdgeSharpness(float value) {
@@ -777,7 +777,7 @@ public final class IrisAddonConfig {
         beamEnabled = parseBoolean(values.get(KEY_BEAM_ENABLED), true);
         beamOcclusionGpu = parseOcclusionMode(values.get(KEY_BEAM_OCCLUSION_MODE), true);
         beamGridSize = sanitizeGridSize((int) parseFloat(values.get(KEY_BEAM_GRID_SIZE), DEFAULT_GRID_SIZE));
-        beamIntensity = clamp(parseFloat(values.get(KEY_BEAM_INTENSITY), 1.0f), 0.1f, 3.0f, 1.0f);
+        setBeamIntensity(parseFloat(values.get(KEY_BEAM_INTENSITY), 1.0f));
         setBeamSoftness(parseFloat(values.get("beam.softness"), .38f));
         setBeamFocus(parseFloat(values.get("beam.focus"), 1f));
         beamEdgeSharpness = clamp(parseFloat(values.get(KEY_BEAM_EDGE_SHARPNESS), 0.72f), 0.30f, 0.92f, 0.72f);
@@ -847,7 +847,7 @@ public final class IrisAddonConfig {
                 .append("# beam.enabled: master switch for the Iris volumetric searchlight beam path\n")
                 .append("# beam.occlusionMode: gpu (3D voxel DDA, default) | cpu (legacy 2D disk rays)\n")
                 .append("# beam.gridSize: disk ray grid per cone (16 / 32 / 64 / 128; 64 = default, 128 = 16384 rays)\n")
-                .append("# beam.intensity: beam radiance multiplier (0.1 .. 3.0)\n")
+                .append("# beam.intensity: volume only (0 .. 3.0), independent of the surface spot\n")
                 .append("# beam.softness: added feather inside beam boundary (0 .. 1)\n")
                 .append("# beam.focus: center hotspot strength (0 .. 2); does not affect lasers\n")
                 .append("# beam.edgeSharpness: rim start of the spotlight falloff (0.30 .. 0.92)\n")

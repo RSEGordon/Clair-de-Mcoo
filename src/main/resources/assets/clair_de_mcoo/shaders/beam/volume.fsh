@@ -662,7 +662,7 @@ void main() {
     float cluster = isPoint() ? 0.0 : smoothstep(0.15, 0.85, abs(slope));
     int intervals = editable ? 24 + 6*int(uPhotometry.w) : BEAM_INTERVALS;
     if (isPanel()) intervals += min(int(ceil(span)),12*int(uPhotometry.w));
-    if (editable && uPhotometry.x<=0.0) intervals = 0;
+    if (uIntensity <= 0.0 || (editable && uPhotometry.x <= 0.0)) intervals = 0;
     float noise = fract(52.982*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
     for (int k = 0; k < intervals; k++) {
         float s = float(k + 1) / float(intervals);
@@ -820,7 +820,7 @@ void main() {
     // Reuses the exact same G x G occlusion / stained-glass map that was
     // just baked for this beam (GPU 3D voxel DDA by default).
     vec3 litDelta = vec3(0.0);
-    if (uMirrorPass == 0 && uSurfaceLightEnabled != 0 && !isSky
+    if (uMirrorPass == 0 && uSurfaceLightEnabled != 0 && uSurfaceLightIntensity > 0.0 && !isSky
             && (uHasClipPlane == 0
                 || dot(pSurf, uClipPlane.xyz) + uClipPlane.w >= 0.0)
             && (uHasClipPlane2 == 0

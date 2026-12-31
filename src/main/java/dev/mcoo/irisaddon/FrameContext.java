@@ -14,6 +14,7 @@ final class FrameContext {
     }
 
     static void begin() {
+        HeldItemPoses.clear();
         SpyglassPoses.clear();
         // Clear last frame's candidates (no ghost beams / ghost bloom) and hot-reload config.
         EditorOptics.clear();
@@ -27,6 +28,7 @@ final class FrameContext {
     }
 
     static void clearTransient() {
+        HeldItemPoses.clear();
         SpyglassPoses.clear();
         VolumetricBeamCollector.clear();
         IrisBloomCollector.clear();

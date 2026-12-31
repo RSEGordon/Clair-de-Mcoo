@@ -405,7 +405,7 @@ public final class VolumetricBeamRenderer {
                 && renderTargets.ensureBloomTargets(width, height, IrisAddonConfig.bloomResolutionScale());
         if (editor.grid() != null && !emitterVisibility.ready()) editorLights = java.util.List.of();
         boolean editorBloom = !editorLights.isEmpty() && IrisAddonConfig.bloomEnabled()
-                && IrisAddonConfig.bloomStrength() > 0 && editorLights.stream().anyMatch(e -> e.volume() > 0)
+                && IrisAddonConfig.bloomStrength() > 0 && editorLights.stream().anyMatch(EditorOptics.Emitter::hasVolume)
                 && renderTargets.ensureBloomTargets(width, height, IrisAddonConfig.bloomResolutionScale());
         int drawnBeams = 0;
         int mirror = 0;
@@ -661,10 +661,11 @@ public final class VolumetricBeamRenderer {
                 }
                 GL20.glUniform4f(pass.uniformEmitter,light.kind().ordinal()+1,light.width()*.5f,light.height()*.5f,light.waterDrop());
                 GL20.glUniform4f(pass.uniformPhotometry,light.volume(),light.shadow(),light.softness(),light.samples());
+                bindBrightness(pass, light.brightness());
                 GL20.glUniform1i(pass.uniformBoundary,clip ? 1 : 0);
                 if (!drawBeam(pass, light.beam(),eye,farPlane,shadow,light,true)) continue;
                 drawnBeams++;
-                if (editorBloom && light.volume() > 0)
+                if (editorBloom && light.hasVolume())
                     seedBeamBloom(pass, renderTargets,beamTarget,width,height,3,.15f * IrisAddonConfig.bloomStrength());
                 if (mirror > 0 && light.reflection() > 0) {
                     GL20.glUniform1i(pass.uniformMirrorPass,1);
@@ -782,13 +783,12 @@ public final class VolumetricBeamRenderer {
         GL20.glUniform1i(pass.uniformOccCol2Tex, 3);
         GL20.glUniform1i(pass.uniformSceneColor, 4);
         GL20.glUniform1i(pass.uniformSurfaceLightEnabled, sceneCopied ? 1 : 0);
-        GL20.glUniform1f(pass.uniformSurfaceLightIntensity, IrisAddonConfig.beamSurfaceLightIntensity());
+        bindBrightness(pass, BeamBrightness.current());
         GL20.glUniform2f(pass.uniformResolution, (float) width, (float) height);
         GL20.glUniform1i(pass.uniformReverseZ, reverseZ ? 1 : 0);
         GL20.glUniform3f(pass.uniformFogColor, fogColor.x, fogColor.y, fogColor.z);
         GL20.glUniform1f(pass.uniformSoftDepth, SOFT_DEPTH);
         GL20.glUniform1f(pass.uniformLaserCoreIntensity, IrisAddonConfig.laserCoreIntensity());
-        GL20.glUniform1f(pass.uniformIntensity, BeamProfile.intensity());
         GL20.glUniform1f(pass.uniformMaxOpacity, IrisAddonConfig.beamMaxOpacity());
         GL20.glUniform1f(pass.uniformEdgeSharpness, IrisAddonConfig.beamEdgeSharpness());
         GL20.glUniform1f(pass.uniformTime, seconds);
@@ -797,6 +797,11 @@ public final class VolumetricBeamRenderer {
                 (float) (eye.x - Math.floor(eye.x / 4096.0) * 4096.0),
                 (float) (eye.y - Math.floor(eye.y / 4096.0) * 4096.0),
                 (float) (eye.z - Math.floor(eye.z / 4096.0) * 4096.0));
+    }
+
+    private static void bindBrightness(BeamProgram pass, BeamBrightness brightness) {
+        GL20.glUniform1f(pass.uniformIntensity, brightness.radiance());
+        GL20.glUniform1f(pass.uniformSurfaceLightIntensity, brightness.surface());
     }
 
     // Complementary stores world normals and the square root of the reflection weight in colortex4.

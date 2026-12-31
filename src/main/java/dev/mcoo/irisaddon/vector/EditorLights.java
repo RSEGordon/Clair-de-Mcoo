@@ -2,6 +2,7 @@ package dev.mcoo.irisaddon.vector;
 
 import com.google.gson.Gson;
 import com.moulberry.flashback.Flashback;
+import dev.mcoo.irisaddon.BeamBrightness;
 import dev.mcoo.irisaddon.EditorOptics;
 import dev.mcoo.irisaddon.IrisAddonConfig;
 import dev.mcoo.irisaddon.VolumetricBeam;
@@ -43,6 +44,8 @@ public final class EditorLights {
         int bounces = 6;
         float softness = .35f;
         float scatter = 1f;
+        // Older files inherit both global values until a slider is edited.
+        BeamBrightness brightness;
         float gain = .5f;
         float spread = 1f;
         int preview = 2;
@@ -163,6 +166,10 @@ public final class EditorLights {
                 l.areaWidth(), l.areaHeight(), inner, l.outerAngle(), l.areaReach(), l.parent());
     }
 
+    public static BeamBrightness brightness() {
+        return settings.brightness == null ? BeamBrightness.current() : settings.brightness;
+    }
+
     public static EditorOptics.Frame emitters(Supplier<List<Light>> lights) {
         if (!active() || !IrisAddonConfig.beamEnabled()) return EditorOptics.EMPTY;
         float seconds = replaySeconds();
@@ -176,6 +183,7 @@ public final class EditorLights {
         if (!occluded.isEmpty()) prepare(true);
         var world = occluded.isEmpty() ? null : grid(occluded);
         if (!occluded.isEmpty() && world == null) return EditorOptics.EMPTY;
+        BeamBrightness brightness = brightness();
         for (var requested : active) {
             Light l = adjust(requested);
             var p = l.position();
@@ -201,7 +209,7 @@ public final class EditorLights {
             result.add(new EditorOptics.Emitter(beam, EditorOptics.Kind.valueOf(l.type().name()),
                     Math.clamp(edge, 0f, .999f), area ? l.areaWidth() : 0, area ? l.areaHeight() : 0,
                     l.volume(), reflection, bend, bend && settings.dispersion, settings.indirect, rays, settings.bounces, height,
-                    l.shadow(),settings.spread,quality,true));
+                    l.shadow(),settings.spread,quality,true,brightness));
         }
         return new EditorOptics.Frame(result, world, seconds);
     }
@@ -235,7 +243,7 @@ public final class EditorLights {
         if (Flashback.isExporting() || Flashback.getReplayServer() == null
                 || !Flashback.getConfig().internal.openedWindows.contains(ID)) return;
         float em = ImGui.getFontSize();
-        ImGui.setNextWindowSize(26 * em, 30 * em, ImGuiCond.FirstUseEver);
+        ImGui.setNextWindowSize(26 * em, 36 * em, ImGuiCond.FirstUseEver);
         if (focus) { ImGui.setNextWindowFocus(); focus = false; }
         visible.set(true);
         boolean expanded = ImGui.begin(TITLE + "###" + ID, visible);
@@ -248,6 +256,17 @@ public final class EditorLights {
             ImGui.textWrapped(!IrisAddonConfig.beamEnabled() || !dev.mcoo.irisaddon.IrisCompat.shadersActive()
                     ? "请开启 Iris 光影与 Clair 光束。当前使用 Vector3 原生灯光。"
                     : "Clair 原生光束 · 焦散跟随回放时间");
+            ImGui.text("回放灯光亮度 · 1.00 = 100%");
+            BeamBrightness levels = brightness();
+            float beam = slider("光束亮度", levels.beam(), 3);
+            float surface = slider("光斑亮度", levels.surface(), 3);
+            if (beam != levels.beam() || surface != levels.surface()) {
+                s.brightness = new BeamBrightness(beam, surface);
+            }
+            if (s.brightness == null) ImGui.text("跟随 Clair 设置，调整后单独保存");
+            else if (ImGui.button("恢复跟随 Clair 亮度")) { s.brightness = null; dirty = true; }
+            if (!IrisAddonConfig.beamSurfaceLightEnabled()) ImGui.text("请在 Clair 中开启表面光斑");
+            ImGui.separator();
             ImGui.textWrapped("面光源的半径控制扩散宽度，照射距离由射程控制。点光源和聚光灯用半径控制距离。");
             ImGui.text("聚光灯");
             s.softness = slider("边缘柔化", s.softness, 1);

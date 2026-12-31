@@ -833,7 +833,16 @@ public final class EntityModelShadowPass {
             }
             Matrix4f matrix = poseStack.last().pose();
             for (BakedQuad quad : quads) {
-                emitQuad(matrix, quad);
+                float[] vertices = ItemShadowCutout.vertices(quad);
+                if (vertices == null) {
+                    emitQuad(matrix, quad);
+                } else {
+                    resetQuad();
+                    for (int i = 0; i < vertices.length; i += 3) {
+                        matrix.transformPosition(vertices[i], vertices[i+1], vertices[i+2], scratch);
+                        consumer.addVertex(scratch.x, scratch.y, scratch.z);
+                    }
+                }
             }
         }
 

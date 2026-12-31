@@ -9,14 +9,14 @@
 | 配置键 | 默认值 | 作用 |
 | --- | --- | --- |
 | `beam.enabled` | `true` | 体积光束总开关 |
-| `beam.intensity` | `1.0` | 整体强度，0.1–3.0 |
+| `beam.intensity` | `1.0` | 空气中的光束亮度，0–3.0。设为 0 可单独保留光斑 |
 | `beam.edgeSharpness` | `0.72` | 边缘锐度，0.30–0.92 |
 | `beam.maxOpacity` | `0.68` | 光束不透明度上限，0.20–0.90 |
 | `beam.occlusionMode` | `gpu` | 遮挡计算，可选 gpu 或 cpu |
 | `beam.gridSize` | `64` | 遮挡采样网格边长，可选 16、32、64、128 |
 | `beam.entityOcclusionEnabled` | `true` | 实体遮挡，建议驾驶时保留 |
 | `beam.surfaceLightEnabled` | `true` | 墙面与地面的光斑 |
-| `beam.surfaceLightIntensity` | `1.0` | 光斑强度，0–3.0 |
+| `beam.surfaceLightIntensity` | `1.0` | 墙面、地面和人物等表面的光斑亮度，0–3.0。设为 0 可单独保留光束 |
 | `beam.refractionEnabled` | `true` | 水和玻璃的折射 |
 | `beam.opticalRays` | `144` | 反射和折射基础射线数，可选 64、144、256 |
 | `optics.pbr` | `true` | LabPBR 材质解码 |

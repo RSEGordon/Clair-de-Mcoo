@@ -5,6 +5,7 @@ import java.util.Arrays;
 /** Check the area and position of every covered texel, including mirrored player limbs. */
 final class SkinCutoutChecks {
     static void run() {
+        checkHeldItem();
         for (int size : new int[]{64, 128}) {
             int[] pixels = new int[size * size];
             int step = size / 64;
@@ -49,5 +50,40 @@ final class SkinCutoutChecks {
             if (n[0] != 4) throw new AssertionError("Solid quad unnecessarily split");
         }
         System.out.println("Skin cutout, mirrored UVs and alpha threshold checks passed");
+    }
+
+    private static void checkHeldItem() {
+        // A narrow shaft and wider tip on a 32x32 sprite. A hole in the tip
+        // must stay open on both faces, including the mirrored, inset UVs.
+        int size = 32;
+        boolean[] pixels = new boolean[size * size];
+        for (int y = 1; y < 31; y++) {
+            int radius = y < 7 ? 3 : 1;
+            Arrays.fill(pixels, y*size + 16-radius, y*size + 16+radius, true);
+        }
+        pixels[4*size+15] = false;
+        SkinCutout mask = new SkinCutout(size, size, i -> pixels[i]);
+        float[] face = {0,0,0, 32,0,0, 32,32,0, 0,32,0};
+        for (boolean mirror : new boolean[]{false, true}) {
+            float left = mirror ? .999f : .001f, right = 1f-left;
+            float[] uv = {left,.001f, right,.001f, right,.999f, left,.999f};
+            int[] hits = new int[pixels.length];
+            float[] bounds = new float[8];
+            int[] index = {0};
+            mask.clip(face, uv, (x, y, z) -> {
+                bounds[index[0]++] = x;
+                bounds[index[0]++] = y;
+                if (index[0] != 8) return;
+                index[0] = 0;
+                for (int row = (int) bounds[1]; row < bounds[5]; row++)
+                    for (int col = (int) bounds[0]; col < bounds[4]; col++)
+                        hits[row*size+col]++;
+            });
+            for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
+                boolean solid = pixels[y*size + (mirror ? size-1-x : x)];
+                if (hits[y*size+x] != (solid ? 1 : 0)) throw new AssertionError("Item silhouette mismatch");
+            }
+        }
+        System.out.println("Held item silhouette, inset UVs and transparent holes passed");
     }
 }

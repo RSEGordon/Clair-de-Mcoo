@@ -466,10 +466,16 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::beamEntityOcclusionEnabled, IrisAddonConfig::setBeamEntityOcclusionEnabled));
         body.addChild(occlusionRow(context));
         body.addChild(gridRow(context));
-        body.addChild(sectionHeader(context, "光柱轮廓"));
-        body.addChild(sliderRow(context, "光束强度：", 0.10f, 3.00f,
+        body.addChild(sectionHeader(context, "光束与光斑亮度"));
+        body.addChild(sliderRow(context, "光束亮度：", 0.00f, 3.00f,
                 IrisAddonConfig::beamIntensity, IrisAddonConfig::setBeamIntensity,
                 IrisAddonPanelScreen::percent));
+        body.addChild(sliderRow(context, "光斑亮度：", 0.00f, 3.00f,
+                IrisAddonConfig::beamSurfaceLightIntensity, IrisAddonConfig::setBeamSurfaceLightIntensity,
+                IrisAddonPanelScreen::percent));
+        body.addChild(toggleRow(context, "表面光斑",
+                IrisAddonConfig::beamSurfaceLightEnabled, IrisAddonConfig::setBeamSurfaceLightEnabled));
+        body.addChild(sectionHeader(context, "光柱轮廓与介质"));
         body.addChild(sliderRow(context, "光锥边缘锐度：", 0.30f, 0.92f,
                 IrisAddonConfig::beamEdgeSharpness, IrisAddonConfig::setBeamEdgeSharpness,
                 IrisAddonPanelScreen::percent));
@@ -481,12 +487,6 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::beamMaxOpacity, IrisAddonConfig::setBeamMaxOpacity,
                 IrisAddonPanelScreen::percent));
 
-        body.addChild(sectionHeader(context, "表面与介质"));
-        body.addChild(toggleRow(context, "表面光斑",
-                IrisAddonConfig::beamSurfaceLightEnabled, IrisAddonConfig::setBeamSurfaceLightEnabled));
-        body.addChild(sliderRow(context, "光斑照亮强度：", 0.00f, 3.00f,
-                IrisAddonConfig::beamSurfaceLightIntensity, IrisAddonConfig::setBeamSurfaceLightIntensity,
-                IrisAddonPanelScreen::percent));
         body.addChild(sliderRow(context, "水下散射增强：", 1.00f, 3.50f,
                 IrisAddonConfig::beamWaterScatterBoost, IrisAddonConfig::setBeamWaterScatterBoost,
                 IrisAddonPanelScreen::decimal));

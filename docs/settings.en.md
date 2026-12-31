@@ -9,14 +9,14 @@ Clair creates `config/clair_de_mcoo.properties` in your instance on first launch
 | Key | Default | Effect |
 | --- | --- | --- |
 | `beam.enabled` | `true` | Volumetric beams |
-| `beam.intensity` | `1.0` | Overall intensity, 0.1–3.0 |
+| `beam.intensity` | `1.0` | Volumetric beam brightness, 0–3.0. Set to 0 to keep only surface lighting |
 | `beam.edgeSharpness` | `0.72` | Edge sharpness, 0.30–0.92 |
 | `beam.maxOpacity` | `0.68` | Maximum opacity, 0.20–0.90 |
 | `beam.occlusionMode` | `gpu` | Occlusion backend, gpu or cpu |
 | `beam.gridSize` | `64` | Occlusion grid size, 16, 32, 64 or 128 |
 | `beam.entityOcclusionEnabled` | `true` | Entity occlusion. Keep enabled for driving. |
 | `beam.surfaceLightEnabled` | `true` | Surface illumination |
-| `beam.surfaceLightIntensity` | `1.0` | Surface intensity, 0–3.0 |
+| `beam.surfaceLightIntensity` | `1.0` | Brightness on walls, floors and entities, 0–3.0. Set to 0 to keep only the volumetric beam |
 | `beam.refractionEnabled` | `true` | Refraction through water and glass |
 | `beam.opticalRays` | `144` | Base ray count for reflections and refractions, 64, 144 or 256 |
 | `optics.pbr` | `true` | LabPBR material decoding |

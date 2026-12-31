@@ -11,6 +11,7 @@
     "MinecraftIrisLifecycleMixin",
     "MinecraftTickIrisMixin",
     "SpyglassLayerMixin",
+    "HeldItemLayerMixin",
     "VoxelChangesMixin",
     "VoxyMeshLightsMixin",
     "VoxyVisibleLightsMixin",

@@ -7,8 +7,6 @@ import static dev.mcoo.irisaddon.optics.RayMath.smoothstep01;
  * and the disk of secondary rays on the same profile. Radius 1 is the outer cone.
  */
 record BeamProfile(float inner, float focus, float gain, float head) {
-    /** 全局亮度标定（100% / 45° / 100 格在实机上目视标定）。 */
-    static float intensity() { return 0.55f * IrisAddonConfig.beamIntensity(); }
 
     static BeamProfile forLight(VolumetricBeam beam, EditorOptics.Emitter editor) {
         BeamProfile p = IrisAddonConfig.beamProfile(beam.apertureRadius());

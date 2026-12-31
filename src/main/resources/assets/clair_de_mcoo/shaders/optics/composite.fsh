@@ -16,7 +16,6 @@ uniform vec2 uHalfRes;
 uniform float uMaxOpacity;
 uniform vec3 uFogColor;
 uniform int uSurfaceLightEnabled;
-uniform float uSurfaceLightIntensity;
 
 float linearSceneDepth(vec2 uv) {
     float d = texture(uSceneDepth, clamp(uv, vec2(0.0005), vec2(0.9995))).r;
@@ -88,8 +87,7 @@ void main() {
 
     vec3 litDelta = vec3(0.0);
     if (uSurfaceLightEnabled != 0) {
-        vec3 spotLight = rawSpot * uSurfaceLightIntensity;
-        litDelta = spotResponse(texture(uSceneColor, uv).rgb, spotLight, uHdrCapture);
+        litDelta = spotResponse(texture(uSceneColor, uv).rgb, rawSpot, uHdrCapture);
         if (!uHdrCapture) litDelta *= 0.85;
     }
     if (uHdrCapture) {

@@ -4,9 +4,11 @@
 
 Clair de Mcoo adds lighting and lens effects to Iris shaders on **Minecraft Java 26.2**. Shine a light through stained glass to cast color on a wall. In Flashback, widen an area light to soften the shadow of a window frame.
 
-[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.11) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.12) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![Prism dispersion, replay lighting and laser reflection](docs/images/clair-6.jpg)
+
+**[6.0.12 release notes (Chinese)](docs/release-6.0.12.md)** · Fixes pointer alignment in Vision on newer HiOre versions. Clicking the down arrow minimizes the window again, and the frosted glass blurs only the scenery behind each panel.
 
 **[6.0.11 release notes (Chinese)](docs/release-6.0.11.md)** · The new Vision glass theme lets you adjust lights in the live world with multiple floating settings windows. A soft fade indicates more settings above or below.
 

@@ -1,29 +1,25 @@
 package dev.mcoo.irisaddon.mixin.client;
 
-import dev.hiore.components.platform.IInputEvent;
+import dev.hiore.components.platform.IInputSink;
 import dev.mcoo.irisaddon.ui.IrisAddonPanelScreen;
-import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.ModifyVariable;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
 
-/** Invert the display projection before HiOre applies the scene offset and fit. */
+/** Route both passive hover and active input through the owning screen's projection. */
 @Pseudo
-@Mixin(targets = "dev.hiore.adapter262.HiOreHost", remap = false)
+@Mixin(targets = "dev.hiore.adapter262.OreFabricScreenHost", remap = false)
 abstract class HiOreInputMixin {
-    // Once Done/Esc commits the settings, the outgoing screen is paint-only.
-    @Inject(method = "dispatchInput", at = @At("HEAD"), cancellable = true, require = 0)
-    private static void clair$closing(CallbackInfoReturnable<Boolean> result) {
-        if (Minecraft.getInstance().gui.screen() instanceof IrisAddonPanelScreen panel && panel.exiting())
-            result.setReturnValue(true);
-    }
-
-    @ModifyVariable(method = "dispatchInput", at = @At("HEAD"), argsOnly = true, ordinal = 0, require = 0)
-    private static IInputEvent clair$mapPointer(IInputEvent event) {
-        return Minecraft.getInstance().gui.screen() instanceof IrisAddonPanelScreen panel
-                ? panel.adjustPointer(event) : event;
+    // The bridge has converted Minecraft GUI units to HiOre units, but neither
+    // the old HiOreHost nor the new SceneTickDriver has applied scene fit yet.
+    @ModifyArg(method = "bindScreenEvents", index = 1, require = 0, at = @At(value = "INVOKE",
+            target = "Ldev/hiore/adapter262/Fabric26InputBridge;<init>(Lnet/minecraft/client/gui/screens/Screen;Ldev/hiore/components/platform/IInputSink;I)V"))
+    private IInputSink clair$route(Screen screen, IInputSink sink, int preferredGuiScale) {
+        if (!(screen instanceof IrisAddonPanelScreen panel) || !(sink instanceof IInputSink.Routing route))
+            return sink;
+        // Once Done/Esc commits the settings, the outgoing screen is paint-only.
+        return (IInputSink.Routing) event -> panel.exiting() || route.dispatch(panel.adjustPointer(event));
     }
 }

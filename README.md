@@ -4,9 +4,11 @@
 
 Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头效果。把一束光打进染色玻璃，颜色会一直落到墙上。在 Flashback 里拉宽面光源，还能看到窗框的影子随之变软。
 
-[**最新版本**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.11) · [配置速查](docs/settings.md) · [光照与渲染参考文献](REFERENCE.md) · [更新记录](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[**最新版本**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.12) · [配置速查](docs/settings.md) · [光照与渲染参考文献](REFERENCE.md) · [更新记录](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![棱镜分光、回放布光与激光反射](docs/images/clair-6.jpg)
+
+**[6.0.12 更新说明](docs/release-6.0.12.md)** · 修复新版 HiOre 下 Vision 面板的鼠标错位和磨砂失效问题。直接点击向下箭头即可收起窗口，面板背后的场景恢复局部模糊。
 
 **[6.0.11 更新说明](docs/release-6.0.11.md)** · 新增 Vision 玻璃主题。把不同分类弹成独立浮窗，边看游戏实景边调灯。列表边缘会渐隐，提示还有内容可滚动。
 

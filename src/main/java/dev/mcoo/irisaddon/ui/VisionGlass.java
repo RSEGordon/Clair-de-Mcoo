@@ -54,12 +54,13 @@ final class VisionGlass {
         float x = b.x(), y = b.y(), w = b.width(), h = b.height();
         boolean dock = layer == Layer.DOCK;
         float r = radius(b, dock);
-        // HiOre's SDF bevel darkens the interior to 32% of its rim RGB.
         int blur = Minecraft.getInstance().options.getMenuBackgroundBlurriness();
         boolean acrylic = VisionAcrylic.active();
         int opacity = acrylic ? (dock ? 150 : 137) : LampPreview.live() || blur == 0 ? 228 : blur < 3 ? 195 : 164;
-        int tint = acrylic ? 0xbac8df : 0xabb9d0;
-        rounded(g, x, y, w, h, r, opacity << 24 | tint, .42f);
+        // Newer HiOre treats a nonzero border as stroke only. The acrylic pass
+        // needs filled alpha. Keep the old 32% interior tint and let VisionHighlight draw the rim.
+        int tint = acrylic ? 0x3c4047 : 0x373b43;
+        rounded(g, x, y, w, h, r, opacity << 24 | tint);
     }
 
     // The falloff texture has zero coverage outside its inscribed ellipse. Keep the

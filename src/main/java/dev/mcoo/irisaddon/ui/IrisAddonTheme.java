@@ -2,13 +2,14 @@ package dev.mcoo.irisaddon.ui;
 
 import dev.hiore.adapter262.HiOreHost;
 import dev.hiore.theme.ColorRole;
-import java.lang.reflect.Method;
-import java.util.Locale;
 import dev.hiore.theme.OreTheme;
 import dev.hiore.theme.OreTokens;
 import dev.hiore.theme.Radius;
+import dev.mcoo.irisaddon.IrisAddonConfig;
+import java.lang.reflect.Method;
+import java.util.Locale;
 
-/** Follow the HiOre hub when opening. Preview changes stay local to this host. */
+/** Follow the hub unless the user chose Clair's local glass theme. */
 final class IrisAddonTheme {
     private static final int LIP_COLOR = 0xFFFFE08A;
 
@@ -18,25 +19,30 @@ final class IrisAddonTheme {
             .override(ColorRole.TEXT_MUTED, 0xFFCDD2D8)
             .build();
 
-    private static final String[] NAMES = {"Ore", "Modern", "Soft"};
-    private final OreTheme[] themes = {DARK_GLOW, null, null};
+    private static final String[] NAMES = {"Ore", "Modern", "Soft", "Vision"};
+    private static OreTheme vision;
+    private final OreTheme[] themes = new OreTheme[NAMES.length];
     private Method setTheme;
     private int index;
 
     IrisAddonTheme() {
+        themes[0] = DARK_GLOW;
         // HiOre 1.x lacks the catalog, extra tokens and live theme setter.
         try {
             Class<?> catalog = Class.forName("dev.hiore.adapter262.HiOreModCatalog");
-            String name = System.getProperty("hiore.hubTheme", "");
+            String name = IrisAddonConfig.visionTheme() ? "vision" : System.getProperty("hiore.hubTheme", "");
             if (name.isBlank()) name = (String) catalog.getMethod("hubThemeName").invoke(null);
             OreTheme rounded = (OreTheme) OreTokens.class.getField("SOFT").get(null);
             themes[0] = palette(rounded, 0xff247c63, 0xff83e4c1, 0xff193f36);
             themes[1] = palette(rounded, 0xff386fe1, 0xff8abaff, 0xff203859);
             themes[2] = palette(rounded, 0xff8055d6, 0xffc2a8ff, 0xff39295c);
+            if (vision == null) vision = VisionGlass.palette(rounded);
+            themes[3] = vision;
             setTheme = HiOreHost.class.getMethod("setTheme", OreTheme.class);
             index = switch (name.trim().toLowerCase(Locale.ROOT)) {
                 case "modern" -> 1;
                 case "soft" -> 2;
+                case "vision" -> 3;
                 default -> 0;
             };
         } catch (ReflectiveOperationException | LinkageError ignored) {
@@ -97,6 +103,7 @@ final class IrisAddonTheme {
     }
 
     OreTheme current() { return themes[index]; }
+    static boolean isVision(OreTheme theme) { return vision != null && theme == vision; }
     boolean switchable() { return setTheme != null; }
     String label() { return "主题 " + NAMES[index]; }
 
@@ -105,6 +112,7 @@ final class IrisAddonTheme {
         try {
             setTheme.invoke(host, themes[next]);
             index = next;
+            IrisAddonConfig.setVisionTheme(isVision(current()));
             return true;
         } catch (ReflectiveOperationException | LinkageError failure) {
             dev.mcoo.irisaddon.McooLightIrisAddon.LOGGER.warn("HiOre 主题切换失败", failure);

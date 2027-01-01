@@ -4,6 +4,28 @@
 
 Clair creates `config/clair_de_mcoo.properties` in your instance on first launch. Close the panel before editing the file. Clair checks for changes about once a second. The tables list common settings for a fresh configuration. Presets and existing files can override them. A multiplier of `1.0` means 100%.
 
+## Panel appearance
+
+With HiOre 2.0, `ui.theme=hiore` follows the hub by default and `ui.theme=vision` enables Vision. The 主题 button is at the top right in regular themes and on the lower toolbar in Vision. This preference applies only to the shared panel for Clair and its add-ons.
+
+**Adjust lighting in the world.** Vision preserves your camera angle and blurs the view only beneath the glass. A soft highlight follows the pointer along panel edges. The curved projection affects the panels. They move faster against the pointer near the edges of the screen and hold still while you drag a slider. When you open settings from the title screen, a sample lamp illustrates beams, reflection, lasers, bloom and starbursts.
+
+**Window motion.** Panels appear in sequence when you open Vision. A tool window settles with a slight bounce as it opens or docks. Press Esc or click 完成 to save and close. If the HiOre theme requests reduced motion, windows move directly to their final positions.
+
+**Navigate.** Click a category name to switch the main panel on the right. The frosted highlight follows that panel. You can also focus a category with Tab and press Enter.
+
+**Open a tool window.** Hover over a category and click ↗ at the right edge or press Shift + Enter. Several tools can stay open at once. A blue dot indicates an open tool and a ring indicates a minimized one. Click ↗ again to bring the same tool forward or restore it. The ↗ button on the main panel pops out its current page and returns to the last available page. If you have not visited another page yet, click any category name to reopen the main panel.
+
+**Dock a tool.** Click the category name, use 移回主面板 on the tool window or double-click its title. The page keeps its settings and scroll position within the available range. If the entire page fits, it scrolls to the top. Other tools stay in place.
+
+**Scroll through settings.** A soft fade at either edge signals more settings in that direction. At the top or bottom, the first or last row is fully visible.
+
+**Arrange windows.** Drag a title or the top edge of a toolbar. Use the down arrow to minimize the inspector or a tool window. The round icons follow your view. Hover to see the name and click to restore the window. The navigation rail and both toolbars stay available. The × button closes only that tool. All windows share one configuration. Double-click the main panel title or the upper rim of a toolbar to reset positions. The layout lasts until you leave the panel.
+
+**Toolbar sizing.** When you minimize the main panel or pop out its last page, [both toolbars extend to the right](images/panel-expanded.jpg). The buttons and their click targets widen together. Text and icons keep their size. If the previous page fills the main panel, the bars keep their original widths.
+
+The preset and action toolbars stay above the settings windows. Even with all category windows closed, you can still change themes, reset settings, save a custom preset or click 完成 on the lower toolbar.
+
 ## Beams and surfaces
 
 | Key | Default | Effect |

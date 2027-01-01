@@ -191,6 +191,7 @@ public final class MicroVoxelRayChecks {
         if (edge.nz()<.99984 || Math.abs(edge.energy()-.04)>.001)
             throw new AssertionError("normal tilt / dielectric energy");
         System.out.println("LabPBR checks passed");
+        dev.mcoo.irisaddon.ui.VisionChecks.run();
         System.out.println("MicroVoxelRay passed " + checks + " cases");
     }
 

@@ -221,8 +221,9 @@ jar {
 
 sourceSets {
     microCheck {
-        compileClasspath += sourceSets.main.output
-        runtimeClasspath += sourceSets.main.output
+        def joml = sourceSets.main.compileClasspath.filter { it.name.startsWith('joml-') }
+        compileClasspath += sourceSets.main.output + joml
+        runtimeClasspath += sourceSets.main.output + joml
     }
 }
 tasks.register('microRayTest', JavaExec) {

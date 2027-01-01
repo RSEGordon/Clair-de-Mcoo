@@ -16,7 +16,9 @@ import dev.hiore.theme.ColorRole;
 import dev.hiore.layout.LayoutStyle;
 import dev.hiore.components.OreWidget;
 import dev.hiore.components.TextAlign;
+import dev.hiore.components.platform.IInputEvent;
 import dev.hiore.components.platform.IText;
+import dev.hiore.components.platform.InputEvent;
 import dev.hiore.components.scene.SceneModel;
 import dev.hiore.theme.ButtonVariant;
 import dev.hiore.theme.OreTheme;
@@ -25,12 +27,15 @@ import dev.hiore.theme.Space;
 import dev.hiore.theme.TypeRole;
 import dev.mcoo.irisaddon.IrisAddonConfig;
 import dev.mcoo.irisaddon.IrisCompat;
+import dev.mcoo.irisaddon.LightStudy;
 import dev.mcoo.irisaddon.McooLightIrisAddon;
 import dev.mcoo.irisaddon.ui.IrisAddonModSwitcher.Brand;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import org.joml.Vector2f;
 
 import java.lang.reflect.Constructor;
 import java.util.ArrayList;
@@ -42,17 +47,18 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** Settings shell with a fixed navigation rail and independent scrolling pages. */
-public final class IrisAddonPanelScreen extends Screen {
+public final class IrisAddonPanelScreen extends Screen implements VisionSurface.Host {
     private static final float NAV_W = 126f;
-    private static final float CONTENT_W = 414f;
-    private static final float MAIN_W = CONTENT_W + 36f;
+    private static final float CLASSIC_MAIN_W = 450f;
     private static final float PADDING = PanelElements.PANEL_INSET;
     private static final float COLUMN_GAP = 14f;
-    private static final float PANEL_W = NAV_W + MAIN_W + COLUMN_GAP + 2 * PADDING;
+    private static final float PANEL_W = NAV_W + CLASSIC_MAIN_W + COLUMN_GAP + 2 * PADDING;
     private static final int PANEL_H = 446;
     private static final int COMPACT_H = 334;
     private static final float TITLE_H = 38f;
     private static final float PRESET_H = 22f;
+    private static final float HEADER_ACTION_W = 86f;
+    private static final float PRESET_LABEL_W = 54f;
     private static final float ROW_H = 22f;
     private static final float COMPACT_ROW_H = 21f;
     private static final float SECTION_H = 19f;
@@ -61,18 +67,21 @@ public final class IrisAddonPanelScreen extends Screen {
     private float panelHeight, pageHeight, bodyHeight;
     private final float rowGap = 5f;
     private OreLabel heading, intro;
-    private static final float NOTE_W = CONTENT_W;
+    private float mainWidth, contentWidth, segmentLabelWidth, segmentWidth;
+    private VisionLayout layout;
+    private OreBox canvas;
+    private ComponentContext components;
+    private boolean spatial, rebuild;
+    private final VisionSurface surface = new VisionSurface();
+    private VisionMotion stage;
+    private LampPreview preview;
     private static final float TOGGLE_W = 30f;
-    private static final float HALF_W = (CONTENT_W - 16f) / 2f;
-    private static final float SEG_LABEL_W = 128f;
-    private static final float SEG_CONTROL_W = CONTENT_W - SEG_LABEL_W - 4f;
-
     private static final float[] RESOLUTION_VALUES = {0.25f, 0.50f, 0.75f, 1.00f};
 
     private final List<Runnable> refreshers = new ArrayList<>();
 
     private HiOreHost host;
-    private OreBox root;
+    private OreWidget root;
 
     private OreBox currentPage;
     private OreLabel statusLabel;
@@ -81,7 +90,8 @@ public final class IrisAddonPanelScreen extends Screen {
     private void cycleTheme() {
         if (host != null && host.isMounted() && theme.cycle(host)) {
             themeButton.setText(new LiteralText(theme.label()));
-            flash("临时预览，重开跟随 HiOre");
+            rebuild = spatial != IrisAddonTheme.isVision(theme.current());
+            flash(IrisAddonTheme.isVision(theme.current()) ? "下次仍使用 Vision" : "临时预览，重开跟随 HiOre");
         }
     }
 
@@ -116,6 +126,7 @@ public final class IrisAddonPanelScreen extends Screen {
     private Consumer<Brand> showBrand;
     private int page;
     private int pendingPage = -1;
+    private final List<Integer> mainHistory = new ArrayList<>();
     private boolean saved;
     private final IrisAddonTheme theme = new IrisAddonTheme();
 
@@ -138,7 +149,7 @@ public final class IrisAddonPanelScreen extends Screen {
             pollSegments();
             this.host.unmount();
         }
-        this.refreshers.clear();
+        releasePreview();
         // The Minecraft CJK bitmap has two texels per GUI pixel. A fractional
         // downscale below 2x drops entire strokes. Fit the layout around the font.
         var window = net.minecraft.client.Minecraft.getInstance().getWindow();
@@ -146,14 +157,59 @@ public final class IrisAddonPanelScreen extends Screen {
         int desired = Math.max(2, Math.round(height * .84f / 400f));
         guiScale = Math.max(2, Math.min(desired, (int) (window.getWidth() / (PANEL_W + 8f))));
         panelHeight = Math.clamp(Math.round(height * .86f / guiScale), COMPACT_H, PANEL_H);
-        pageHeight = panelHeight - 2 * PADDING - TITLE_H - PRESET_H - 24f;
-        bodyHeight = pageHeight - 36f;
+        // Match HiOre's CONTAIN fit so the classic frame keeps its original position and scale.
+        float vw = Math.round(window.getGuiScaledWidth() * window.getGuiScale() / (float)guiScale) - 8;
+        float vh = Math.round(window.getGuiScaledHeight() * window.getGuiScale() / (float)guiScale) - 8;
+        float fit = Math.clamp(Math.min(vw / PANEL_W, vh / panelHeight), .1f, 1f);
+        layout = theme.switchable() ? VisionLayout.fit(Math.max(PANEL_W, (float)Math.floor(vw/fit)),
+                Math.max(panelHeight, (float)Math.floor(vh/fit))) : VisionLayout.fit(PANEL_W, panelHeight);
 
         try {
             this.host = HiOreHost.mount(this, sceneModel(List.of(this::buildRoot)));
         } catch (RuntimeException | LinkageError failure) {
             theme.releaseFont();
             throw failure;
+        }
+    }
+
+    boolean livePreview() {
+        return spatial && minecraft.level != null;
+    }
+
+    @Override public boolean hasVisionSurface() {
+        return surface.active();
+    }
+
+    /** Convert a flat framebuffer position into a position on the visible HUD. */
+    public Vector2f projected(float x, float y) {
+        return surface.projected(x, y);
+    }
+
+    public IInputEvent adjustPointer(IInputEvent event) {
+        if (!spatial) return event;
+        if (stage != null) stage.input(event.kind());
+        return switch (event.kind()) {
+            case POINTER_MOVE, POINTER_DOWN, POINTER_UP, WHEEL -> {
+                var p = surface.pointer(event.x(), event.y(), guiScale);
+                yield p == null ? event : new InputEvent(event.kind(), p.x, p.y, event.code(),
+                        event.modifiers(), event.character());
+            }
+            default -> event;
+        };
+    }
+
+    @Override
+    protected void extractBlurredBackground(GuiGraphicsExtractor graphics) {
+        if (!livePreview()) super.extractBlurredBackground(graphics);
+    }
+
+    @Override
+    protected void extractMenuBackground(GuiGraphicsExtractor graphics) {
+        // Screen has already blurred the world or panorama according to the user's menu setting.
+        if (spatial) {
+            if (!livePreview()) graphics.fillGradient(0, 0, width, height, 0x18091021, 0x52080d1c);
+        } else {
+            super.extractMenuBackground(graphics);
         }
     }
 
@@ -171,20 +227,56 @@ public final class IrisAddonPanelScreen extends Screen {
     @Override
     public void tick() {
         super.tick();
-        if (this.pendingPage >= 0) {
-            int next = this.pendingPage;
-            this.pendingPage = -1;
-            if (next != this.page) {
-                applyPage(next);
+        if (exiting()) {
+            if (stage.finished() && minecraft.gui.screen() == this) super.onClose();
+            return;
+        }
+        if (stage != null) {
+            var request = stage.takeRequest();
+            if (request != null) {
+                switch (request.action()) {
+                    case SHOW -> showMain(request.page());
+                    case FLOAT -> popOut(request.page());
+                    case CLOSE -> closePage(request.page());
+                }
+                stage.arrive(request);
+                host.scene().tree().invalidate();
             }
+        } else if (pendingPage >= 0) {
+            applyPage(pendingPage);
+            pendingPage = -1;
+        }
+        pollSegments();
+        if (rebuild) {
+            host.scene().tree().clearFocus();
+            releasePreview();
+            canvas.removeChild(canvas.children().get(0));
+            canvas.addChild(buildFrame(components));
+            host.scene().tree().invalidate();
+        }
+        if (preview != null && preview.parent() != null) {
+            LightStudy.Mode mode = sampleMode();
+            preview.tick(mode == null ? LightStudy.Mode.BEAM : mode);
         }
         updateStatus();
-        pollSegments();
     }
+
+    private void releasePreview() {
+        pendingPage = -1;
+        mainHistory.clear();
+        stage = null;
+        surface.close();
+        if (preview != null) preview.close();
+        preview = null;
+    }
+
+    public boolean exiting() { return stage != null && stage.closing(); }
 
     @Override
     public void onClose() {
+        if (exiting()) return;
         saveConfig();
+        if (stage != null && stage.beginExit()) return;
         super.onClose();
     }
 
@@ -193,6 +285,7 @@ public final class IrisAddonPanelScreen extends Screen {
         try {
             saveConfig();
         } finally {
+            releasePreview();
             theme.releaseFont();
             super.removed();
         }
@@ -217,7 +310,7 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig.applyPreset(chosen);
                 refreshAllControls();
                 if (chosen == IrisAddonConfig.Preset.CUSTOM && !IrisAddonConfig.hasCustomPreset()) {
-                    flash("尚未保存自定义档位，请点右侧「存为自定义」");
+                    flash(spatial ? "请先存为自定义" : "尚未保存自定义档位，请点右侧「存为自定义」");
                 } else {
                     flash("已切换至 " + chosen.label + " 档位");
                 }
@@ -264,6 +357,7 @@ public final class IrisAddonPanelScreen extends Screen {
     private void flash(String text) {
         this.flashNotice = text;
         this.flashUntilNanos = System.nanoTime() + 2_600_000_000L;
+        if (stage != null) stage.notice(text, flashUntilNanos);
         updateStatus();
     }
 
@@ -290,7 +384,7 @@ public final class IrisAddonPanelScreen extends Screen {
 
     private void updateStatus() {
         if (this.statusLabel != null) {
-            if (this.flashNotice != null && System.nanoTime() < this.flashUntilNanos) {
+            if (!spatial && this.flashNotice != null && System.nanoTime() < this.flashUntilNanos) {
                 this.statusLabel.setText(new LiteralText(this.flashNotice));
             } else {
                 this.flashNotice = null;
@@ -311,6 +405,25 @@ public final class IrisAddonPanelScreen extends Screen {
     }
 
     private OreWidget buildRoot(ComponentContext context) {
+        if (!theme.switchable()) return buildFrame(context);
+        components = context;
+        canvas = new OreBox(context);
+        canvas.style().width(layout.width()).height(layout.height());
+        canvas.addChild(buildFrame(context));
+        return canvas;
+    }
+
+    private OreWidget buildFrame(ComponentContext context) {
+        rebuild = false;
+        spatial = IrisAddonTheme.isVision(theme.current());
+        mainWidth = spatial ? layout.inspector() - 2 * PADDING : CLASSIC_MAIN_W;
+        contentWidth = mainWidth - (spatial ? 28 : 36);
+        segmentLabelWidth = spatial ? Math.min(96, Math.round(contentWidth * .37f)) : 128;
+        segmentWidth = contentWidth - segmentLabelWidth - 4;
+        pageHeight = spatial ? layout.sideHeight() - 2 * PADDING - 48 - 8
+                             : panelHeight - 2 * PADDING - TITLE_H - PRESET_H - 24f;
+        bodyHeight = spatial ? pageHeight : pageHeight - 36f;
+        refreshers.clear();
         pages.clear();
         pages.add(new Page("灯光与材质", "体积光束", "调整光柱的轮廓、遮挡和落在表面的光斑",
                 IrisAddonPanelIcons.BEAM, beamPage(context)));
@@ -342,13 +455,17 @@ public final class IrisAddonPanelScreen extends Screen {
             initialScreen = null;
         }
         if (page >= pages.size()) page = 0;
+        if (spatial) return visionFrame(context);
         float innerHeight = panelHeight - 2 * PADDING;
         OreWidget frame = theme.switchable()
-                ? new PanelElements.Surface(context, ColorRole.SURFACE_BASE) : new OreBox(context);
+                ? new PanelElements.Surface(context, PanelElements.Layer.FRAME) : new OreBox(context);
         frame.style().width(PANEL_W).height(panelHeight).padding(Insets.uniform(PADDING))
                 .direction(LayoutStyle.Direction.ROW).gap(COLUMN_GAP);
+        if (theme.switchable()) frame.style().position(LayoutStyle.Position.ABSOLUTE)
+                .left(Math.round((layout.width() - PANEL_W) / 2)).top(Math.round((layout.height() - panelHeight) / 2));
         frame.addChild(navigation(context, innerHeight));
-        this.root = column(context, MAIN_W, innerHeight, 12f);
+        this.root = new PanelElements.Surface(context, PanelElements.Layer.MAIN);
+        root.style().width(mainWidth).height(innerHeight).direction(LayoutStyle.Direction.COLUMN).gap(12f);
         frame.addChild(root);
         root.addChild(titleRow(context));
         root.addChild(presetBar(context));
@@ -357,17 +474,123 @@ public final class IrisAddonPanelScreen extends Screen {
         return frame;
     }
 
+    private LightStudy.Mode sampleMode() {
+        IconKey icon = pages.get(page).icon();
+        if (icon.equals(IrisAddonPanelIcons.BEAM)) return LightStudy.Mode.BEAM;
+        if (icon.equals(IrisAddonPanelIcons.ADVANCED)) return LightStudy.Mode.OPTICS;
+        if (icon.equals(IrisAddonPanelIcons.LASER)) return LightStudy.Mode.LASER;
+        if (icon.equals(IrisAddonPanelIcons.BLOOM)) return LightStudy.Mode.BLOOM;
+        if (icon.equals(IrisAddonPanelIcons.STARBURST)) return LightStudy.Mode.STAR;
+        return null;
+    }
+
+    private OreWidget visionFrame(ComponentContext c) {
+        root = currentPage = null;
+        statusLabel = heading = intro = null;
+        stage = new VisionMotion(c, layout, guiScale, surface);
+        float edge = layout.edge(), center = layout.centerX();
+        // In a world leave the entire background to Minecraft. No lamp texture or sampling jobs.
+        if (minecraft.level == null) {
+            float size = (float)Math.floor(layout.sampleSize());
+            preview = new LampPreview(c, Math.clamp((int)(size * guiScale), 256, 512));
+            preview.style().width(size).height(size);
+            stage.place(preview, Math.round(center-size/2), Math.round((layout.height()-size)/2), VisionDynamics.Role.LAMP);
+        }
+        stage.place(navigation(c, layout.sideHeight()), edge, edge, VisionDynamics.Role.RAIL);
+
+        stage.docks = new VisionDocks(c, stage, layout);
+        float presets = Math.min(416, layout.centerWidth());
+        var top = dock(c, presets);
+        top.style().justifyContent(LayoutStyle.Justify.CENTER);
+        var title = dockCaption(c, centerLabelSized(c, "性能档位", PRESET_LABEL_W));
+        var choices = presetChoices(c, presets, VisionLayout.BUTTON);
+        top.addChild(title);
+        top.addChild(choices);
+        stage.docks.mount(top, VisionDynamics.Role.TOP, w -> {
+            float label = presets >= 318 ? PRESET_LABEL_W : Math.min(PRESET_LABEL_W, Math.round((w-presets)*.4f));
+            sizeCaption(title, label, PRESET_LABEL_W);
+            choices.style().width(Math.min(648, w-2*PADDING-label));
+        });
+
+        // Global actions stay reachable even after the last settings window is closed.
+        float width = Math.min(404, layout.centerWidth());
+        var bottom = dock(c, width);
+        bottom.style().gap(4);
+        boolean compact = width < 300;
+        float statusWidth = width >= 390 ? width - 314 : 0;
+        float themeWidth = compact ? 35 : HEADER_ACTION_W;
+        float saveWidth = compact ? 60 : 72;
+        float remaining = width - 2*PADDING - themeWidth - saveWidth - 16 - statusWidth;
+        float resetWidth = Math.round(remaining*.56f);
+        themeButton = button(c, compact ? "主题" : theme.label(), ButtonVariant.SECONDARY, themeWidth, this::cycleTheme);
+        if (!compact) themeButton.showThemeIcon();
+        statusLabel = PanelElements.tint(centerLabelSized(c, statusText(), 76), ColorRole.TEXT_SECONDARY);
+        var status = dockCaption(c, statusLabel);
+        var reset = button(c, "恢复默认", ButtonVariant.GHOST, resetWidth, this::resetDefaults);
+        var save = saveButton(c, saveWidth, VisionLayout.BUTTON);
+        var done = button(c, "完成", ButtonVariant.PRIMARY, remaining-resetWidth, this::onClose);
+        bottom.addChild(themeButton);
+        bottom.addChild(status);
+        bottom.addChild(reset);
+        bottom.addChild(save);
+        bottom.addChild(done);
+        stage.docks.mount(bottom, VisionDynamics.Role.BOTTOM, w -> {
+            float extra = w - width;
+            // Cap button growth on wide monitors. The status area takes the remaining space.
+            float themeGrow = Math.min(20, Math.round(extra*.1f));
+            float resetGrow = Math.min(36, Math.round(extra*.16f));
+            float saveGrow = Math.min(34, Math.round(extra*.14f));
+            float doneGrow = Math.min(40, Math.round(extra*.18f));
+            themeButton.style().width(themeWidth + themeGrow);
+            reset.style().width(resetWidth + resetGrow);
+            save.style().width(saveWidth + saveGrow);
+            done.style().width(remaining - resetWidth + doneGrow);
+            sizeCaption(status, statusWidth + extra - themeGrow - resetGrow - saveGrow - doneGrow, 76);
+        });
+        mountPage(page, 0);
+        if (flashNotice != null) stage.notice(flashNotice, flashUntilNanos);
+        return stage;
+    }
+
+    private static OreLabel centerLabelSized(ComponentContext c, String text, float width) {
+        return alignedLabel(c, text, TypeRole.LABEL, width, TextAlign.CENTER);
+    }
+
+    private static PanelElements.Surface dockCaption(ComponentContext c, OreLabel label) {
+        var holder = new PanelElements.Surface(c, PanelElements.Layer.FRAME);
+        holder.style().height(VisionLayout.BUTTON).justifyContent(LayoutStyle.Justify.CENTER)
+                .alignItems(LayoutStyle.Align.CENTER);
+        label.style().flexShrink(0);
+        holder.addChild(label);
+        return holder;
+    }
+
+    private static void sizeCaption(PanelElements.Surface holder, float width, float full) {
+        holder.style().width(width);
+        holder.reveal(VisionDynamics.ease((width-full+12)/12));
+    }
+
+    private static OreWidget dock(ComponentContext c, float width) {
+        var dock = new PanelElements.Surface(c, PanelElements.Layer.DOCK);
+        dock.style().width(width).height(VisionLayout.DOCK).direction(LayoutStyle.Direction.ROW)
+                .padding(Insets.uniform(PADDING)).alignItems(LayoutStyle.Align.CENTER);
+        return dock;
+    }
+
     private OreWidget navigation(ComponentContext c, float height) {
-        var nav = new PanelElements.Surface(c, ColorRole.SURFACE_CARD);
-        float inset = PanelElements.NAV_INSET;
-        float gap = 3f, brandHeight = 34f, groupHeight = 13f, actionHeight = 23f, spacerHeight = 1f;
-        nav.style().width(NAV_W).height(height).padding(new Insets(PADDING, inset, inset, inset))
+        var nav = new PanelElements.Surface(c, PanelElements.Layer.RAIL);
+        float inset = spatial ? VisionLayout.INSET : PanelElements.NAV_INSET;
+        float top = spatial ? VisionLayout.INSET : PADDING;
+        float width = spatial ? layout.rail() : NAV_W;
+        float gap = 3f, brandHeight = 34f, groupHeight = 13f, actionHeight = spatial ? VisionLayout.BUTTON : 23f, spacerHeight = 1f;
+        nav.style().width(width).height(height).padding(new Insets(top, inset, inset, inset))
                 .direction(LayoutStyle.Direction.COLUMN).gap(gap);
-        float w = NAV_W - 2 * inset;
+        float w = width - 2 * inset;
+        float brandInset = spatial ? 0 : PADDING - inset;
         OreBox brand = row(c, w, brandHeight);
-        brand.style().padding(new Insets(0, 0, 0, PADDING - inset));
+        brand.style().padding(new Insets(0, 0, 0, brandInset));
         OreBox mark = row(c, 28, 28);
-        OreLabel name = label(c, "", TypeRole.HEADING, w - 32 - (PADDING - inset));
+        OreLabel name = label(c, "", TypeRole.HEADING, w - 32 - brandInset);
         brand.addChild(mark);
         brand.addChild(name);
         showBrand = owner -> {
@@ -385,7 +608,7 @@ public final class IrisAddonPanelScreen extends Screen {
         int actions = openHub == null ? 1 : 2;
         // Keep both actions visible even at compact height with extension pages.
         int gaps = 1 + groups + pages.size() + actions; // brand + spacer + rows, minus one
-        float fixedHeight = PADDING + inset + brandHeight + spacerHeight
+        float fixedHeight = top + inset + brandHeight + spacerHeight
                 + groupHeight * groups + actionHeight * actions + gap * gaps;
         float itemHeight = Math.min(31f, (height - fixedHeight) / pages.size());
         for (int index = 0; index < pages.size(); index++) {
@@ -398,7 +621,11 @@ public final class IrisAddonPanelScreen extends Screen {
                 header.addChild(PanelElements.tint(label(c, group, TypeRole.CAPTION, w-14), ColorRole.TEXT_MUTED));
                 nav.addChild(header);
             }
-            var link = new PanelElements.Link(c, item.title(), item.icon(), () -> page == i, () -> requestPage(i));
+            var link = new PanelElements.Link(c, item.title(), item.icon(),
+                    () -> stage == null ? page == i : stage.mainPage() == i, () -> requestPage(i));
+            if (spatial) stage.category(link);
+            if (spatial) link.windowState(() -> stage.floating(i), () -> stage.folded(i),
+                    () -> stage.request(i, VisionMotion.Action.FLOAT));
             link.style().width(w).height(itemHeight);
             nav.addChild(link);
         }
@@ -407,17 +634,19 @@ public final class IrisAddonPanelScreen extends Screen {
         nav.addChild(spacer);
         var menu = new PanelElements.Link(c, "切换模组", IrisAddonPanelIcons.SWITCH, () -> false, this::openModSwitcher);
         menu.style().width(w).height(actionHeight);
+        if (spatial) menu.stage = stage;
         nav.addChild(menu);
         if (openHub != null) {
             var hub = new PanelElements.Link(c, "模组中心", IrisAddonPanelIcons.HUB, () -> false, openHub);
             hub.style().width(w).height(actionHeight);
+            if (spatial) hub.stage = stage;
             nav.addChild(hub);
         }
         return nav;
     }
 
     private OreBox titleRow(ComponentContext c) {
-        OreBox row = row(c, MAIN_W, TITLE_H);
+        OreBox row = row(c, mainWidth, TITLE_H);
         OreBox copy = column(c, 216, TITLE_H, 3);
         heading = label(c, pages.get(page).title(), TypeRole.TITLE, 216);
         intro = PanelElements.tint(label(c, pages.get(page).intro(), TypeRole.LABEL, 216), ColorRole.TEXT_MUTED);
@@ -425,11 +654,12 @@ public final class IrisAddonPanelScreen extends Screen {
         copy.addChild(intro);
         row.addChild(copy);
         statusLabel = alignedLabel(c, statusText(), TypeRole.LABEL,
-                MAIN_W - 220 - (theme.switchable() ? 90 : 0), TextAlign.END);
+                mainWidth - 220 - (theme.switchable() ? 90 : 0), TextAlign.END);
         PanelElements.tint(statusLabel, ColorRole.TEXT_SECONDARY);
         row.addChild(statusLabel);
         if (theme.switchable()) {
-            themeButton = smallButton(c, theme.label(), ButtonVariant.SECONDARY, 86f, this::cycleTheme);
+            themeButton = smallButton(c, theme.label(), ButtonVariant.SECONDARY, HEADER_ACTION_W, this::cycleTheme);
+            themeButton.showThemeIcon();
             row.addChild(themeButton);
         }
         return row;
@@ -437,42 +667,136 @@ public final class IrisAddonPanelScreen extends Screen {
 
     /** 顶部常驻性能档位条：Potato / Low / Med / High / Ultra / 自定义 + 存为自定义按钮。 */
     private OreBox presetBar(ComponentContext context) {
-        OreBox row = row(context, MAIN_W, PRESET_H);
-        float saveBtnW = 86f;
-        float labelW = 54f;
-        float segW = MAIN_W - labelW - saveBtnW - 8f;
-        row.addChild(label(context, "性能档位", TypeRole.LABEL, labelW));
+        OreBox row = row(context, mainWidth, PRESET_H);
+        float segW = mainWidth - PRESET_LABEL_W - HEADER_ACTION_W - 8f;
+        row.addChild(label(context, "性能档位", TypeRole.LABEL, PRESET_LABEL_W));
+        row.addChild(presetChoices(context, segW, PRESET_H));
+        row.addChild(saveButton(context, HEADER_ACTION_W, PRESET_H));
+        return row;
+    }
 
+    private PanelControl.Choice presetChoices(ComponentContext context, float segW, float height) {
         List<IText> labels = new ArrayList<>();
         for (IrisAddonConfig.Preset p : IrisAddonConfig.Preset.values()) {
             labels.add(new LiteralText(p.label));
         }
         this.presetIndex = IrisAddonConfig.activePreset().ordinal();
         PanelControl.Choice control = new PanelControl.Choice(context, labels);
-        control.style().width(segW).height(PRESET_H);
+        control.style().width(segW).height(height);
         control.select(this.presetIndex);
         this.presetControl = control;
         this.refreshers.add(() -> {
             this.presetIndex = IrisAddonConfig.activePreset().ordinal();
             control.select(this.presetIndex);
         });
-        row.addChild(control);
+        return control;
+    }
 
+    private PanelControl.Action saveButton(ComponentContext context, float width, float height) {
         PanelControl.Action saveCustom = new PanelControl.Action(context, ButtonVariant.SECONDARY,
                 new LiteralText("存为自定义"), () -> {
             IrisAddonConfig.saveCustomPreset();
             refreshAllControls();
             flash("已保存为自定义档位");
         });
-        saveCustom.style().width(saveBtnW).height(PRESET_H);
-        row.addChild(saveCustom);
-        return row;
+        saveCustom.style().width(width).height(height);
+        return saveCustom;
     }
 
     private void requestPage(int index) {
-        if (index >= 0 && index < pages.size()) {
-            this.pendingPage = index;
+        if (index < 0 || index >= pages.size()) return;
+        if (stage != null) stage.request(index, VisionMotion.Action.SHOW);
+        else pendingPage = index;
+    }
+
+    // Move the existing scroll pane between hosts. Its controls, scroll and refresh
+    // callbacks belong to the page, even when the window is closed or minimized.
+    private void detachBody(int index) {
+        var body = pages.get(index).body();
+        var tree = host.scene().tree();
+        for (var w = tree.focused(); w != null; w = w.parent()) {
+            if (w == body) { tree.clearFocus(); break; }
         }
+        body.parent().removeChild(body);
+    }
+
+    private void closePage(int index) {
+        if (!stage.opened(index)) return;
+        detachBody(index);
+        stage.removePage(index);
+    }
+
+    private void showMain(int index) {
+        int previous = stage.mainPage();
+        if (previous == index) {
+            stage.focusPage(index);
+            return;
+        }
+        if (stage.floating(index)) closePage(index);
+        mainHistory.remove(Integer.valueOf(index));
+        if (previous >= 0) {
+            mainHistory.add(previous);
+            detachBody(previous);
+        }
+        if (pages.get(page).brand() != pages.get(index).brand()) showBrand.accept(pages.get(index).brand());
+        page = index;
+        mountPage(index, 0);
+    }
+
+    private void popOut(int index) {
+        if (stage.floating(index)) {
+            stage.focusPage(index);
+            return;
+        }
+        mainHistory.remove(Integer.valueOf(index));
+        if (stage.mainPage() == index) {
+            // As with tearing off a tab, prefer the last page seen in the inspector.
+            if (!mainHistory.isEmpty()) {
+                int previous = mainHistory.removeLast();
+                showMain(previous);
+                mainHistory.remove(Integer.valueOf(index));
+            } else {
+                closePage(index);
+            }
+        }
+        mountPage(index, stage.freeSlot());
+    }
+
+    private void mountPage(int index, int slot) {
+        Page item = pages.get(index);
+        float height = layout.windowHeight(slot);
+        var main = slot == 0 ? stage.mainWindow() : null;
+        // Keep the inspector's frame, position and spring when only its contents change.
+        var panel = main == null ? new PanelElements.Surface(components, PanelElements.Layer.MAIN)
+                : main.widget;
+        if (main != null) {
+            panel.removeChild(panel.children().get(0));
+            main.describe(index, item.title(), item.icon());
+        }
+        panel.style().width(layout.inspector()).height(height).padding(Insets.uniform(PADDING))
+                .direction(LayoutStyle.Direction.COLUMN).gap(8);
+        var title = column(components, mainWidth, 48, 0);
+        var bar = row(components, mainWidth, 32);
+        bar.style().padding(new Insets(0, 0, 0, 10)).gap(7);
+        bar.addChild(new OreIcon(components, item.icon(), 14, ColorRole.ICON_PRIMARY));
+        bar.addChild(label(components, item.title(), TypeRole.TITLE, mainWidth - (slot == 0 ? 92 : 116)));
+        title.addChild(bar);
+        var description = row(components, mainWidth, 16);
+        description.style().padding(new Insets(0, 10, 0, 10));
+        description.addChild(PanelElements.tint(label(components, item.intro(), TypeRole.LABEL,
+                mainWidth-20), ColorRole.TEXT_MUTED));
+        title.addChild(description);
+        panel.addChild(title);
+
+        var body = item.body();
+        float available = height - 2*PADDING - 48 - 8;
+        body.style().height(available);
+        var content = body.children().get(0);
+        content.style().height(available);
+        content.children().get(0).style().height(available - 22);
+        panel.addChild(body);
+        if (main == null) stage.openPage(index, slot, item.title(), item.icon(), panel);
+        else stage.focusPage(index);
     }
 
     private void applyPage(int next) {
@@ -494,7 +818,7 @@ public final class IrisAddonPanelScreen extends Screen {
     }
 
     private OreBox beamPage(ComponentContext context) {
-        OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
+        OreBox body = column(context, contentWidth, bodyHeight, rowGap);
 
         body.addChild(sectionHeader(context, "光束与遮挡"));
         body.addChild(togglePair(context, "Iris 体积光束", IrisAddonConfig::beamEnabled,
@@ -534,12 +858,12 @@ public final class IrisAddonPanelScreen extends Screen {
     // ------------------------------------------------------------------
 
     private OreBox advancedPage(ComponentContext context) {
-        OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
+        OreBox body = column(context, contentWidth, bodyHeight, rowGap);
 
         // 分类 1：光学折射与追踪（含一键快捷模式）
         body.addChild(sectionHeader(context, "光学快捷模式"));
-        OreBox quickBar = row(context, CONTENT_W, COMPACT_ROW_H);
-        float qBtnW = (CONTENT_W - 8f) / 3f;
+        OreBox quickBar = row(context, contentWidth, COMPACT_ROW_H);
+        float qBtnW = (contentWidth - 8f) / 3f;
         PanelControl.Action btnAllOn = smallButton(context, "光学全开", ButtonVariant.SECONDARY, qBtnW, () -> {
             IrisAddonConfig.setBeamRefractionEnabled(true);
             IrisAddonConfig.setReflection(true);
@@ -613,7 +937,7 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(togglePair(context, "粗糙度衰减 · GGX",
                 IrisAddonConfig::roughness, IrisAddonConfig::setRoughness, "高度贴图微遮挡",
                 IrisAddonConfig::height, IrisAddonConfig::setHeight));
-        body.addChild(compactToggleRow(context, "未声明格式按 LabPBR 读取，缺少贴图时使用内置材质",
+        body.addChild(compactToggleRow(context, spatial ? "默认 LabPBR，缺图用内置材质" : "未声明格式按 LabPBR 读取，缺少贴图时使用内置材质",
                 IrisAddonConfig::fallback, v -> {
                     IrisAddonConfig.setFallback(v);
                     IrisAddonConfig.setForceLab(v && IrisAddonConfig.pbr());
@@ -627,7 +951,7 @@ public final class IrisAddonPanelScreen extends Screen {
     // ------------------------------------------------------------------
 
     private OreBox laserPage(ComponentContext context) {
-        OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
+        OreBox body = column(context, contentWidth, bodyHeight, rowGap);
         body.addChild(sectionHeader(context, "激光亮芯与光晕"));
         body.addChild(sliderRow(context, "光芯亮度：", .1f, 3f,
                 IrisAddonConfig::laserCoreIntensity, IrisAddonConfig::setLaserCoreIntensity, IrisAddonPanelScreen::percent));
@@ -643,13 +967,13 @@ public final class IrisAddonPanelScreen extends Screen {
                 value -> IrisAddonConfig.setLaserMaxReflections(Math.round(value)), IrisAddonPanelScreen::integer));
         body.addChild(sliderRow(context, "镜面反射展宽：", 0f, 3f,
                 IrisAddonConfig::laserSpread, IrisAddonConfig::setLaserSpread, IrisAddonPanelScreen::percent));
-        body.addChild(noteRow(context, "每条光路单独计次。全反射计入上限，透射不计次。"));
-        body.addChild(noteRow(context, "射程由灯具控制。展宽设为 0% 时，反射光束保持等宽。"));
+        body.addChild(noteRow(context, spatial ? "各光路单独计次，含全反射，不含透射。" : "每条光路单独计次。全反射计入上限，透射不计次。"));
+        body.addChild(noteRow(context, spatial ? "射程由灯具控制，展宽为 0% 时保持等宽。" : "射程由灯具控制。展宽设为 0% 时，反射光束保持等宽。"));
         return pageWithFooter(context, body);
     }
 
     private OreBox bloomPage(ComponentContext context) {
-        OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
+        OreBox body = column(context, contentWidth, bodyHeight, rowGap);
         body.addChild(sectionHeader(context, "HDR 辉光"));
         body.addChild(toggleRow(context, "展示实体光晕",
                 IrisAddonConfig::bloomEnabled, IrisAddonConfig::setBloomEnabled));
@@ -670,7 +994,7 @@ public final class IrisAddonPanelScreen extends Screen {
                 IrisAddonConfig::fireworkHaloEnabled, IrisAddonConfig::setFireworkHaloEnabled));
         body.addChild(toggleRow(context, "世界/Voxy 方块光晕",
                 IrisAddonConfig::bloomWorldBlockHaloEnabled, IrisAddonConfig::setBloomWorldBlockHaloEnabled));
-        body.addChild(noteRow(context, "分辨率比例越低越省 GPU；切换后自动重建 Bloom 目标"));
+        body.addChild(noteRow(context, spatial ? "降低光晕分辨率可减轻 GPU 负担。" : "分辨率比例越低越省 GPU；切换后自动重建 Bloom 目标"));
         return pageWithFooter(context, body);
     }
 
@@ -679,7 +1003,7 @@ public final class IrisAddonPanelScreen extends Screen {
     // ------------------------------------------------------------------
 
     private OreBox starburstPage(ComponentContext context) {
-        OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
+        OreBox body = column(context, contentWidth, bodyHeight, rowGap);
         body.addChild(sectionHeader(context, "镜头光圈星芒总控"));
         body.addChild(toggleRow(context, "镜头星芒总开关",
                 IrisAddonConfig::starburstEnabled, IrisAddonConfig::setStarburstEnabled));
@@ -688,9 +1012,9 @@ public final class IrisAddonPanelScreen extends Screen {
         body.addChild(toggleRow(context, "烟花星芒",
                 IrisAddonConfig::fireworkStarsEnabled, IrisAddonConfig::setFireworkStarsEnabled));
         body.addChild(starburstBladesRow(context));
-        OreBox note = row(context, CONTENT_W, NOTE_H);
+        OreBox note = row(context, contentWidth, NOTE_H);
         this.starburstNoteLabel = label(context, bladeNote(IrisAddonConfig.starburstApertureBlades()),
-                TypeRole.LABEL, NOTE_W);
+                TypeRole.LABEL, contentWidth);
         note.addChild(this.starburstNoteLabel);
         body.addChild(note);
         body.addChild(sectionHeader(context, "形状与触发阈值"));
@@ -715,11 +1039,14 @@ public final class IrisAddonPanelScreen extends Screen {
     }
 
     private OreBox extensionPage(ComponentContext c, ClairPanelExtension.Page item) {
-        if (item.right() == null) {
-            return pageWithFooter(c, extensionColumn(c, CONTENT_W, item.left()));
+        if (spatial && item.right() != null) {
+            return pageWithFooter(c, extensionColumn(c, contentWidth, item.left().andThen(item.right())));
         }
-        float width = (CONTENT_W - 12f) / 2;
-        OreBox body = row(c, CONTENT_W, bodyHeight);
+        if (item.right() == null) {
+            return pageWithFooter(c, extensionColumn(c, contentWidth, item.left()));
+        }
+        float width = (contentWidth - 12f) / 2;
+        OreBox body = row(c, contentWidth, bodyHeight);
         body.style().gap(12f).alignItems(LayoutStyle.Align.START);
         body.addChild(extensionColumn(c, width, item.left()));
         body.addChild(extensionColumn(c, width, item.right()));
@@ -739,7 +1066,7 @@ public final class IrisAddonPanelScreen extends Screen {
 
             @Override public void toggles(String a, BooleanSupplier getA, Consumer<Boolean> setA,
                                           String b, BooleanSupplier getB, Consumer<Boolean> setB) {
-                if (width == CONTENT_W) {
+                if (width == contentWidth) {
                     body.addChild(togglePair(c, a, getA, setA, b, getB, setB));
                     return;
                 }
@@ -752,7 +1079,7 @@ public final class IrisAddonPanelScreen extends Screen {
 
             @Override public void slider(String title, float min, float max, Supplier<Float> read,
                                          Consumer<Float> write, Function<Float, String> format) {
-                body.addChild(width == CONTENT_W ? sliderRow(c, title, min, max, read, write, format)
+                body.addChild(width == contentWidth ? sliderRow(c, title, min, max, read, write, format)
                         : sliderRowSizedWidth(c, title, ROW_H, width, min, max, read, write, format));
             }
         });
@@ -760,7 +1087,7 @@ public final class IrisAddonPanelScreen extends Screen {
     }
 
     private OreBox aboutPage(ComponentContext context) {
-        OreBox body = column(context, CONTENT_W, bodyHeight, rowGap);
+        OreBox body = column(context, contentWidth, bodyHeight, rowGap);
         body.style().alignItems(dev.hiore.layout.LayoutStyle.Align.CENTER);
         body.addChild(centerLabel(context, "Clair de Mcoo", TypeRole.TITLE));
         body.addChild(centerLabel(context, "v" + addonVersion(), TypeRole.BODY));
@@ -787,11 +1114,11 @@ public final class IrisAddonPanelScreen extends Screen {
     // ------------------------------------------------------------------
 
     private OreBox occlusionRow(ComponentContext context) {
-        OreBox row = row(context, CONTENT_W, ROW_H);
-        row.addChild(label(context, "遮挡模式", TypeRole.BODY, SEG_LABEL_W));
+        OreBox row = row(context, contentWidth, ROW_H);
+        row.addChild(label(context, "遮挡模式", TypeRole.BODY, segmentLabelWidth));
         this.beamOcclusionIndex = IrisAddonConfig.beamOcclusionGpu() ? 0 : 1;
         PanelControl.Choice control = segmented(context, List.of("GPU DDA", "CPU 2D"),
-                this.beamOcclusionIndex, SEG_CONTROL_W, ROW_H);
+                this.beamOcclusionIndex, segmentWidth, ROW_H);
         this.beamOcclusionControl = control;
         this.refreshers.add(() -> {
             this.beamOcclusionIndex = IrisAddonConfig.beamOcclusionGpu() ? 0 : 1;
@@ -802,15 +1129,15 @@ public final class IrisAddonPanelScreen extends Screen {
     }
 
     private OreBox gridRow(ComponentContext context) {
-        OreBox row = row(context, CONTENT_W, ROW_H);
-        row.addChild(label(context, "射线栅格精度", TypeRole.BODY, SEG_LABEL_W));
+        OreBox row = row(context, contentWidth, ROW_H);
+        row.addChild(label(context, "射线栅格精度", TypeRole.BODY, segmentLabelWidth));
         this.beamGridIndex = gridIndex(IrisAddonConfig.beamGridSize());
         List<IText> labels = new ArrayList<>();
         for (int option : IrisAddonConfig.GRID_OPTIONS) {
             labels.add(new LiteralText(Integer.toString(option)));
         }
         PanelControl.Choice control = new PanelControl.Choice(context, labels);
-        control.style().width(SEG_CONTROL_W).height(ROW_H);
+        control.style().width(segmentWidth).height(ROW_H);
         control.select(this.beamGridIndex);
         this.beamGridControl = control;
         this.refreshers.add(() -> {
@@ -822,15 +1149,15 @@ public final class IrisAddonPanelScreen extends Screen {
     }
 
     private OreBox opticalRaysRow(ComponentContext context) {
-        OreBox row = row(context, CONTENT_W, COMPACT_ROW_H);
-        row.addChild(label(context, "光学基础射线数", TypeRole.BODY, SEG_LABEL_W));
+        OreBox row = row(context, contentWidth, COMPACT_ROW_H);
+        row.addChild(label(context, "光学基础射线数", TypeRole.BODY, segmentLabelWidth));
         this.beamOpticalRaysIndex = opticalRaysIndex(IrisAddonConfig.beamOpticalRays());
         List<IText> labels = new ArrayList<>();
         for (int option : IrisAddonConfig.OPTICAL_RAY_OPTIONS) {
             labels.add(new LiteralText(Integer.toString(option)));
         }
         PanelControl.Choice control = new PanelControl.Choice(context, labels);
-        control.style().width(SEG_CONTROL_W).height(COMPACT_ROW_H);
+        control.style().width(segmentWidth).height(COMPACT_ROW_H);
         control.select(this.beamOpticalRaysIndex);
         this.beamOpticalRaysControl = control;
         this.refreshers.add(() -> {
@@ -842,11 +1169,11 @@ public final class IrisAddonPanelScreen extends Screen {
     }
 
     private OreBox resolutionRow(ComponentContext context) {
-        OreBox row = row(context, CONTENT_W, ROW_H);
-        row.addChild(label(context, "分辨率比例", TypeRole.BODY, SEG_LABEL_W));
+        OreBox row = row(context, contentWidth, ROW_H);
+        row.addChild(label(context, "分辨率比例", TypeRole.BODY, segmentLabelWidth));
         this.bloomResolutionIndex = resolutionIndex(IrisAddonConfig.bloomResolutionScale());
         PanelControl.Choice control = segmented(context, List.of("0.25", "0.50", "0.75", "1.00"),
-                this.bloomResolutionIndex, SEG_CONTROL_W, ROW_H);
+                this.bloomResolutionIndex, segmentWidth, ROW_H);
         this.bloomResolutionControl = control;
         this.refreshers.add(() -> {
             this.bloomResolutionIndex = resolutionIndex(IrisAddonConfig.bloomResolutionScale());
@@ -857,15 +1184,15 @@ public final class IrisAddonPanelScreen extends Screen {
     }
 
     private OreBox starburstBladesRow(ComponentContext context) {
-        OreBox row = row(context, CONTENT_W, ROW_H);
-        row.addChild(label(context, "光圈叶片数", TypeRole.BODY, SEG_LABEL_W));
+        OreBox row = row(context, contentWidth, ROW_H);
+        row.addChild(label(context, "光圈叶片数", TypeRole.BODY, segmentLabelWidth));
         this.starburstBladesIndex = bladesIndex(IrisAddonConfig.starburstApertureBlades());
         List<IText> labels = new ArrayList<>();
         for (int option : IrisAddonConfig.APERTURE_BLADES) {
             labels.add(new LiteralText(Integer.toString(option)));
         }
         PanelControl.Choice control = new PanelControl.Choice(context, labels);
-        control.style().width(SEG_CONTROL_W).height(ROW_H);
+        control.style().width(segmentWidth).height(ROW_H);
         control.select(this.starburstBladesIndex);
         this.starburstBladesControl = control;
         this.refreshers.add(() -> {
@@ -928,17 +1255,20 @@ public final class IrisAddonPanelScreen extends Screen {
     // ------------------------------------------------------------------
 
     private OreBox pageWithFooter(ComponentContext context, OreBox body) {
-        OreBox page = column(context, MAIN_W, pageHeight, 12f);
-        var surface = new PanelElements.Surface(context, ColorRole.SURFACE_CARD);
-        surface.style().width(MAIN_W).height(bodyHeight).padding(new Insets(8f, 6f, 8f, 14f));
+        OreBox page = column(context, mainWidth, pageHeight, spatial ? 8f : 12f);
+        var surface = new PanelElements.Surface(context, PanelElements.Layer.CONTENT);
+        float left = spatial ? 10 : 14;
+        float vertical = spatial ? 11 : 8;
+        surface.style().width(mainWidth).height(bodyHeight).padding(new Insets(vertical, 6f, vertical, left));
         float natural = naturalHeight(body);
         body.style().height(natural).flexShrink(0);
         var scroll = new OreScrollPane(context, body, ScrollBarPolicy.AUTO);
         PanelElements.clearScrollBackground(scroll);
-        scroll.style().width(MAIN_W - 20f).height(bodyHeight - 16f);
+        scroll.style().width(mainWidth - left - 6f).height(bodyHeight - 2 * vertical);
+        if (spatial) surface.scrolling(scroll, () -> stage);
         surface.addChild(scroll);
         page.addChild(surface);
-        page.addChild(footer(context));
+        if (!spatial) page.addChild(footer(context));
         return page;
     }
 
@@ -959,20 +1289,20 @@ public final class IrisAddonPanelScreen extends Screen {
     }
 
     private OreBox footer(ComponentContext context) {
-        OreBox row = row(context, MAIN_W, 24f);
+        OreBox row = row(context, mainWidth, VisionLayout.BUTTON);
         row.addChild(button(context, "恢复默认", ButtonVariant.GHOST, 76f, this::resetDefaults));
-        row.addChild(PanelElements.tint(alignedLabel(context, "更改即时生效", TypeRole.LABEL, MAIN_W-186f, TextAlign.END), ColorRole.TEXT_MUTED));
+        row.addChild(PanelElements.tint(alignedLabel(context, "更改即时生效", TypeRole.LABEL, mainWidth-186f, TextAlign.END), ColorRole.TEXT_MUTED));
         row.addChild(row(context, 6, 1));
         row.addChild(button(context, "完成", ButtonVariant.PRIMARY, 92f, this::onClose));
         return row;
     }
 
-    private static OreBox sectionHeader(ComponentContext context, String title) {
+    private OreBox sectionHeader(ComponentContext context, String title) {
         OreBox row = new OreBox(context);
-        row.style().width(CONTENT_W).height(SECTION_H)
+        row.style().width(contentWidth).height(SECTION_H)
                 .direction(dev.hiore.layout.LayoutStyle.Direction.ROW)
                 .alignItems(dev.hiore.layout.LayoutStyle.Align.CENTER);
-        row.addChild(PanelElements.tint(label(context, title, TypeRole.HEADING, CONTENT_W), ColorRole.ICON_PRIMARY));
+        row.addChild(PanelElements.tint(label(context, title, TypeRole.HEADING, contentWidth), ColorRole.ICON_PRIMARY));
         return row;
     }
 
@@ -988,15 +1318,21 @@ public final class IrisAddonPanelScreen extends Screen {
 
     private OreBox toggleRowSized(ComponentContext context, String text, float height,
                                   BooleanSupplier getter, Consumer<Boolean> setter) {
-        return toggleCell(context, text, CONTENT_W, height, getter, setter);
+        return toggleCell(context, text, contentWidth, height, getter, setter);
     }
 
     private OreBox togglePair(ComponentContext context, String left, BooleanSupplier getLeft, Consumer<Boolean> setLeft,
                               String right, BooleanSupplier getRight, Consumer<Boolean> setRight) {
-        OreBox pair = row(context, CONTENT_W, ROW_H);
+        if (spatial) {
+            OreBox stack = column(context, contentWidth, 2 * ROW_H + rowGap, rowGap);
+            stack.addChild(toggleRow(context, left, getLeft, setLeft));
+            stack.addChild(toggleRow(context, right, getRight, setRight));
+            return stack;
+        }
+        OreBox pair = row(context, contentWidth, ROW_H);
         pair.style().gap(16f);
-        pair.addChild(toggleCell(context, left, HALF_W, ROW_H, getLeft, setLeft));
-        pair.addChild(toggleCell(context, right, HALF_W, ROW_H, getRight, setRight));
+        pair.addChild(toggleCell(context, left, (contentWidth - 16f) / 2f, ROW_H, getLeft, setLeft));
+        pair.addChild(toggleCell(context, right, (contentWidth - 16f) / 2f, ROW_H, getRight, setRight));
         return pair;
     }
 
@@ -1029,9 +1365,9 @@ public final class IrisAddonPanelScreen extends Screen {
                                   float min, float max,
                                   Supplier<Float> getter, Consumer<Float> setter,
                                   Function<Float, String> formatter) {
-        OreBox row = row(context, CONTENT_W, height);
+        OreBox row = row(context, contentWidth, height);
         float initial = getter.get();
-        row.addChild(label(context, title.replace("：", ""), TypeRole.BODY, SEG_LABEL_W));
+        row.addChild(label(context, title.replace("：", ""), TypeRole.BODY, segmentLabelWidth));
         OreLabel valueLabel = alignedLabel(context, formatter.apply(initial), TypeRole.BODY, 48f, TextAlign.END);
         PanelControl.Range slider = new PanelControl.Range(context);
         slider.setValue(normalize(initial, min, max));
@@ -1040,7 +1376,7 @@ public final class IrisAddonPanelScreen extends Screen {
             setter.accept(actual);
             valueLabel.setText(new LiteralText(formatter.apply(actual)));
         });
-        slider.style().width(SEG_CONTROL_W - 52f).height(height);
+        slider.style().width(segmentWidth - 52f).height(height);
         this.refreshers.add(() -> {
             float current = getter.get();
             slider.setValue(normalize(current, min, max));
@@ -1098,12 +1434,12 @@ public final class IrisAddonPanelScreen extends Screen {
         return control;
     }
 
-    private static OreBox noteRow(ComponentContext context, String text) {
+    private OreBox noteRow(ComponentContext context, String text) {
         OreBox row = new OreBox(context);
-        row.style().width(CONTENT_W).height(NOTE_H)
+        row.style().width(contentWidth).height(NOTE_H)
                 .direction(dev.hiore.layout.LayoutStyle.Direction.ROW)
                 .alignItems(dev.hiore.layout.LayoutStyle.Align.CENTER);
-        row.addChild(label(context, text, TypeRole.LABEL, NOTE_W));
+        row.addChild(label(context, text, TypeRole.LABEL, contentWidth));
         return row;
     }
 
@@ -1139,8 +1475,8 @@ public final class IrisAddonPanelScreen extends Screen {
         return label;
     }
 
-    private static OreLabel centerLabel(ComponentContext context, String text, TypeRole role) {
-        return alignedLabel(context, text, role, CONTENT_W, TextAlign.CENTER);
+    private OreLabel centerLabel(ComponentContext context, String text, TypeRole role) {
+        return alignedLabel(context, text, role, contentWidth, TextAlign.CENTER);
     }
 
     private static PanelControl.Action button(ComponentContext context, String text, ButtonVariant variant,
@@ -1222,7 +1558,7 @@ public final class IrisAddonPanelScreen extends Screen {
                     float.class, float.class, OreTheme.class, Space.class, Space.class, List.class,
                     FitPolicy.class, float.class, float.class, float.class, int.class);
             constructor.setAccessible(true);
-            SceneModel scene = constructor.newInstance(PANEL_W, panelHeight, theme.current(),
+            SceneModel scene = constructor.newInstance(layout.width(), layout.height(), theme.current(),
                     Space.NONE, Space.XS, widgets, FitPolicy.CONTAIN, 0.1f, 1f, 4f, guiScale);
             if (theme.switchable()) {
                 try {

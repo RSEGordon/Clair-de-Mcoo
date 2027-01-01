@@ -19,6 +19,13 @@ public final class IrisAddonPanelIcons {
 
     static final IconKey SWITCH = IconKey.of("clair_de_mcoo:switch");
     static final IconKey HUB = IconKey.of("clair_de_mcoo:hub");
+    static final IconKey WINDOW_OPEN = IconKey.of("clair_de_mcoo:window_open");
+    static final IconKey WINDOW_DOCK = IconKey.of("clair_de_mcoo:window_dock");
+    static final IconKey WINDOW_CLOSE = IconKey.of("clair_de_mcoo:window_close");
+    static final IconKey WINDOW_FOLD = IconKey.of("clair_de_mcoo:window_fold");
+    static final IconKey WINDOW_RAIL = IconKey.of("clair_de_mcoo:window_rail");
+    static final IconKey WINDOW_TOP = IconKey.of("clair_de_mcoo:window_top");
+    static final IconKey WINDOW_BOTTOM = IconKey.of("clair_de_mcoo:window_bottom");
     private static boolean registered;
 
     private IrisAddonPanelIcons() {
@@ -70,6 +77,13 @@ public final class IrisAddonPanelIcons {
         register(INFO, "ui/info");
         register(SWITCH, "ui/switch");
         register(HUB, "ui/hub");
+        register(WINDOW_OPEN, "ui/window_open");
+        register(WINDOW_DOCK, "ui/window_dock");
+        register(WINDOW_CLOSE, "ui/window_close");
+        register(WINDOW_FOLD, "ui/window_fold");
+        register(WINDOW_RAIL, "ui/window_rail");
+        register(WINDOW_TOP, "ui/window_top");
+        register(WINDOW_BOTTOM, "ui/window_bottom");
         registered = true;
     }
 }

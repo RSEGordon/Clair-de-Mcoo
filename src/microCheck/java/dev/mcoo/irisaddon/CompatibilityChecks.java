@@ -127,6 +127,7 @@ final class CompatibilityChecks {
                     beam.occlusionMode = CPU
                     beam.intensity = NaN
                     bloom.radius = 100
+                    ui.theme = ViSiOn
                     """);
             IrisAddonConfig.read(file);
             if (IrisAddonConfig.fireworkHaloEnabled() || !IrisAddonConfig.fireworkStarsEnabled()
@@ -144,12 +145,14 @@ final class CompatibilityChecks {
             }
             IrisAddonConfig.applyPreset(IrisAddonConfig.Preset.LOW);
             IrisAddonConfig.writeFile(file);
+            if (!"vision".equals(dev.mcoo.irisaddon.config.ConfigValues.read(file).get("ui.theme")))
+                throw new AssertionError("Panel preference lost on preset switch");
             if (!stored.get("flyme.headlightSpread").equals(
                     dev.mcoo.irisaddon.config.ConfigValues.read(file).get("flyme.headlightSpread")))
                 throw new AssertionError("Core preset clobbered extension data");
             Files.writeString(file, "");
             IrisAddonConfig.read(file);
-            if (!IrisAddonConfig.fireworkHaloEnabled()
+            if (IrisAddonConfig.visionTheme() || !IrisAddonConfig.fireworkHaloEnabled()
                     || !IrisAddonConfig.beamOcclusionGpu()) throw new AssertionError("stale config after reload");
         } finally {
             Files.deleteIfExists(file);

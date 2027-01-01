@@ -32,7 +32,9 @@ public final class IrisAddonPanelUi {
         try {
             Class<?> type = Class.forName("dev.mcoo.irisaddon.ui.IrisAddonPanelScreen");
             Object screen = type.getConstructor(String.class).newInstance(screenId);
-            Minecraft.getInstance().setScreenAndShow((Screen) screen);
+            // setScreenAndShow forces renderFrame(false) with no world behind the glass.
+            // Present the panel with the next regular world frame instead.
+            Minecraft.getInstance().gui.setScreen((Screen) screen);
             return true;
         } catch (Throwable throwable) {
             McooLightIrisAddon.LOGGER.error("Clair de Mcoo 面板打开失败（HiOre）", throwable);

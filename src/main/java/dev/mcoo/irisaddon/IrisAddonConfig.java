@@ -64,6 +64,7 @@ public final class IrisAddonConfig {
     private static final String KEY_BLOOM_GAMMA = "bloom.gamma";
     private static final String KEY_BLOOM_RESOLUTION_SCALE = "bloom.resolutionScale";
     private static final String KEY_PRESET_ACTIVE = "preset.active";
+    private static final String KEY_PANEL_THEME = "ui.theme";
 
     // ---- Round 1: volumetric searchlight beam ----
     private static volatile boolean beamEnabled = true;
@@ -159,6 +160,7 @@ public final class IrisAddonConfig {
     }
 
     private static volatile Preset activePreset = Preset.HIGH;
+    private static volatile boolean visionTheme;
     private static long lastModified = Long.MIN_VALUE;
     private static long lastCheckNanos;
     private static boolean loaded;
@@ -178,6 +180,7 @@ public final class IrisAddonConfig {
         Path path = configFile();
         try {
             if (!Files.isRegularFile(path)) {
+                visionTheme = false;
                 writeDefaults();
                 writeFile(path);
                 lastModified = Files.getLastModifiedTime(path).toMillis();
@@ -220,6 +223,7 @@ public final class IrisAddonConfig {
         Path path = configFile();
         try {
             if (!Files.isRegularFile(path)) {
+                visionTheme = false;
                 writeDefaults();
                 writeFile(path);
                 lastModified = Files.getLastModifiedTime(path).toMillis();
@@ -419,6 +423,9 @@ public final class IrisAddonConfig {
         return bloomResolutionScale;
     }
 
+    public static boolean visionTheme() { return visionTheme; }
+    public static void setVisionTheme(boolean enabled) { visionTheme = enabled; }
+
     public static Preset activePreset() {
         return activePreset;
     }
@@ -436,7 +443,7 @@ public final class IrisAddonConfig {
         try {
             Path custom = customPresetPath();
             Files.createDirectories(custom.getParent());
-            writeFile(custom);
+            writeFile(custom, false);
             save();
         } catch (Throwable throwable) {
             McooLightIrisAddon.LOGGER.warn("保存自定义预设失败", throwable);
@@ -452,7 +459,8 @@ public final class IrisAddonConfig {
             Path custom = customPresetPath();
             if (Files.isRegularFile(custom)) {
                 try {
-                    read(custom);
+                    // Performance presets never change the panel's appearance.
+                    applyValues(ConfigValues.read(custom));
                     activePreset = Preset.CUSTOM;
                 } catch (Throwable throwable) {
                     McooLightIrisAddon.LOGGER.warn("读取自定义预设失败", throwable);
@@ -757,7 +765,9 @@ public final class IrisAddonConfig {
     // ------------------------------------------------------------------
 
     static void read(Path path) throws IOException {
-        applyValues(ConfigValues.read(path));
+        var values = ConfigValues.read(path);
+        visionTheme = "vision".equalsIgnoreCase(values.get(KEY_PANEL_THEME));
+        applyValues(values);
     }
 
     private static void writeDefaults() {
@@ -841,6 +851,10 @@ public final class IrisAddonConfig {
     }
 
     static void writeFile(Path path) throws IOException {
+        writeFile(path, true);
+    }
+
+    private static void writeFile(Path path, boolean includeUi) throws IOException {
         Files.createDirectories(path.getParent());
         StringBuilder out = new StringBuilder();
         out.append("# Clair de Mcoo configuration (client-only; edits hot-reload within 1s)\n")
@@ -914,6 +928,7 @@ public final class IrisAddonConfig {
         out.append(KEY_BLOOM_GAMMA).append('=').append(bloomGamma).append('\n');
         out.append(KEY_BLOOM_RESOLUTION_SCALE).append('=').append(bloomResolutionScale).append('\n');
         out.append(KEY_PRESET_ACTIVE).append('=').append(activePreset.name()).append('\n');
+        if (includeUi) out.append(KEY_PANEL_THEME).append(visionTheme ? "=vision\n" : "=hiore\n");
         for (var extension : extensions) extension.writeSettings(out);
         ConfigValues.preserveUnknown(path, out);
         // Keep the original file intact if writing a preset or saving settings is interrupted.

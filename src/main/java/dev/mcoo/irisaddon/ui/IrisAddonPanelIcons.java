@@ -17,7 +17,6 @@ public final class IrisAddonPanelIcons {
     static final IconKey STARBURST = IconKey.of("clair_de_mcoo:starburst");
     static final IconKey INFO = IconKey.of("clair_de_mcoo:info");
 
-    static final IconKey SWITCH = IconKey.of("clair_de_mcoo:switch");
     static final IconKey HUB = IconKey.of("clair_de_mcoo:hub");
     static final IconKey WINDOW_OPEN = IconKey.of("clair_de_mcoo:window_open");
     static final IconKey WINDOW_DOCK = IconKey.of("clair_de_mcoo:window_dock");
@@ -25,7 +24,6 @@ public final class IrisAddonPanelIcons {
     static final IconKey WINDOW_FOLD = IconKey.of("clair_de_mcoo:window_fold");
     static final IconKey WINDOW_RAIL = IconKey.of("clair_de_mcoo:window_rail");
     static final IconKey WINDOW_TOP = IconKey.of("clair_de_mcoo:window_top");
-    static final IconKey WINDOW_BOTTOM = IconKey.of("clair_de_mcoo:window_bottom");
     private static boolean registered;
 
     private IrisAddonPanelIcons() {
@@ -54,11 +52,20 @@ public final class IrisAddonPanelIcons {
             }
             IconRegistry.class.getMethod("registerSvg", IconKey.class, String.class).invoke(null, key, svg);
         } catch (NoSuchMethodException oldVersion) {
-            // The text label is sufficient on clients without SVG support.
+            // Use bitmap icons on clients without SVG support.
         } catch (ReflectiveOperationException | java.io.IOException | LinkageError unavailable) {
             dev.mcoo.irisaddon.McooLightIrisAddon.LOGGER.warn("HiOre SVG {}", path, unavailable);
         }
-        if (!IconRegistry.isRegistered(key)) {
+        if (IconRegistry.isRegistered(key)) return;
+        if (key.equals(WINDOW_CLOSE)) {
+            IconRegistry.register(key, IconSpec.ofStrings(
+                    "........", ".#....#.", "..#..#..", "...##...",
+                    "...##...", "..#..#..", ".#....#.", "........"));
+        } else if (key.equals(HUB)) {
+            IconRegistry.register(key, IconSpec.ofStrings(
+                    "###..###", "#.#..#.#", "###..###", "........",
+                    "........", "###..###", "#.#..#.#", "###..###"));
+        } else {
             IconRegistry.register(key, IconSpec.ofStrings(
                     "........", "........", "........", "...##...",
                     "...##...", "........", "........", "........"));
@@ -75,7 +82,6 @@ public final class IrisAddonPanelIcons {
         register(BLOOM, "ui/bloom");
         register(STARBURST, "ui/starburst");
         register(INFO, "ui/info");
-        register(SWITCH, "ui/switch");
         register(HUB, "ui/hub");
         register(WINDOW_OPEN, "ui/window_open");
         register(WINDOW_DOCK, "ui/window_dock");
@@ -83,7 +89,6 @@ public final class IrisAddonPanelIcons {
         register(WINDOW_FOLD, "ui/window_fold");
         register(WINDOW_RAIL, "ui/window_rail");
         register(WINDOW_TOP, "ui/window_top");
-        register(WINDOW_BOTTOM, "ui/window_bottom");
         registered = true;
     }
 }

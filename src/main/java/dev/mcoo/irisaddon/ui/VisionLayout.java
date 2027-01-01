@@ -3,7 +3,7 @@ package dev.mcoo.irisaddon.ui;
 /** All distances are HiOre scene units, independent of the user's Minecraft GUI scale. */
 record VisionLayout(float width, float height, float edge, float rail, float inspector, float gap) {
     static final float RADIUS = 24;
-    static final float BUTTON = 24;
+    static final float BUTTON = 24, SHELF = 28;
     static final float INSET = RADIUS - BUTTON / 2;
     static final float DOCK = 40;
 
@@ -25,13 +25,16 @@ record VisionLayout(float width, float height, float edge, float rail, float ins
         return new VisionLayout(width, height, edge, rail, inspector, gap);
     }
 
-    float sideHeight() { return height - 2 * edge; }
+    float barWidth() { return width - 2 * edge; }
+    float sideY() { return edge + DOCK + gap; }
+    float sideHeight() { return shelfY() - gap - sideY(); }
+    float shelfY() { return height - edge - SHELF; }
     float rightX() { return width - edge - inspector; }
     float centerWidth() { return rightX() - rail - edge - 2 * gap; }
     float centerX() { return edge + rail + gap + centerWidth() / 2; }
-    float floatingHeight() { return sideHeight() - 2 * (DOCK + gap); }
+    float floatingHeight() { return sideHeight() - 12; }
     // Slot zero belongs to the inspector. Keep the first tool beside it.
-    float windowHeight(int slot) { return slot == 0 ? sideHeight() : floatingHeight() - 12; }
+    float windowHeight(int slot) { return slot == 0 ? sideHeight() : floatingHeight(); }
     float windowX(int slot) {
         if (slot == 0) return rightX();
         float start = rightX() - gap - inspector;
@@ -40,7 +43,24 @@ record VisionLayout(float width, float height, float edge, float rail, float ins
         return start + ((slot - 1) % 7) * step;
     }
     float windowY(int slot) {
-        return slot == 0 ? edge : edge + DOCK + gap + ((slot-1) % 4)*4;
+        return sideY() + (slot == 0 ? 0 : ((slot-1) % 4)*4);
     }
+    record Toolbar(float gap, float label, float presets, float status, float theme, float reset,
+                   float save, float done) {}
+
+    Toolbar toolbar(float inset, float actions) {
+        float w = barWidth();
+        boolean compact = w < 678;
+        float gap = w >= 836 ? 8 : 4;
+        float label = compact ? 0 : 54;
+        float theme = compact ? 42 : 92;
+        float reset = compact ? 56 : 66;
+        float save = compact ? 66 : 80;
+        float done = compact ? 44 : 56;
+        float free = w - 2*inset - label - theme - reset - save - done - actions - gap*(compact ? 6 : 7);
+        float presets = Math.min(560, free >= 390 ? Math.round(free*.78f) : free - 6);
+        return new Toolbar(gap, label, presets, free-presets, theme, reset, save, done);
+    }
+
     float sampleSize() { return Math.min(centerWidth(), floatingHeight()); }
 }

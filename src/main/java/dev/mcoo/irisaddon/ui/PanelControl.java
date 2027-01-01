@@ -1,10 +1,14 @@
 package dev.mcoo.irisaddon.ui;
 
 import dev.hiore.components.ComponentContext;
+import dev.hiore.components.IconKey;
+import dev.hiore.components.LiteralText;
 import dev.hiore.components.OreInteractive;
+import dev.hiore.components.OreWidget;
 import dev.hiore.components.platform.IRenderContext;
 import dev.hiore.components.platform.IText;
 import dev.hiore.core.geom.Rect2f;
+import dev.hiore.layout.LayoutStyle;
 import dev.hiore.theme.ButtonVariant;
 import dev.hiore.theme.ColorRole;
 import dev.hiore.theme.ControlState;
@@ -101,6 +105,56 @@ abstract class PanelControl extends OreInteractive {
         var b = bounds();
         text(g, title, center - metrics.width()*.5f, textCenterY(b.y(), b.height(), metrics),
                 TypeRole.LABEL, role);
+    }
+
+    static final class Shortcut extends PanelControl {
+        private final LiteralText label;
+        private final IconKey glyph;
+        private final Runnable action;
+
+        Shortcut(ComponentContext c, String label, IconKey glyph, Runnable action, float size) {
+            super(c);
+            this.label = new LiteralText(label);
+            this.glyph = glyph;
+            this.action = action;
+            style().width(size).height(size).flexShrink(0);
+        }
+
+        @Override protected void activate() { action.run(); }
+
+        @Override public void renderBackground(IRenderContext g) {
+            if (vision()) VisionGlass.action(g, bounds(), ButtonVariant.SECONDARY, hover(), pressure(), keyboardFocus());
+            else face(g, 16, color(hot() ? SECONDARY_HOVER : SECONDARY_DEFAULT));
+        }
+
+        @Override public void renderForeground(IRenderContext g) {
+            var b = bounds();
+            int size = vision() ? 14 : 16;
+            icon(g, glyph, b.x() + (b.width()-size)/2, b.y() + (b.height()-size)/2, size, TEXT_PRIMARY);
+        }
+    }
+
+    static final class WindowActions extends OreWidget {
+        private final Shortcut hub, exit;
+
+        WindowActions(ComponentContext context, Runnable openHub, Runnable close, boolean spatial) {
+            super(context);
+            float size = spatial ? VisionLayout.BUTTON : 32;
+            float gap = spatial ? 6 : 8;
+            hub = openHub == null ? null : new Shortcut(context, "模组中心", IrisAddonPanelIcons.HUB, openHub, size);
+            exit = new Shortcut(context, "退出设置", IrisAddonPanelIcons.WINDOW_CLOSE, close, size);
+            style().direction(LayoutStyle.Direction.ROW).gap(gap).flexShrink(0).height(size)
+                    .width(hub == null ? size : 2 * size + gap);
+            if (hub != null) addChild(hub);
+            addChild(exit);
+        }
+
+        LiteralText hint() {
+            if (exit.hot()) return exit.label;
+            if (hub != null && hub.hot()) return hub.label;
+            if (exit.keyboardFocus()) return exit.label;
+            return hub != null && hub.keyboardFocus() ? hub.label : null;
+        }
     }
 
     static final class Action extends PanelControl {

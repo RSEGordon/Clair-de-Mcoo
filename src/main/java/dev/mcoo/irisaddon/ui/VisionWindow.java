@@ -53,7 +53,6 @@ final class VisionWindow {
             case RAIL -> "分类";
             case TOP -> "档位";
             case LAMP -> "样灯";
-            case BOTTOM -> "操作";
             case MAIN -> throw new IllegalArgumentException("Page required");
         }, null);
     }
@@ -83,17 +82,16 @@ final class VisionWindow {
             case TOP -> WINDOW_TOP;
             case MAIN -> glyph;
             case LAMP -> BEAM;
-            case BOTTOM -> WINDOW_BOTTOM;
         };
     }
     boolean floating() { return slot > 0; }
-    boolean dock() { return role == Role.TOP || role == Role.BOTTOM; }
+    boolean dock() { return role == Role.TOP; }
     float gripX() { return rect().x()+rect().width()*(role == Role.MAIN ? .27f : .5f); }
     float gripY() { return rect().y()+(dock() ? 4 : 22); }
     float buttonX() {
         return rect().right()-switch (role) {
             case MAIN -> VisionLayout.RADIUS+24;
-            case TOP, BOTTOM -> 14;
+            case TOP -> 14;
             default -> VisionLayout.RADIUS;
         };
     }
@@ -103,7 +101,7 @@ final class VisionWindow {
     boolean grip(float x, float y) {
         var b = rect();
         if (button(x,y) || close(x,y) || transfer(x,y)) return true;
-        if (dock()) return y < b.y()+8 || y >= b.bottom()-8 || x < b.x()+8;
+        if (dock()) return false;
         if (role == Role.LAMP) return true;
         return y < b.y()+(role == Role.MAIN ? 54 : 40);
     }
@@ -267,11 +265,5 @@ final class VisionWindow {
                     owner.tool(g, WINDOW_CLOSE, closeX(), buttonY(), overClose && hot>0, this);
             } finally { g.popOpacity(); }
         }
-        // Only the two narrow toolbars need a hint for their draggable upper rim.
-        if (dock() && hot > 0) {
-            for (int i=-1; i<=1; i++)
-                PanelControl.disc(g, gripX()+4*i, gripY(), .84f, Math.round(183*reveal*hot)<<24|0xe1f4ff);
-        }
-
     }
 }

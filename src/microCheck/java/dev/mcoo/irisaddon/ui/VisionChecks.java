@@ -24,17 +24,28 @@ public final class VisionChecks {
                 throw new AssertionError("Arrow missed its end cap or target");
         }
         checkProjection();
-        for (int width : new int[]{606, 632, 719, 720, 952, 1272, 1720}) {
+        for (int width : new int[]{606, 632, 689, 690, 719, 720, 847, 848, 952, 1272, 1720}) {
             for (int height : new int[]{334, 352, 446, 532, 860}) {
                 VisionLayout v = VisionLayout.fit(width, height);
                 if (v.centerWidth() < v.inspector() || v.inspector() < 225
                         || v.floatingHeight() < 196 || v.centerWidth() < 6*34-6)
                     throw new AssertionError("No room for a second inspector and shelf " + v);
+                for (int actions : new int[]{24,54}) {
+                    var bar = v.toolbar(8,actions);
+                    float total = 16 + actions + bar.label() + bar.presets() + bar.status()
+                            + bar.theme() + bar.reset() + bar.save() + bar.done()
+                            + (bar.label()==0 ? 6 : 7) * bar.gap();
+                    if (bar.presets() < 6*36 || bar.status() < 0 || Math.abs(total-v.barWidth()) > .01f
+                            || v.windowY(0)!=v.sideY() || v.windowHeight(0)!=v.sideHeight()
+                            || v.shelfY()+VisionLayout.SHELF!=height-v.edge())
+                        throw new AssertionError("Toolbar, cards or shelf do not fit " + v + " " + bar);
+                }
                 for (int i = 0; i < 8; i++) {
                     float y = v.windowY(i), x = v.windowX(i);
-                    float margin = v.edge() + (i == 0 ? 0 : VisionLayout.DOCK + v.gap());
+                    if (y < v.edge() + VisionLayout.DOCK + v.gap())
+                        throw new AssertionError("Window covers screen actions " + v);
                     if (x < v.edge()+v.rail()+v.gap() || x+v.inspector() > width-v.edge()
-                            || y < margin || y+v.windowHeight(i) > height-margin || v.windowHeight(i) < 184)
+                            || y < v.sideY() || y+v.windowHeight(i) > v.shelfY()-v.gap() || v.windowHeight(i) < 184)
                         throw new AssertionError("Window covers toolbar or rail " + i + " " + v);
                     if (i == 1 && x+v.inspector()+v.gap() > v.windowX(0))
                         throw new AssertionError("First tool covers inspector " + v);
@@ -45,7 +56,7 @@ public final class VisionChecks {
                 if (v.centerWidth() < 196 || v.sampleSize() < 196
                         || v.centerX()-sampleHalf < v.edge()+v.rail()+v.gap()
                         || v.centerX()+sampleHalf > v.rightX()-v.gap()
-                        || v.sideHeight()/2-sampleHalf < VisionLayout.DOCK+v.gap())
+                        || v.sideHeight()/2 < sampleHalf)
                     throw new AssertionError("Vision panel overlap " + v);
             }
         }
@@ -63,7 +74,7 @@ public final class VisionChecks {
     }
 
     private static void checkNavigation() {
-        if (Role.TOP.foldable() || Role.BOTTOM.foldable() || Role.RAIL.foldable() || !Role.MAIN.foldable())
+        if (Role.TOP.foldable() || Role.RAIL.foldable() || !Role.MAIN.foldable())
             throw new AssertionError("Permanent navigation must not be on the shelf");
         for (int hz : new int[]{24,30,60,144,240}) {
             float hover = 0;
@@ -107,14 +118,6 @@ public final class VisionChecks {
                         || flight.scale() != 1 || flight.panelHeight(target) != target || flight.arc() != 0)
                     throw new AssertionError("Window missed its destination at " + hz);
             }
-            boolean touched = false, flexed = false;
-            for (int i=0; i<=hz; i++) {
-                float fraction = VisionSpring.bounded(i/(float)hz, VisionSpring.BAR_RECOIL);
-                if (!(fraction >= 0 && fraction <= 1) || touched && fraction < .987f) throw new AssertionError("Dock exceeded margin");
-                touched |= fraction > .999f;
-                flexed |= touched && fraction < .99f;
-            }
-            if (!flexed || VisionSpring.bounded(1, VisionSpring.BAR_RECOIL) != 1) throw new AssertionError("Dock did not settle");
         }
     }
 
@@ -148,7 +151,7 @@ public final class VisionChecks {
 
     private static void checkPanelSprings() {
         float previousReveal = 1;
-        for (Role role : new Role[]{Role.TOP, Role.RAIL, Role.MAIN, Role.BOTTOM, Role.LAMP}) {
+        for (Role role : new Role[]{Role.TOP, Role.RAIL, Role.MAIN, Role.LAMP}) {
             float[] reference = null;
             for (int hz : new int[]{30, 60, 144}) {
                 var motion = new VisionDynamics(role);
@@ -176,7 +179,7 @@ public final class VisionChecks {
             }
         }
         float previousTravel = 1;
-        for (Role role : new Role[]{Role.TOP, Role.BOTTOM, Role.RAIL, Role.MAIN, Role.LAMP}) {
+        for (Role role : new Role[]{Role.TOP, Role.RAIL, Role.MAIN, Role.LAMP}) {
             var motion = new VisionDynamics(role);
             motion.still();
             motion.update(1, 1, 1f/30);

@@ -6,7 +6,7 @@ Clair creates `config/clair_de_mcoo.properties` in your instance on first launch
 
 ## Panel appearance
 
-With HiOre 2.0, `ui.theme=hiore` follows the hub by default and `ui.theme=vision` enables Vision. The 主题 button is at the top right in regular themes and on the lower toolbar in Vision. This preference applies only to the shared panel for Clair and its add-ons.
+With HiOre 2.0, `ui.theme=hiore` follows the hub by default and `ui.theme=vision` enables Vision. The 主题 button is at the top right in regular themes and in the top toolbar in Vision. This preference applies only to the shared panel for Clair and its add-ons.
 
 **Adjust lighting in the world.** Vision preserves your camera angle and blurs the view only beneath the glass. A soft highlight follows the pointer along panel edges. The curved projection affects the panels. They move faster against the pointer near the edges of the screen and hold still while you drag a slider. When you open settings from the title screen, a sample lamp illustrates beams, reflection, lasers, bloom and starbursts.
 
@@ -20,11 +20,9 @@ With HiOre 2.0, `ui.theme=hiore` follows the hub by default and `ui.theme=vision
 
 **Scroll through settings.** A soft fade at either edge signals more settings in that direction. At the top or bottom, the first or last row is fully visible.
 
-**Arrange windows.** Drag a title or the top edge of a toolbar. Use the down arrow to minimize the inspector or a tool window. The round icons follow your view. Hover to see the name and click to restore the window. The navigation rail and both toolbars stay available. The × button closes only that tool. All windows share one configuration. Double-click the main panel title or the upper rim of a toolbar to reset positions. The layout lasts until you leave the panel.
+**Arrange windows.** Drag a title bar to move a window. Click the down arrow to minimize the main panel or a tool window. Hover over a round icon at the bottom to see its name and click to restore it. Double-click the main panel title to reset positions. The layout lasts until you leave the panel.
 
-**Toolbar sizing.** When you minimize the main panel or pop out its last page, [both toolbars extend to the right](images/panel-expanded.jpg). The buttons and their click targets widen together. Text and icons keep their size. If the previous page fills the main panel, the bars keep their original widths.
-
-The preset and action toolbars stay above the settings windows. Even with all category windows closed, you can still change themes, reset settings, save a custom preset or click 完成 on the lower toolbar.
+**Top toolbar.** Presets, theme, reset, save as custom and Done stay accessible even when you minimize all windows. The grid at the top right opens the mod hub. The adjacent × saves your changes and closes settings. The × on a tool window closes only that window.
 
 ## Beams and surfaces
 

@@ -58,7 +58,7 @@ public final class IrisAddonModSwitcher {
         } catch (ClassNotFoundException | NoSuchMethodException legacy) {
             return null;
         } catch (LinkageError failure) {
-            McooLightIrisAddon.LOGGER.warn("HiOre 模组中心不可用，保留切换模组入口", failure);
+            McooLightIrisAddon.LOGGER.warn("HiOre 模组中心不可用，隐藏中心入口", failure);
             return null;
         }
     }

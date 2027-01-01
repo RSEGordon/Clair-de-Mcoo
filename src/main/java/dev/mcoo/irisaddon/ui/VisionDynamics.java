@@ -7,7 +7,6 @@ final class VisionDynamics {
         TOP(1, 44, 0, 0, -1),
         RAIL(.7f, 35, .035f, -1, 0),
         MAIN(.7f, 27, .065f, 1, 0),
-        BOTTOM(1, 31, .105f, 0, 1),
         LAMP(.2f, 19, 0, 0, 0);
 
         boolean foldable() { return this == MAIN || this == LAMP; }
@@ -81,7 +80,7 @@ final class VisionDynamics {
 
     float entryScale() {
         float amplitude = switch (role) {
-            case TOP, BOTTOM -> .14f;
+            case TOP -> .14f;
             case RAIL -> .17f;
             case MAIN -> .19f;
             case LAMP -> .24f;

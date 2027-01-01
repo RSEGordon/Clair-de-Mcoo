@@ -4,9 +4,11 @@
 
 Clair de Mcoo adds lighting and lens effects to Iris shaders on **Minecraft Java 26.2**. Shine a light through stained glass to cast color on a wall. In Flashback, widen an area light to soften the shadow of a window frame.
 
-[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.12) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.13) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![Prism dispersion, replay lighting and laser reflection](docs/images/clair-6.jpg)
+
+**[6.0.13 release notes (Chinese)](docs/release-6.0.13.md)** · Vision combines presets and actions in a full-width toolbar. Minimized windows now have a dedicated row at the bottom.
 
 **[6.0.12 release notes (Chinese)](docs/release-6.0.12.md)** · Fixes pointer alignment in Vision on newer HiOre versions. Clicking the down arrow minimizes the window again, and the frosted glass blurs only the scenery behind each panel.
 
@@ -62,15 +64,15 @@ Open **Window → Clair 光线追踪** and enable **接管 Vector3 灯光渲染*
 
 ## Adjust the look
 
-With HiOre 2.0, press **H** and choose **Clair de Mcoo** in the mod hub. Select a category on the left and scroll the settings on the right. At the bottom left, use 切换模组 to switch panels or 模组中心 to return to the mod hub.
+With HiOre 2.0, press **H** and choose **Clair de Mcoo** in the mod hub. Select a category on the left and scroll the settings on the right. At the top right, the grid opens the mod hub and **×** saves and closes the settings panel. The **×** on a floating window closes only that window.
 
-Clair follows the hub theme by default. Click 主题 at the top right until you reach **Vision** to [adjust lighting in your world](docs/images/panel-vision.jpg). Panels move against the pointer and a soft highlight follows it along their edges. Only the glass blurs the view beneath it. The sample lamp appears only when you open settings from the title screen.
+Clair follows the hub theme by default. Click 主题 at the top right until you reach **Vision** to [adjust lighting in your world](docs/images/vision-6.0.13.png). Panels move against the pointer and a soft highlight follows it along their edges. Only the glass blurs the view beneath it. The sample lamp appears only when you open settings from the title screen.
 
-**Click the name to switch pages or ↗ to open a tool window.** The frosted highlight on the left tracks the main panel on the right. For example, click 光线追踪, hover over 镜头星芒 and click ↗ to [edit the two pages side by side](docs/images/panel-compare.jpg). You can open several tools at once. Click ↗ again to bring an existing window forward.
+**Click the name to switch pages or ↗ to open a tool window.** The frosted highlight on the left tracks the main panel on the right. Hover over another category and click ↗ to [edit two pages side by side](docs/images/windows-6.0.13.png). You can open several tools at once. Click ↗ again to bring an existing window forward.
 
 Click a category’s name to move its window into the main panel. You can also use 移回主面板 on the window or double-click its title. Use the down arrow to minimize and the round icon at the bottom to restore. The × button closes only that tool and keeps its edits.
 
-The upper toolbar selects performance presets. The lower toolbar holds theme selection, reset, save as custom and Done. Both stay above settings windows. When you minimize the main panel or pop out its last page, [both bars extend to the right](docs/images/panel-expanded.jpg). They return to their original widths when the panel reopens. Double-click the main panel title to reset all positions. Clair remembers Vision across sessions and performance presets. Click 主题 on the lower toolbar to leave Vision. The panel will follow HiOre the next time you open it.
+The Vision toolbar combines the preset selector, theme, reset, save as custom, Done, mod hub and exit controls. Both panels sit below it. Minimized windows appear along the bottom. Double-click the main panel title to reset window positions. Vision persists across sessions and preset changes. Select another theme to follow HiOre the next time you open the panel.
 
 ![Clair 6.0 settings without vehicle effects](docs/images/panel-6.jpg)
 

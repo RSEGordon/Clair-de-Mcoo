@@ -4,9 +4,11 @@
 
 Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头效果。把一束光打进染色玻璃，颜色会一直落到墙上。在 Flashback 里拉宽面光源，还能看到窗框的影子随之变软。
 
-[**最新版本**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.12) · [配置速查](docs/settings.md) · [光照与渲染参考文献](REFERENCE.md) · [更新记录](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[**最新版本**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.13) · [配置速查](docs/settings.md) · [光照与渲染参考文献](REFERENCE.md) · [更新记录](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![棱镜分光、回放布光与激光反射](docs/images/clair-6.jpg)
+
+**[6.0.13 更新说明](docs/release-6.0.13.md)** · Vision 将性能档位和操作按钮合并到顶部通栏，右上角可打开模组中心或退出设置，底部留给收起的窗口。
 
 **[6.0.12 更新说明](docs/release-6.0.12.md)** · 修复新版 HiOre 下 Vision 面板的鼠标错位和磨砂失效问题。直接点击向下箭头即可收起窗口，面板背后的场景恢复局部模糊。
 
@@ -62,15 +64,15 @@ Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头�
 
 ## 调整画面
 
-使用 HiOre 2.0 时，按 **H** 在模组中心打开 **Clair de Mcoo**。左侧选择分类，右侧滚动调整参数。左下角的「切换模组」可以快速切到其他面板，点击「模组中心」可以查看全部模组卡片。
+使用 HiOre 2.0 时，按 **H** 在模组中心打开 **Clair de Mcoo**。左侧选择分类，右侧滚动调整参数。右上角的四宫格打开「模组中心」，旁边的 **×** 保存并退出整个设置面板。浮窗上的 **×** 只关闭该浮窗。
 
-面板默认跟随模组中心配色。点右上角「主题」切到 **Vision**，就能[对着游戏实景调灯](docs/images/panel-vision.jpg)。面板随鼠标反向移动，边缘的高光跟随指针。磨砂只覆盖面板，中央实景保持清晰。在主菜单打开设置时，中央会显示样灯。
+面板默认跟随模组中心配色。点右上角「主题」切到 **Vision**，就能[对着游戏实景调灯](docs/images/vision-6.0.13.png)。面板随鼠标反向移动，边缘的高光跟随指针。磨砂只覆盖面板，中央实景保持清晰。在主菜单打开设置时，中央会显示样灯。
 
-**点名称切页，点 ↗ 弹出。** 左侧的浅色磨砂底跟随右侧主面板。例如，点「光线追踪」，再把鼠标移到「镜头星芒」上，点右端的 ↗，就能[并排调整两页参数](docs/images/panel-compare.jpg)。可以同时打开多个调试浮窗。再次点 ↗ 会找回原窗。
+**点名称切页，点 ↗ 弹出。** 左侧的浅色磨砂底跟随右侧主面板。把鼠标移到另一分类上，点右端的 ↗，就能[并排调整两页参数](docs/images/windows-6.0.13.png)。可以同时打开多个调试浮窗。再次点 ↗ 会找回原窗。
 
 想把浮窗放回右侧，直接点击左栏的分类名称，也可以点浮窗标题栏的「移回主面板」或双击标题。点向下箭头收起窗口，点下方的圆形图标还原。× 只关闭这一扇浮窗，已调参数保留。
 
-上方切换性能档位，下方可以换主题、恢复默认、存为自定义和完成设置。两条工具栏始终在参数窗上方。主面板收起，或当前页弹出后右侧留空时，[两栏一起向右延展](docs/images/panel-expanded.jpg)。主面板恢复时，两栏收回原宽。双击主面板标题可将各窗移回默认位置。Clair 会记住 Vision，切换性能档位也会保留这个主题。点下方的「主题」退出 Vision，下次打开时恢复跟随 HiOre。
+Vision 顶栏从左到右排列性能档位、主题、恢复默认、存为自定义、完成、模组中心和退出。左右卡片放在顶栏下方，底部留给收起的窗口。双击主面板标题可将各窗移回默认位置。Clair 会记住 Vision，切换性能档位也会保留这个主题。点顶栏的「主题」退出 Vision，下次打开时恢复跟随 HiOre。
 
 ![Clair 6.0 单装时的设置面板](docs/images/panel-6.jpg)
 

@@ -44,7 +44,7 @@ public final class HiOreBridge {
         try {
             if (!FabricLoader.getInstance().isModLoaded(MOD_ID)) {
                 McooLightIrisAddon.LOGGER.info(
-                        "未检测到 HiOre：配置面板与跨模组切换按钮已跳过（渲染功能不受影响）");
+                        "未检测到 HiOre：已跳过配置面板注册（渲染功能不受影响）");
                 return null;
             }
             String version = FabricLoader.getInstance().getModContainer(MOD_ID)

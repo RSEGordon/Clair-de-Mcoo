@@ -22,10 +22,11 @@ final class VisionMotion extends OreWidget {
     private final List<VisionWindow> planes = new ArrayList<>(5);
     private final List<VisionWindow> shelf = new ArrayList<>(5);
     private VisionWindow captured, hovered, raised, lastTap;
-    VisionDocks docks;
-    float dockOffset(OreWidget widget) {
-        for (var p : planes) if (p.widget == widget) return p.offsetX;
-        return 0;
+    private PanelControl.WindowActions actions;
+
+    void toolbar(OreWidget bar, PanelControl.WindowActions buttons) {
+        actions = buttons;
+        place(bar, layout.edge(), layout.edge(), Role.TOP);
     }
 
     final VisionHighlight highlight = new VisionHighlight();
@@ -455,16 +456,10 @@ final class VisionMotion extends OreWidget {
     private void positionShelf() {
         if (shelf.isEmpty()) return;
         float width = shelf.size()*34-6;
-        float x = bounds().x() + Math.max(layout.edge()+layout.rail()+layout.gap(), layout.centerX()-width/2);
-        float y = bounds().bottom()-layout.edge()-VisionLayout.DOCK-layout.gap()-28;
-        // Follow the bottom bar's depth and spring, independent of where the user
-        // dragged the toolbar. The same rectangles drive clicks and flight targets.
-        shelfX = shelfY = 0;
-        for (var p : planes) if (p.role == Role.BOTTOM) {
-            shelfX = p.motion.horizontal()*travel;
-            shelfY = p.motion.vertical()*travel;
-            break;
-        }
+        float x = bounds().x() + (bounds().width() - width)/2;
+        float y = bounds().y() + layout.shelfY();
+        shelfX = -dx*travel;
+        shelfY = -.7f*dy*travel;
         shelfX = Math.clamp(shelfX, bounds().x()+1-x, Math.max(0, bounds().right()-width-1-x));
         shelfX = align(shelfX);
         shelfY = align(shelfY);
@@ -482,7 +477,6 @@ final class VisionMotion extends OreWidget {
             seconds = Math.min(seconds, 1f/60);
             firstUpdate = false;
         }
-        if (docks != null) docks.update(seconds);
         super.update(seconds);
         boolean reduced = context.theme().reducedMotion();
         if (outgoing != null && (reduced || outgoing.step(seconds))) outgoing = null;
@@ -573,6 +567,12 @@ final class VisionMotion extends OreWidget {
                 state.nextStratum();
                 p.render(g, this, p == captured && grip == Grip.DRAG);
             }
+            var hint = actions.hint();
+            if (hint != null) {
+                var b = actions.bounds();
+                state.nextStratum();
+                bubble(g, hint, b.x()+b.width()/2, b.bottom()+12);
+            }
         } finally {
             if (exit > 0) g.popOpacity();
             if (drawing) surface.end();
@@ -637,6 +637,11 @@ final class VisionMotion extends OreWidget {
             float sy = (motion.vertical()-.7f*plane.depthGain*dy)*travel;
             float x = Math.clamp(plane.offsetX+sx, bounds().x()+1-base.x(), bounds().right()-1-base.right());
             float y = Math.clamp(plane.offsetY+sy, bounds().y()+1-base.y(), bounds().bottom()-1-base.bottom());
+            if (!plane.dock()) {
+                float top = bounds().y() + layout.edge() + VisionLayout.DOCK - .7f*dy*travel;
+                float bottom = bounds().y() + layout.shelfY() - .7f*dy*travel;
+                y = Math.clamp(y, top + 2 - base.y(), bottom - 2 - base.bottom());
+            }
             if (plane == captured && moved) {
                 plane.offsetX = x - sx;
                 plane.offsetY = y - sy;

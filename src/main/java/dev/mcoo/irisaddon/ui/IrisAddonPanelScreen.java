@@ -86,6 +86,7 @@ public final class IrisAddonPanelScreen extends Screen implements VisionSurface.
     private OreBox currentPage;
     private OreLabel statusLabel;
     private PanelControl.Action themeButton;
+    private PanelControl.WindowActions windowActions;
 
     private void cycleTheme() {
         if (host != null && host.isMounted() && theme.cycle(host)) {
@@ -216,12 +217,6 @@ public final class IrisAddonPanelScreen extends Screen implements VisionSurface.
     @Override
     public boolean isPauseScreen() {
         return false;
-    }
-
-    private void openModSwitcher() {
-        if (this.host != null) {
-            this.host.openModSwitcher(pages.get(page).brand().id());
-        }
     }
 
     @Override
@@ -384,7 +379,9 @@ public final class IrisAddonPanelScreen extends Screen implements VisionSurface.
 
     private void updateStatus() {
         if (this.statusLabel != null) {
-            if (!spatial && this.flashNotice != null && System.nanoTime() < this.flashUntilNanos) {
+            if (!spatial && windowActions.hint() != null) {
+                this.statusLabel.setText(windowActions.hint());
+            } else if (!spatial && this.flashNotice != null && System.nanoTime() < this.flashUntilNanos) {
                 this.statusLabel.setText(new LiteralText(this.flashNotice));
             } else {
                 this.flashNotice = null;
@@ -416,11 +413,12 @@ public final class IrisAddonPanelScreen extends Screen implements VisionSurface.
     private OreWidget buildFrame(ComponentContext context) {
         rebuild = false;
         spatial = IrisAddonTheme.isVision(theme.current());
+        windowActions = new PanelControl.WindowActions(context, IrisAddonModSwitcher.hubAction(), this::onClose, spatial);
         mainWidth = spatial ? layout.inspector() - 2 * PADDING : CLASSIC_MAIN_W;
         contentWidth = mainWidth - (spatial ? 28 : 36);
         segmentLabelWidth = spatial ? Math.min(96, Math.round(contentWidth * .37f)) : 128;
         segmentWidth = contentWidth - segmentLabelWidth - 4;
-        pageHeight = spatial ? layout.sideHeight() - 2 * PADDING - 48 - 8
+        pageHeight = spatial ? layout.windowHeight(0) - 2 * PADDING - 48 - 8
                              : panelHeight - 2 * PADDING - TITLE_H - PRESET_H - 24f;
         bodyHeight = spatial ? pageHeight : pageHeight - 36f;
         refreshers.clear();
@@ -494,87 +492,38 @@ public final class IrisAddonPanelScreen extends Screen implements VisionSurface.
             float size = (float)Math.floor(layout.sampleSize());
             preview = new LampPreview(c, Math.clamp((int)(size * guiScale), 256, 512));
             preview.style().width(size).height(size);
-            stage.place(preview, Math.round(center-size/2), Math.round((layout.height()-size)/2), VisionDynamics.Role.LAMP);
+            stage.place(preview, Math.round(center-size/2), Math.round(layout.sideY()+(layout.sideHeight()-size)/2), VisionDynamics.Role.LAMP);
         }
-        stage.place(navigation(c, layout.sideHeight()), edge, edge, VisionDynamics.Role.RAIL);
-
-        stage.docks = new VisionDocks(c, stage, layout);
-        float presets = Math.min(416, layout.centerWidth());
-        var top = dock(c, presets);
-        top.style().justifyContent(LayoutStyle.Justify.CENTER);
-        var title = dockCaption(c, centerLabelSized(c, "性能档位", PRESET_LABEL_W));
-        var choices = presetChoices(c, presets, VisionLayout.BUTTON);
-        top.addChild(title);
-        top.addChild(choices);
-        stage.docks.mount(top, VisionDynamics.Role.TOP, w -> {
-            float label = presets >= 318 ? PRESET_LABEL_W : Math.min(PRESET_LABEL_W, Math.round((w-presets)*.4f));
-            sizeCaption(title, label, PRESET_LABEL_W);
-            choices.style().width(Math.min(648, w-2*PADDING-label));
-        });
-
-        // Global actions stay reachable even after the last settings window is closed.
-        float width = Math.min(404, layout.centerWidth());
-        var bottom = dock(c, width);
-        bottom.style().gap(4);
-        boolean compact = width < 300;
-        float statusWidth = width >= 390 ? width - 314 : 0;
-        float themeWidth = compact ? 35 : HEADER_ACTION_W;
-        float saveWidth = compact ? 60 : 72;
-        float remaining = width - 2*PADDING - themeWidth - saveWidth - 16 - statusWidth;
-        float resetWidth = Math.round(remaining*.56f);
-        themeButton = button(c, compact ? "主题" : theme.label(), ButtonVariant.SECONDARY, themeWidth, this::cycleTheme);
-        if (!compact) themeButton.showThemeIcon();
-        statusLabel = PanelElements.tint(centerLabelSized(c, statusText(), 76), ColorRole.TEXT_SECONDARY);
-        var status = dockCaption(c, statusLabel);
-        var reset = button(c, "恢复默认", ButtonVariant.GHOST, resetWidth, this::resetDefaults);
-        var save = saveButton(c, saveWidth, VisionLayout.BUTTON);
-        var done = button(c, "完成", ButtonVariant.PRIMARY, remaining-resetWidth, this::onClose);
-        bottom.addChild(themeButton);
-        bottom.addChild(status);
-        bottom.addChild(reset);
-        bottom.addChild(save);
-        bottom.addChild(done);
-        stage.docks.mount(bottom, VisionDynamics.Role.BOTTOM, w -> {
-            float extra = w - width;
-            // Cap button growth on wide monitors. The status area takes the remaining space.
-            float themeGrow = Math.min(20, Math.round(extra*.1f));
-            float resetGrow = Math.min(36, Math.round(extra*.16f));
-            float saveGrow = Math.min(34, Math.round(extra*.14f));
-            float doneGrow = Math.min(40, Math.round(extra*.18f));
-            themeButton.style().width(themeWidth + themeGrow);
-            reset.style().width(resetWidth + resetGrow);
-            save.style().width(saveWidth + saveGrow);
-            done.style().width(remaining - resetWidth + doneGrow);
-            sizeCaption(status, statusWidth + extra - themeGrow - resetGrow - saveGrow - doneGrow, 76);
-        });
+        stage.place(navigation(c, layout.sideHeight()), edge, layout.sideY(), VisionDynamics.Role.RAIL);
+        stage.toolbar(toolbar(c), windowActions);
         mountPage(page, 0);
         if (flashNotice != null) stage.notice(flashNotice, flashUntilNanos);
         return stage;
     }
 
-    private static OreLabel centerLabelSized(ComponentContext c, String text, float width) {
-        return alignedLabel(c, text, TypeRole.LABEL, width, TextAlign.CENTER);
-    }
+    private OreWidget toolbar(ComponentContext c) {
+        var sizes = layout.toolbar(PADDING, windowActions.style().width());
+        var bar = new PanelElements.Surface(c, PanelElements.Layer.DOCK);
+        bar.style().width(layout.barWidth()).height(VisionLayout.DOCK).direction(LayoutStyle.Direction.ROW)
+                .padding(Insets.uniform(PADDING)).gap(sizes.gap()).alignItems(LayoutStyle.Align.CENTER);
+        boolean compact = sizes.label() == 0;
+        if (!compact) bar.addChild(alignedLabel(c, "性能档位", TypeRole.LABEL, sizes.label(), TextAlign.CENTER));
+        bar.addChild(presetChoices(c, sizes.presets(), VisionLayout.BUTTON));
+        if (sizes.status() >= 76) {
+            statusLabel = PanelElements.tint(alignedLabel(c, statusText(), TypeRole.LABEL,
+                    sizes.status(), TextAlign.CENTER), ColorRole.TEXT_SECONDARY);
+            bar.addChild(statusLabel);
+        } else bar.addChild(row(c, sizes.status(), 1));
 
-    private static PanelElements.Surface dockCaption(ComponentContext c, OreLabel label) {
-        var holder = new PanelElements.Surface(c, PanelElements.Layer.FRAME);
-        holder.style().height(VisionLayout.BUTTON).justifyContent(LayoutStyle.Justify.CENTER)
-                .alignItems(LayoutStyle.Align.CENTER);
-        label.style().flexShrink(0);
-        holder.addChild(label);
-        return holder;
-    }
-
-    private static void sizeCaption(PanelElements.Surface holder, float width, float full) {
-        holder.style().width(width);
-        holder.reveal(VisionDynamics.ease((width-full+12)/12));
-    }
-
-    private static OreWidget dock(ComponentContext c, float width) {
-        var dock = new PanelElements.Surface(c, PanelElements.Layer.DOCK);
-        dock.style().width(width).height(VisionLayout.DOCK).direction(LayoutStyle.Direction.ROW)
-                .padding(Insets.uniform(PADDING)).alignItems(LayoutStyle.Align.CENTER);
-        return dock;
+        themeButton = button(c, compact ? "主题" : theme.label(), ButtonVariant.SECONDARY,
+                sizes.theme(), this::cycleTheme);
+        if (!compact) themeButton.showThemeIcon();
+        bar.addChild(themeButton);
+        bar.addChild(button(c, "恢复默认", ButtonVariant.GHOST, sizes.reset(), this::resetDefaults));
+        bar.addChild(saveButton(c, sizes.save(), VisionLayout.BUTTON));
+        bar.addChild(button(c, "完成", ButtonVariant.PRIMARY, sizes.done(), this::onClose));
+        bar.addChild(windowActions);
+        return bar;
     }
 
     private OreWidget navigation(ComponentContext c, float height) {
@@ -582,7 +531,9 @@ public final class IrisAddonPanelScreen extends Screen implements VisionSurface.
         float inset = spatial ? VisionLayout.INSET : PanelElements.NAV_INSET;
         float top = spatial ? VisionLayout.INSET : PADDING;
         float width = spatial ? layout.rail() : NAV_W;
-        float gap = 3f, brandHeight = 34f, groupHeight = 13f, actionHeight = spatial ? VisionLayout.BUTTON : 23f, spacerHeight = 1f;
+        boolean compact = spatial && height < 288;
+        if (compact) top = inset = 8;
+        float gap = compact ? 1 : 3, brandHeight = compact ? 28 : 34, groupHeight = compact ? 11 : 13;
         nav.style().width(width).height(height).padding(new Insets(top, inset, inset, inset))
                 .direction(LayoutStyle.Direction.COLUMN).gap(gap);
         float w = width - 2 * inset;
@@ -604,13 +555,8 @@ public final class IrisAddonPanelScreen extends Screen implements VisionSurface.
         showBrand.accept(pages.get(page).brand());
         nav.addChild(brand);
         int groups = (int) pages.stream().filter(p -> p.group() != null).count();
-        Runnable openHub = IrisAddonModSwitcher.hubAction();
-        int actions = openHub == null ? 1 : 2;
-        // Keep both actions visible even at compact height with extension pages.
-        int gaps = 1 + groups + pages.size() + actions; // brand + spacer + rows, minus one
-        float fixedHeight = top + inset + brandHeight + spacerHeight
-                + groupHeight * groups + actionHeight * actions + gap * gaps;
-        float itemHeight = Math.min(31f, (height - fixedHeight) / pages.size());
+        float fixedHeight = top + inset + brandHeight + groupHeight * groups + gap * (groups + pages.size());
+        float itemHeight = Math.min(spatial ? 36f : 31f, (height - fixedHeight) / pages.size());
         for (int index = 0; index < pages.size(); index++) {
             int i = index;
             Page item = pages.get(i);
@@ -629,19 +575,6 @@ public final class IrisAddonPanelScreen extends Screen implements VisionSurface.
             link.style().width(w).height(itemHeight);
             nav.addChild(link);
         }
-        OreBox spacer = row(c, w, spacerHeight);
-        spacer.style().flexGrow(1);
-        nav.addChild(spacer);
-        var menu = new PanelElements.Link(c, "切换模组", IrisAddonPanelIcons.SWITCH, () -> false, this::openModSwitcher);
-        menu.style().width(w).height(actionHeight);
-        if (spatial) menu.stage = stage;
-        nav.addChild(menu);
-        if (openHub != null) {
-            var hub = new PanelElements.Link(c, "模组中心", IrisAddonPanelIcons.HUB, () -> false, openHub);
-            hub.style().width(w).height(actionHeight);
-            if (spatial) hub.stage = stage;
-            nav.addChild(hub);
-        }
         return nav;
     }
 
@@ -654,7 +587,7 @@ public final class IrisAddonPanelScreen extends Screen implements VisionSurface.
         copy.addChild(intro);
         row.addChild(copy);
         statusLabel = alignedLabel(c, statusText(), TypeRole.LABEL,
-                mainWidth - 220 - (theme.switchable() ? 90 : 0), TextAlign.END);
+                mainWidth - 220 - (theme.switchable() ? 90 : 0) - windowActions.style().width() - 4, TextAlign.END);
         PanelElements.tint(statusLabel, ColorRole.TEXT_SECONDARY);
         row.addChild(statusLabel);
         if (theme.switchable()) {
@@ -662,6 +595,7 @@ public final class IrisAddonPanelScreen extends Screen implements VisionSurface.
             themeButton.showThemeIcon();
             row.addChild(themeButton);
         }
+        row.addChild(windowActions);
         return row;
     }
 

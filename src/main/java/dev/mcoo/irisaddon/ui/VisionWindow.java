@@ -180,7 +180,6 @@ final class VisionWindow {
         // text and SVGs at different stages, so moving each widget separately makes
         // the labels drift against the glass. Move the finished vertices as one panel.
         projected.set(visualBounds());
-        float backing = role == Role.LAMP ? 0 : owner.backing(this);
         float alpha = flight != null ? flight.alpha() : 1-VisionDynamics.ease((fold-.41f)/.59f);
         float content = flight != null ? flight.content() : 1-VisionDynamics.ease((fold-.35f)/.47f);
         if (pageTurn < 1) content *= .35f+.65f*VisionDynamics.ease(pageTurn/.45f);
@@ -199,7 +198,8 @@ final class VisionWindow {
             }
             owner.transform(g, box, projected);
             try {
-                paint(g, owner, dragging, box, backing, alpha, content, reveal, z,
+                if (owner.overlaps(this, projected)) owner.highlight.cutout(box, dock(), alpha*reveal);
+                paint(g, owner, dragging, box, alpha, content, reveal, z,
                         lightX-shiftX, lightY-shiftY);
             } finally { owner.endTransform(g); }
         } finally {
@@ -209,7 +209,7 @@ final class VisionWindow {
     }
 
     private void paint(IRenderContext g, VisionMotion owner, boolean dragging, Rect2f box,
-                       float backing, float alpha, float content, float reveal, float z,
+                       float alpha, float content, float reveal, float z,
                        float lightX, float lightY) {
         var b = widget.bounds();
         float r = VisionGlass.radius(box, dock());
@@ -225,7 +225,6 @@ final class VisionWindow {
             var glass = (PanelElements.Surface)widget;
             if (reveal < 1) g.pushOpacity(reveal);
             try {
-                if (backing > 0) rounded(g, box, r, Math.round(255*backing)<<24 | 0x263043);
                 glass.renderGlass(g, box);
                 float hot = VisionDynamics.ease(hover), flash = flight == null ? 0 : flight.light();
                 owner.highlight.window(lightX, lightY, alpha*reveal);

@@ -4,9 +4,11 @@
 
 Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头效果。把一束光打进染色玻璃，颜色会一直落到墙上。在 Flashback 里拉宽面光源，还能看到窗框的影子随之变软。
 
-[**最新版本**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.14) · [配置速查](docs/settings.md) · [光照与渲染参考文献](REFERENCE.md) · [更新记录](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[**最新版本**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.15) · [配置速查](docs/settings.md) · [光照与渲染参考文献](REFERENCE.md) · [更新记录](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![棱镜分光、回放布光与激光反射](docs/images/clair-6.jpg)
+
+**[6.0.15 更新说明](docs/release-6.0.15.md)** · Vision 窗口重叠时仍保持半透明。安装 Sillage 后，「关于模组」会并排显示 Clair 和 Sillage 的标志。
 
 **[6.0.14 更新说明](docs/release-6.0.14.md)** · Flashback 中，射灯斜照墙面时会沿入射方向拉长光斑，减轻连续亮区里的弧形条纹。
 

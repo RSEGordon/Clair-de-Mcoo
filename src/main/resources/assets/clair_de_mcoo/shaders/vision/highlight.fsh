@@ -40,6 +40,9 @@ void main() {
     float aa = max(0.12, 0.60*fwidth(d));
     float mask = 1.0 - smoothstep(-aa, aa, d);
     if (mask < 0.001) discard;
+#ifdef CLAIR_CUTOUT
+    fragColor = vec4(0.0, 0.0, 0.0, mask*lightData.a);
+#else
     vec2 normal = sign(local)*corner/max(length(corner),0.001);
     vec2 delta = local - (lightData.xy*2.0-1.0)*extent;
     vec2 falloff = delta / (panel ? vec2(88.0,78.0) : vec2(34.0,25.0));
@@ -63,4 +66,5 @@ void main() {
         float alpha = body + (1.0-body)*min(1.0,rim*(selected ? 1.38 : 0.42));
         fragColor = vec4(tint, alpha*mask*lightData.a);
     }
+#endif
 }

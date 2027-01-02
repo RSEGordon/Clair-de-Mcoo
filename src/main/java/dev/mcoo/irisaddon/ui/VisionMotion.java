@@ -289,8 +289,6 @@ final class VisionMotion extends OreWidget {
             return t >= 1 || body.parent() != null;
         }
 
-        float backing() { return 1-VisionDynamics.ease((t-.55f)/.45f); }
-
         float contentAlpha() { return 1 - VisionDynamics.ease(t/(closing ? .72f : .55f)); }
 
         void render(IRenderContext g, VisionMotion owner) {
@@ -303,6 +301,7 @@ final class VisionMotion extends OreWidget {
                     box.y()+box.height()*(1-s)/2+dy*move, box.width()*s, box.height()*s));
             g.pushOpacity(alpha);
             try {
+                owner.highlight.cutout(box, false, alpha);
                 owner.highlight.shadow(g, box, false, .82f, alpha, 1);
                 VisionGlass.surface(g, box, PanelElements.Layer.MAIN);
                 if (content <= 0) return;
@@ -514,16 +513,18 @@ final class VisionMotion extends OreWidget {
         // Paint both passes per window in renderForeground, in the same order used for picking.
     }
 
-    // A live world can show through the glass. Text from lower windows must not.
-    float backing(VisionWindow window) {
-        var b = window.visualBounds();
+    // Bounds only cull unnecessary mask draws. The mask follows the rounded
+    // window itself, including during a fold, transfer or page animation.
+    boolean overlaps(VisionWindow window, Rect2f b) {
+        if (window.role == Role.LAMP) return false;
+        if (window.slot == 0 && outgoing != null && !outgoing.closing) return true;
         for (var other : planes) {
             if (other == window) break;
-            if (!other.visible()) continue;
+            if (other.fold == 1 || (other.role == Role.LAMP && !other.visible())) continue;
             var a = other.visualBounds();
-            if (a.right() > b.x() && a.x() < b.right() && a.bottom() > b.y() && a.y() < b.bottom()) return 1;
+            if (a.right() > b.x() && a.x() < b.right() && a.bottom() > b.y() && a.y() < b.bottom()) return true;
         }
-        return window.slot == 0 && outgoing != null && !outgoing.closing ? outgoing.backing() : 0;
+        return false;
     }
 
     @Override public void renderForeground(IRenderContext g) {

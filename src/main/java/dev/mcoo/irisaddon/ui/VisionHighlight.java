@@ -4,6 +4,7 @@ import com.mojang.blaze3d.PrimitiveTopology;
 import com.mojang.blaze3d.pipeline.BlendFunction;
 import com.mojang.blaze3d.pipeline.ColorTargetState;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.platform.BlendFactor;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -24,14 +25,21 @@ final class VisionHighlight {
 
     private static final class Pipeline {
         private static final Identifier SHADER = Identifier.fromNamespaceAndPath("clair_de_mcoo", "vision/highlight");
-        static final RenderPipeline GLASS = RenderPipeline.builder()
-                .withLocation(Identifier.fromNamespaceAndPath("clair_de_mcoo", "pipeline/vision/highlight"))
-                .withVertexShader(SHADER).withFragmentShader(SHADER)
-                .withBindGroupLayout(BindGroupLayouts.MATRICES_PROJECTION)
-                .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
-                .withVertexBinding(0, DefaultVertexFormat.POSITION_COLOR_TEX_LIGHTMAP)
-                .withPrimitiveTopology(PrimitiveTopology.QUADS)
-                .withCull(false).build();
+        static final RenderPipeline GLASS = builder("highlight", BlendFunction.TRANSLUCENT).build();
+        static final RenderPipeline CUTOUT = builder("cutout",
+                new BlendFunction(BlendFactor.ZERO, BlendFactor.ONE_MINUS_SRC_ALPHA))
+                .withShaderDefine("CLAIR_CUTOUT").build();
+
+        private static RenderPipeline.Builder builder(String name, BlendFunction blend) {
+            return RenderPipeline.builder()
+                    .withLocation(Identifier.fromNamespaceAndPath("clair_de_mcoo", "pipeline/vision/" + name))
+                    .withVertexShader(SHADER).withFragmentShader(SHADER)
+                    .withBindGroupLayout(BindGroupLayouts.MATRICES_PROJECTION)
+                    .withColorTargetState(new ColorTargetState(blend))
+                    .withVertexBinding(0, DefaultVertexFormat.POSITION_COLOR_TEX_LIGHTMAP)
+                    .withPrimitiveTopology(PrimitiveTopology.QUADS)
+                    .withCull(false);
+        }
     }
 
     private boolean ready, failed;
@@ -45,7 +53,9 @@ final class VisionHighlight {
         ready = false;
         if (failed || !drawing) return;
         try {
-            ready = RenderSystem.getDevice().precompilePipeline(Pipeline.GLASS).isValid();
+            var device = RenderSystem.getDevice();
+            ready = device.precompilePipeline(Pipeline.GLASS).isValid()
+                    && device.precompilePipeline(Pipeline.CUTOUT).isValid();
             if (!ready) throw new IllegalStateException("Invalid glass highlight pipeline");
         } catch (RuntimeException | LinkageError error) {
             failed = true;
@@ -59,6 +69,16 @@ final class VisionHighlight {
         visibility = opacity*alpha;
     }
 
+    // Destination-out touches the isolated HUD only. Removing the previous panel's
+    // premultiplied color AND coverage leaves the original blurred world for the
+    // acrylic compositor, including where a lower window had opaque text.
+    void cutout(Rect2f b, boolean dock, float alpha) {
+        if (!ready || opacity*alpha < .002f || b.isEmpty()) return;
+        int data = channel(opacity*alpha)<<24 | (dock ? Shape.TOOLBAR : Shape.PANEL).ordinal()<<6;
+        submit(b.x(), b.y(), b.width(), b.height(), data, 0, Pipeline.CUTOUT);
+        Minecraft.getInstance().gameRenderer.gameRenderState().guiRenderState.nextStratum();
+    }
+
     // The curved pass bypasses HiOre's opacity stack. On flat screens the stack already
     // applies the exit and fold fades, leaving only the window's reveal to apply here.
     void shadow(IRenderContext g, Rect2f b, boolean dock, float lift, float alpha, float reveal) {
@@ -70,7 +90,7 @@ final class VisionHighlight {
         }
         if (opacity*alpha < .002f || b.isEmpty()) return;
         int data = channel(opacity*alpha)<<24 | channel(lift)<<16 | Math.round(radius*8)<<8;
-        submit(b.x(), b.y(), b.width(), b.height(), data, SHADOW_PAD);
+        submit(b.x(), b.y(), b.width(), b.height(), data, SHADOW_PAD, Pipeline.GLASS);
     }
 
     boolean panel(Rect2f b, boolean dock, float hot, float flight, float reflection) {
@@ -94,21 +114,21 @@ final class VisionHighlight {
         // carries half extents in sixteenths of a scene unit for stable curves.
         int data = Math.round(255*visibility*alpha)<<24 | channel((mx-x)/w)<<16 | channel((my-y)/h)<<8
                 | shape.ordinal()<<6 | Math.round(63*Math.clamp(hot, 0f, 1f));
-        submit(x, y, w, h, data, 0);
+        submit(x, y, w, h, data, 0, Pipeline.GLASS);
         return true;
     }
 
-    private void submit(float x, float y, float w, float h, int data, float padding) {
+    private void submit(float x, float y, float w, float h, int data, float padding, RenderPipeline pipeline) {
         var state = Minecraft.getInstance().gameRenderer.gameRenderState().guiRenderState;
         state.addGuiElement(new Highlight(originX+(x-padding)*scale, originY+(y-padding)*scale,
-                (w+2*padding)*scale, (h+2*padding)*scale, Math.round(w*8), Math.round(h*8), data, padding));
+                (w+2*padding)*scale, (h+2*padding)*scale, Math.round(w*8), Math.round(h*8), data, padding, pipeline));
     }
 
     private static int channel(float value) { return Math.round(Math.clamp(value,0f,1f)*255); }
 
-    private record Highlight(float x, float y, float w, float h, int halfW, int halfH, int data, float padding)
+    private record Highlight(float x, float y, float w, float h, int halfW, int halfH, int data, float padding,
+                             RenderPipeline pipeline)
             implements GuiElementRenderState {
-        @Override public RenderPipeline pipeline() { return Pipeline.GLASS; }
         @Override public TextureSetup textureSetup() { return TextureSetup.noTexture(); }
         @Override public ScreenRectangle scissorArea() { return null; }
         @Override public ScreenRectangle bounds() {

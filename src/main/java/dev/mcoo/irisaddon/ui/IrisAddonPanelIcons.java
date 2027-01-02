@@ -11,6 +11,7 @@ public final class IrisAddonPanelIcons {
     static final IconKey ADVANCED = IconKey.of("clair_de_mcoo:advanced");
     public static final IconKey RADIANCE = IconKey.of("clair_de_mcoo:radiance");
     static final IconKey HUB_LOGO = IconKey.of("clair_de_mcoo:hub_logo");
+    private static final IconKey SILLAGE_LOGO = IconKey.of("clair_de_mcoo_sillage:brand");
     static final IconKey LASER = IconKey.of("clair_de_mcoo:laser");
     static final IconKey BEAM = IconKey.of("clair_de_mcoo:beam");
     static final IconKey BLOOM = IconKey.of("clair_de_mcoo:bloom");
@@ -42,6 +43,21 @@ public final class IrisAddonPanelIcons {
         return key;
     }
 
+    static IconKey sillageLogo() {
+        // Sillage 1.1.1+ registers its own cropped ui/brand.svg in the shared hub.
+        if (!IconRegistry.isRegistered(SILLAGE_LOGO)) registerLogoBitmap(SILLAGE_LOGO);
+        return SILLAGE_LOGO;
+    }
+
+    // Monochrome 16px samples of the two brand SVGs for HiOre 1.x and older Sillage builds.
+    private static void registerLogoBitmap(IconKey key) {
+        IconRegistry.register(key, key.equals(HUB_LOGO)
+                ? IconSpec.ofGrid(16, 0x07e0, 0x1ff8, 0x3ffc, 0x7ff8, 0x7ff6, 0xffee, 0xffdd, 0xffbb,
+                        0xff76, 0xfeed, 0xfddb, 0x7bb6, 0x776e, 0x2edc, 0x0db8, 0x0360)
+                : IconSpec.ofGrid(16, 0x07e0, 0x1ff8, 0x3ffc, 0x7ff8, 0x7ff6, 0xffe6, 0xffd9, 0xff9d,
+                        0xff66, 0xfe75, 0xfcbb, 0x79d6, 0x766e, 0x2e9c, 0x0db8, 0x0360));
+    }
+
     private static void registerPath(IconKey key, String path) {
         try (var in = IrisAddonPanelIcons.class.getResourceAsStream(path)) {
             if (in == null) throw new java.io.IOException(path);
@@ -57,7 +73,9 @@ public final class IrisAddonPanelIcons {
             dev.mcoo.irisaddon.McooLightIrisAddon.LOGGER.warn("HiOre SVG {}", path, unavailable);
         }
         if (IconRegistry.isRegistered(key)) return;
-        if (key.equals(WINDOW_CLOSE)) {
+        if (key.equals(HUB_LOGO) || key.equals(SILLAGE_LOGO)) {
+            registerLogoBitmap(key);
+        } else if (key.equals(WINDOW_CLOSE)) {
             IconRegistry.register(key, IconSpec.ofStrings(
                     "........", ".#....#.", "..#..#..", "...##...",
                     "...##...", "..#..#..", ".#....#.", "........"));

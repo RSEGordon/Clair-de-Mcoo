@@ -1021,8 +1021,20 @@ public final class IrisAddonPanelScreen extends Screen implements VisionSurface.
     }
 
     private OreBox aboutPage(ComponentContext context) {
-        OreBox body = column(context, contentWidth, bodyHeight, rowGap);
-        body.style().alignItems(dev.hiore.layout.LayoutStyle.Align.CENTER);
+        // The same body can move to a shorter floating window without being rebuilt.
+        boolean compact = bodyHeight < 220;
+        OreBox body = column(context, contentWidth, bodyHeight, compact ? 1 : rowGap);
+        body.style().alignItems(LayoutStyle.Align.CENTER);
+        int size = compact ? 32 : 48;
+        OreBox marks = row(context, contentWidth, size);
+        marks.style().justifyContent(LayoutStyle.Justify.CENTER).gap(8);
+        marks.addChild(new OreIcon(context, IrisAddonPanelIcons.HUB_LOGO, size, ColorRole.TEXT_PRIMARY));
+        if (FabricLoader.getInstance().isModLoaded("clair_de_mcoo_sillage")) {
+            marks.addChild(PanelElements.tint(alignedLabel(context, "+", TypeRole.HEADING, 16, TextAlign.CENTER),
+                    ColorRole.TEXT_SECONDARY));
+            marks.addChild(new OreIcon(context, IrisAddonPanelIcons.sillageLogo(), size, ColorRole.TEXT_PRIMARY));
+        }
+        body.addChild(marks);
         body.addChild(centerLabel(context, "Clair de Mcoo", TypeRole.TITLE));
         body.addChild(centerLabel(context, "v" + addonVersion(), TypeRole.BODY));
         this.aboutPresetLabel = centerLabel(context,

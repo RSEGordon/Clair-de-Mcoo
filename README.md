@@ -2,43 +2,27 @@
 
 **简体中文** · [English](README.en.md)
 
-Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头效果。把一束光打进染色玻璃，颜色会一直落到墙上。在 Flashback 里拉宽面光源，还能看到窗框的影子随之变软。
+Clair de Mcoo 为 **Minecraft Java 26.2** 的 Iris 光影补上灯光与镜头效果。它适合想在游戏里做布光、拍摄夜景、使用探照灯和编辑回放镜头的玩家。
 
-[**最新版本**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.15) · [配置速查](docs/settings.md) · [光照与渲染参考文献](REFERENCE.md) · [更新记录](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[下载最新版本（6.0.15）](https://github.com/RSEGordon/Clair-de-Mcoo/releases/latest) · [配置速查](docs/settings.md) · [光照与渲染参考文献](REFERENCE.md) · [反馈问题](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![棱镜分光、回放布光与激光反射](docs/images/clair-6.jpg)
 
-**[6.0.15 更新说明](docs/release-6.0.15.md)** · Vision 窗口重叠时仍保持半透明。安装 Sillage 后，「关于模组」会并排显示 Clair 和 Sillage 的标志。
+## 30 秒开始
 
-**[6.0.14 更新说明](docs/release-6.0.14.md)** · Flashback 中，射灯斜照墙面时会沿入射方向拉长光斑，减轻连续亮区里的弧形条纹。
+Clair 只装在客户端。准备 Java 25 或更高版本、Fabric Loader 0.19.2 或更高版本，以及适配 Minecraft 26.2 的 Iris 和 Sodium。
 
-**[6.0.13 更新说明](docs/release-6.0.13.md)** · Vision 将性能档位和操作按钮合并到顶部通栏，右上角可打开模组中心或退出设置，底部留给收起的窗口。
+1. 从[最新发行版](https://github.com/RSEGordon/Clair-de-Mcoo/releases/latest)下载文件名以 `+mc26.2.jar` 结尾的运行版。
+2. 退出游戏，把 JAR 放进当前实例的 `mods/`。升级时移除旧版 Clair 和测试包，保留配置文件。
+3. 启动游戏，在 Iris 中启用光影包。关闭光影后，Clair 会停止增强渲染。服务器无需安装。
 
-**[6.0.12 更新说明](docs/release-6.0.12.md)** · 修复新版 HiOre 下 Vision 面板的鼠标错位和磨砂失效问题。直接点击向下箭头即可收起窗口，面板背后的场景恢复局部模糊。
-
-**[6.0.11 更新说明](docs/release-6.0.11.md)** · 新增 Vision 玻璃主题。把不同分类弹成独立浮窗，边看游戏实景边调灯。列表边缘会渐隐，提示还有内容可滚动。
-
-**[6.0.10 更新说明](docs/release-6.0.10.md)** · 调整 HiOre 模组中心的圆标大小。装上 Sillage 1.1.1 后，点击它的卡片就能直接进入「飞行特效」。
-
-**[6.0.9 更新说明](docs/release-6.0.9.md)** · 玩家和手持物投到墙上的影子更平滑。修正强光下的边缘明暗，改进载具车灯光晕的着色器兼容性。
-
-**[6.0.8 更新说明](docs/release-6.0.8.md)** · Clair 面板和 Flashback 的 Vector3 接管窗口都能单独调节光束与光斑亮度。手持物的透明区域可以透光，投影跟随第三人称握姿。
-
-**[6.0.7 更新说明](docs/release-6.0.7.md)** · 左下角的「切换模组」下方新增「模组中心」。使用 HiOre 2.0 时，可以从 Clair 面板直接返回模组中心。
-
-**[6.0.6 更新说明](docs/release-6.0.6.md)** · 修复第三人称动作下望远镜的重影。开启实体遮挡时，镜筒跟着手抬起，贴眼后的投影也与画面保持一致。
-
-**[6.0.4 更新说明](docs/release-6.0.4.md)** · 修复光束扫过玩家时皮肤第二层透明区域留下的遮罩。已验证 3D Skin Layers 的近景立体模型和远景平面模型。GPU 无法生成遮挡图时，灯具会改用 CPU 计算。
-
-**[6.0.3 更新说明](docs/release-6.0.3.md)** · 宽面光斜射入水时，可以看到随回放时间变化的光柱。修正部分光影中灯光与鱼眼画面、半幅深度错位的问题。普通灯具单独编译光束程序，保留原有采样精度。
-
-**[6.0.2 更新说明](docs/release-6.0.2.md)** · 减少棱镜出射光里的彩色细线，修复面光源微转时玻璃后方突然变暗的问题。多盏固定光束灯可以复用遮挡图，灯头移出画面后，照进镜头的光仍参与计算。
+想保留车灯、轮胎烟尘、尾焰和凝结尾迹，请再安装 [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/releases/latest)。
 
 ## 从 5.x 升级
 
 **开车或飞行时想保留原来的效果，请同时安装 [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/releases/latest)。** 从 6.0 起，车灯、轮胎烟尘、尾焰和凝结尾迹由这个附属提供。两份 JAR 共用一个面板和原有配置。只用灯光与摄影的玩家下载 Clair 即可。
 
-## 安装
+## 安装细节
 
 需要 **Java 25 或更高版本**、**Fabric Loader 0.19.2 或更高版本**，以及适配 Minecraft 26.2 的 Iris 和 Sodium。只装在客户端，服务器无需安装。
 
@@ -107,3 +91,19 @@ Vision 顶栏从左到右排列性能档位、主题、恢复默认、存为自�
 </details>
 
 [GPL-3.0-only](LICENSE) · RSEGordon
+
+## 最近更新
+
+**[6.0.15 更新说明](docs/release-6.0.15.md)** · Vision 窗口重叠时仍保持半透明。安装 Sillage 后，「关于模组」会并排显示 Clair 和 Sillage 的标志。
+**[6.0.14 更新说明](docs/release-6.0.14.md)** · Flashback 中，射灯斜照墙面时会沿入射方向拉长光斑，减轻连续亮区里的弧形条纹。
+**[6.0.13 更新说明](docs/release-6.0.13.md)** · Vision 将性能档位和操作按钮合并到顶部通栏，右上角可打开模组中心或退出设置，底部留给收起的窗口。
+**[6.0.12 更新说明](docs/release-6.0.12.md)** · 修复新版 HiOre 下 Vision 面板的鼠标错位和磨砂失效问题。直接点击向下箭头即可收起窗口，面板背后的场景恢复局部模糊。
+**[6.0.11 更新说明](docs/release-6.0.11.md)** · 新增 Vision 玻璃主题。把不同分类弹成独立浮窗，边看游戏实景边调灯。列表边缘会渐隐，提示还有内容可滚动。
+**[6.0.10 更新说明](docs/release-6.0.10.md)** · 调整 HiOre 模组中心的圆标大小。装上 Sillage 1.1.1 后，点击它的卡片就能直接进入「飞行特效」。
+**[6.0.9 更新说明](docs/release-6.0.9.md)** · 玩家和手持物投到墙上的影子更平滑。修正强光下的边缘明暗，改进载具车灯光晕的着色器兼容性。
+**[6.0.8 更新说明](docs/release-6.0.8.md)** · Clair 面板和 Flashback 的 Vector3 接管窗口都能单独调节光束与光斑亮度。手持物的透明区域可以透光，投影跟随第三人称握姿。
+**[6.0.7 更新说明](docs/release-6.0.7.md)** · 左下角的「切换模组」下方新增「模组中心」。使用 HiOre 2.0 时，可以从 Clair 面板直接返回模组中心。
+**[6.0.6 更新说明](docs/release-6.0.6.md)** · 修复第三人称动作下望远镜的重影。开启实体遮挡时，镜筒跟着手抬起，贴眼后的投影也与画面保持一致。
+**[6.0.4 更新说明](docs/release-6.0.4.md)** · 修复光束扫过玩家时皮肤第二层透明区域留下的遮罩。已验证 3D Skin Layers 的近景立体模型和远景平面模型。GPU 无法生成遮挡图时，灯具会改用 CPU 计算。
+**[6.0.3 更新说明](docs/release-6.0.3.md)** · 宽面光斜射入水时，可以看到随回放时间变化的光柱。修正部分光影中灯光与鱼眼画面、半幅深度错位的问题。普通灯具单独编译光束程序，保留原有采样精度。
+**[6.0.2 更新说明](docs/release-6.0.2.md)** · 减少棱镜出射光里的彩色细线，修复面光源微转时玻璃后方突然变暗的问题。多盏固定光束灯可以复用遮挡图，灯头移出画面后，照进镜头的光仍参与计算。

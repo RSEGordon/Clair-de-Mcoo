@@ -1,6 +1,7 @@
 #version 330 core
 
 flat in int vSplatIndex;
+flat in vec4 vSpotAxis;
 layout(location = 0) out vec4 fragColor;
 
 uniform sampler2D uSplatData;
@@ -116,6 +117,13 @@ void main() {
     vec3 dp = pSurf - pHit;
     if (abs(dot(dp, hitNormal)) > 0.50) discard;
     if (dot(nSurf, hitNormal) < 0.20) discard;
+    if (vSpotAxis.w > 0.0) {
+        // Rescale only the longitudinal coordinate. The two perpendicular
+        // components retain the original falloff. Conserve integrated energy.
+        float along = dot(dp, vSpotAxis.xyz);
+        dp += ((vSpotAxis.w - 1.0) * along) * vSpotAxis.xyz;
+        colorEnergy *= vSpotAxis.w;
+    }
     float dist = length(dp);
     if (dist > splatRadius * 2.4) discard;
     float g = exp(-2.5 * (dist * dist) / (splatRadius * splatRadius));

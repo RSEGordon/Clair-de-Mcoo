@@ -1795,6 +1795,22 @@ final class OpticalRayTracer {
         splats[o + 5] = clamp01(cg) * scale;
         splats[o + 6] = clamp01(cb) * scale;
         int enc = (normalIndex & 7) | (inWater ? 8 : 0);
+        // A circular shaft projects to an ellipse on an oblique receiver.
+        // Only the secondary editor spot path uses the extended RGBA32F flag.
+        // Low four bits remain the face and medium. Short radius and flux
+        // stay unchanged in the record, the shader normalizes per unit area.
+        if (!inWater && !c.diffusePath && c.editor != null
+                && c.editor.kind() == EditorOptics.Kind.SPOT) {
+            double stretch = Math.min(3.5, 1.0 / Math.max(cosI, 0.05));
+            int stretchCode = (int) Math.round((stretch - 1.0) * 256.0);
+            if (stretchCode != 0) {
+                // Local axes on X, Y and Z faces respectively: YZ, XZ, XY.
+                double a = normalIndex < 2 ? dy : dx;
+                double b = normalIndex < 4 ? dz : dy;
+                int angleCode = (int) Math.round(Math.atan2(b, a) * 256.0 / Math.PI) & 255;
+                enc |= (angleCode << 4) | (stretchCode << 12);
+            }
+        }
         splats[o + 7] = (float) enc;
         splatCount++;
         if (inWater) {

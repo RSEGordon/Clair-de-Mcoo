@@ -64,7 +64,13 @@ public final class EditorShaderChecks {
                 "waterCausticCurtain(p + uCamWorld)", "waterCaustics(pSurf + uCamWorld)");
         check(ShaderSource.load("optics/capsule.fsh"), "float waterCausticCurtain(",
                 "beamFalloff(axial)", "waterScattering(p, waterDepth)");
-        check(ShaderSource.load("optics/surface.fsh"), "float waterCaustics(");
+        // The same RGBA32F texel carries both the original face/water flags and the projected spot.
+        check(ShaderSource.load("optics/surface.vsh"), "flat out vec4 vSpotAxis;", "int stretchCode = enc >> 12;",
+                "(enc >> 4) & 255", "vSpotAxis = vec4(0.0);", "vSpotAxis = vec4(axis, 1.0 / stretch);",
+                "extent[normalAxis] = min(extent[normalAxis], 0.50);");
+        check(ShaderSource.load("optics/surface.fsh"), "float waterCaustics(", "flat in vec4 vSpotAxis;",
+                "int normalIdx = enc & 7;", "bool inWater = (enc & 8) != 0;", "if (vSpotAxis.w > 0.0)",
+                "dp += ((vSpotAxis.w - 1.0) * along) * vSpotAxis.xyz;", "colorEnergy *= vSpotAxis.w;");
         System.out.println("Native beam shaders and Vector3 scene decoder checks passed");
     }
 }

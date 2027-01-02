@@ -2,103 +2,99 @@
 
 [简体中文](README.md) · **English**
 
-Clair de Mcoo adds lighting and lens effects to Iris shaders on **Minecraft Java 26.2**. Shine a light through stained glass to cast color on a wall. In Flashback, widen an area light to soften the shadow of a window frame.
+Client-side lighting and lens enhancement mod for **Minecraft Java 26.2 (Fabric + Iris)** — adding volumetric beams, laser optics, PBR reflections, and Flashback replay lighting. Built for night lighting, searchlights, and cinematic replays.
 
-[**Latest version**](https://github.com/RSEGordon/Clair-de-Mcoo/releases/tag/v6.0.15) · [Settings guide](docs/settings.en.md) · [Release notes](https://github.com/RSEGordon/Clair-de-Mcoo/releases) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
+[Download latest (6.0.15)](https://github.com/RSEGordon/Clair-de-Mcoo/releases/latest) · [Settings guide](docs/settings.en.md) · [References (Chinese)](REFERENCE.md) · [Report an issue](https://github.com/RSEGordon/Clair-de-Mcoo/issues)
 
 ![Prism dispersion, replay lighting and laser reflection](docs/images/clair-6.jpg)
 
-**[6.0.15 release notes (Chinese)](docs/release-6.0.15.md)** · Overlapping Vision windows keep their frosted transparency. About shows the Sillage logo alongside Clair when both mods are loaded.
+## Quick start
 
-**[6.0.14 release notes (Chinese)](docs/release-6.0.14.md)** · In Flashback, light from a spotlight hitting a wall at an angle now spreads along the projected ray direction, reducing curved bands in bright areas.
+| Item | Requirement |
+| --- | --- |
+| Runtime | Minecraft Java 26.2, Java 25+, Fabric Loader 0.19.2+ |
+| Required | Iris and Sodium for 26.2 (client-side only; no server install needed) |
+| Optional integrations | [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) (vehicle effects), HiOre 2.0 (settings panel), Mcoo Lights (searchlights & lasers), Flashback + Vector3 (replay lighting), [One Mcoo in Time](https://github.com/RSEGordon/One-Mcoo-in-Time) (HDR photography) |
 
-**[6.0.13 release notes (Chinese)](docs/release-6.0.13.md)** · Vision combines presets and actions in a full-width toolbar. Minimized windows now have a dedicated row at the bottom.
+1. Download the runtime JAR ending in `+mc26.2.jar` from the [latest release](https://github.com/RSEGordon/Clair-de-Mcoo/releases/latest) (`-sources.jar` is for development only).
+2. Quit Minecraft and place the JAR into your client instance's `mods/` folder. When upgrading, remove older Clair builds (including test builds) and keep your config, Mcoo Lights, and FlyMe files.
+3. Launch Minecraft and enable any shader pack in Iris (no shader pack edits required; Clair automatically pauses when shaders are off).
 
-**[6.0.12 release notes (Chinese)](docs/release-6.0.12.md)** · Fixes pointer alignment in Vision on newer HiOre versions. Clicking the down arrow minimizes the window again, and the frosted glass blurs only the scenery behind each panel.
+> **Upgrading from 5.x**: Starting with 6.0, headlights, tire smoke, jet exhaust, and contrails moved to the add-on **[Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/releases/latest)**. Install both JARs together to keep vehicle effects (they share one panel and your existing config). For lighting and photography alone, Clair is all you need.
 
-**[6.0.11 release notes (Chinese)](docs/release-6.0.11.md)** · The new Vision glass theme lets you adjust lights in the live world with multiple floating settings windows. A soft fade indicates more settings above or below.
+## Key effects
 
-**[6.0.10 release notes (Chinese)](docs/release-6.0.10.md)** · HiOre now shows matching circular icons. With Sillage 1.1.1 installed, its card opens the flight effects page directly.
+- **[Night scenes](docs/evidence/v4.0.3/distance.png) & [fireworks](docs/evidence/v4.0.2/fireworks.jpg) (base setup)**: World lights fade smoothly with distance, block displays emit contour-matched bloom, firework bloom and starbursts toggle independently, and Voxy distant chunks are supported.
+- **[Searchlights](docs/evidence/v4.0.1/glass.jpg) (with Mcoo Lights)**: Follows the lens size and aim of [small, standard, and large moving-head lamps](docs/images/beam-lamps.jpg). Stained glass tints both the beam and projected spot; blocks and entities cast shadows while surfaces retain their textures.
+- **[Driving & flight](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) (with Sillage & FlyMe)**: Steering headlights, taillight trails, tire smoke, jet exhaust, and contrails.
 
-**[6.0.9 release notes (Chinese)](docs/release-6.0.9.md)** · Smoother shadows for players and held items, improved edge shading under bright lamps, and a more portable vehicle halo shader.
+**Shader compatibility**: Tested with Iris 1.11.2, Sodium 0.9.1, Complementary Unbound r5.10.1, and Euphoria Patches 1.11.6 (see [earlier pack comparisons](docs/evidence/v4.0.0/packs.jpg)). PBR beam reflections require a shader pack that exposes surface normals and reflectivity.
 
-**[6.0.8 release notes (Chinese)](docs/release-6.0.8.md)** · Adjust beam and surface brightness independently in Clair and in Flashback when Clair renders Vector3 lights. Held items now cast shadows that follow third-person poses and respect texture transparency.
-
-**[6.0.7 release notes (Chinese)](docs/release-6.0.7.md)** · On HiOre 2.0, open the mod hub directly from the Clair panel using the new button below the mod switcher.
-
-**[6.0.6 release notes (Chinese)](docs/release-6.0.6.md)** · Fixes a second, displaced spyglass appearing with third-person player animations and beam occlusion. The visible item and its shadow now follow the same pose through the lift and hold.
-
-**[6.0.4 release notes (Chinese)](docs/release-6.0.4.md)** · Transparent pixels in the outer skin layer no longer cast shadows. Tested with both the near 3D mesh and the distant flat overlay in 3D Skin Layers. Fixtures fall back to CPU occlusion when the GPU cannot generate a shadow map.
-
-**[6.0.3 release notes (Chinese)](docs/release-6.0.3.md)** · Downward area lights cast moving shafts through water. The renderer handles a final fisheye pass and a packed depth viewport on recognized Iris pipelines. A separate fixture shader keeps the editor water solver out of ordinary lamp draws.
-
-**[6.0.2 release notes (Chinese)](docs/release-6.0.2.md)** · Prism exits show fewer isolated streaks. Small rotations of an area light no longer cause an abrupt change in brightness through glass. Stationary fixtures reuse valid occlusion maps, including lights behind the camera that illuminate the shot.
-
-## Upgrading from 5.x
-
-**For driving or flying, install [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage/releases/latest) alongside Clair.** Starting with 6.0, the add-on supplies vehicle lights, tire smoke, jet exhaust and contrails. Both JARs use the same panel and existing settings. For lighting and photography alone, download Clair.
-
-## Installation
-
-Use **Java 25 or later**, **Fabric Loader 0.19.2 or later**, and builds of Iris and Sodium for Minecraft 26.2. Install Clair on the client only. The server needs no changes.
-
-1. Download the JAR ending in `+mc26.2.jar` from the [latest release](https://github.com/RSEGordon/Clair-de-Mcoo/releases/latest).
-2. Quit Minecraft and put the JAR in your instance’s `mods/` folder. When upgrading, remove older Clair builds, including test builds. Keep your settings and your original Mcoo Lights and FlyMe files.
-3. Start Minecraft and enable a shader pack in Iris. Clair automatically stops applying its effects when you turn shaders off. You can use the pack as shipped.
-
-## Choose your effects
-
-- **[Night scenes](docs/evidence/v4.0.3/distance.png) and [fireworks](docs/evidence/v4.0.2/fireworks.jpg)** work with the base setup. Lights fade with distance, and bloom follows the shape of block displays. Firework bloom and starbursts have separate switches. Voxy adds support for distant terrain.
-- **[Searchlights](docs/evidence/v4.0.1/glass.jpg) · Mcoo Lights**. Clair follows the lens size and aim of [small, standard and large moving-head lamps](docs/images/beam-lamps.jpg). Stained glass tints the beam and the spot it casts. Blocks and entities cast shadows, and the illuminated surface retains its texture.
-- **[Driving and flight](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) · Clair de Mcoo: Sillage**. Add Fly Me to the Mcoo and a compatible vehicle pack for steering headlights, taillight trails, smoke and contrails.
-
-**Shader compatibility.** The S15 night drive was tested with Iris 1.11.2, Sodium 0.9.1, Complementary Unbound r5.10.1 and Euphoria Patches 1.11.6. See the [shader pack comparisons](docs/evidence/v4.0.0/packs.jpg) for earlier tests. PBR beam reflections require a shader pack that exposes surface normals and reflectivity.
-
-## Lasers and photography
+## Lasers, photography & replay lighting
 
 ![In-game laser paths from left to right — mirror reflection, refraction through glass and total internal reflection](docs/images/laser-optics.jpg)
 
-With Mcoo Lights Client 26.12.30 and the [26.46.0 data pack](https://github.com/RSDPolarbear/Mcoo-Lights-Addition/releases/tag/v26.46.0), aim a laser through glass at an angle. Watch the beam bend at each face. To see it bounce inside the glass, start inside and aim almost parallel to the surface. [Tune the core, halo and reflection limit](docs/settings.en.md#lasers).
+- **Laser optics**: With Mcoo Lights Client 26.12.30 and the [26.46.0 data pack](https://github.com/RSDPolarbear/Mcoo-Lights-Addition/releases/tag/v26.46.0), lasers support mirror reflection, refraction through glass, and total internal reflection. [Tune core, halo, and reflection limit](docs/settings.en.md#lasers).
+- **HDR photography API**: Camera mods can read linear scene light, bloom, diffraction layers, light sources, and visibility via [HDR API v2](docs/hdr-photography-v2.md), handling exposure and Log encoding on the camera side.
+- **Flashback replay lighting**: Open **Window → Clair 光线追踪** and enable **接管 Vector3 灯光渲染** to animate point, area, and spot lights on the Vector3 timeline with Clair's shadows, reflections, refraction, and approximate indirect light (opt-in; supports Flashback 0.43.6 with Vector3 1.4.1+mc26.2.r2 or 1.5.0+mc26.2.r1).
 
-For camera mods, [HDR API v2](docs/hdr-photography-v2.md) provides linear light layers for the scene, bloom and diffraction, plus light sources and visibility. The camera handles exposure and Log encoding.
+## Panel & tuning
 
-## Lighting a Flashback replay
-
-Open **Window → Clair 光线追踪** and enable **接管 Vector3 灯光渲染**. Animate point, area and spot lights on the Vector3 timeline. Clair handles shadows, reflections, refraction and approximate indirect light when enabled. This integration is opt-in and supports Flashback 0.43.6 with Vector3 1.4.1+mc26.2.r2 or 1.5.0+mc26.2.r1.
-
-## Adjust the look
-
-With HiOre 2.0, press **H** and choose **Clair de Mcoo** in the mod hub. Select a category on the left and scroll the settings on the right. At the top right, the grid opens the mod hub and **×** saves and closes the settings panel. The **×** on a floating window closes only that window.
-
-Clair follows the hub theme by default. Click 主题 at the top right until you reach **Vision** to [adjust lighting in your world](docs/images/vision-6.0.13.png). Panels move against the pointer and a soft highlight follows it along their edges. Only the glass blurs the view beneath it. The sample lamp appears only when you open settings from the title screen.
-
-**Click the name to switch pages or ↗ to open a tool window.** The frosted highlight on the left tracks the main panel on the right. Hover over another category and click ↗ to [edit two pages side by side](docs/images/windows-6.0.13.png). You can open several tools at once. Click ↗ again to bring an existing window forward.
-
-Click a category’s name to move its window into the main panel. You can also use 移回主面板 on the window or double-click its title. Use the down arrow to minimize and the round icon at the bottom to restore. The × button closes only that tool and keeps its edits.
-
-The Vision toolbar combines the preset selector, theme, reset, save as custom, Done, mod hub and exit controls. Both panels sit below it. Minimized windows appear along the bottom. Double-click the main panel title to reset window positions. Vision persists across sessions and preset changes. Select another theme to follow HiOre the next time you open the panel.
+With HiOre 2.0, press **H** and open **Clair de Mcoo** in the mod hub (earlier HiOre 26.52.57+ uses the **☰** menu, or bind **Open Clair de Mcoo Panel** in Key Binds; without HiOre, edit `config/clair_de_mcoo.properties`).
 
 ![Clair 6.0 settings without vehicle effects](docs/images/panel-6.jpg)
 
-The interface uses Chinese labels. Under **体积光束**, adjust **边缘柔化** to soften the edge of a beam and **中心聚光** to shape its core. To keep firework bloom without diffraction, disable fireworks under **镜头星芒** and leave them enabled under **镜头光晕**.
+- **Vision glass theme**: Click **主题** at the top right to switch to **Vision** and [adjust lighting against the live world](docs/images/vision-6.0.13.png); frosted blur applies only behind panels while the center view stays clear.
+- **Floating tool windows**: Click a category name to switch pages, or click **↗** to pop out floating windows and [edit multiple pages side by side](docs/images/windows-6.0.13.png). Minimize to the bottom bar or double-click the main panel title to reset positions.
 
-With [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) installed, **场景** contains **飞行特效** (flight) and **地面特效** (ground). Both pages use Clair’s presets and theme.
+| Scenario | Where to adjust (UI uses Chinese labels) |
+| --- | --- |
+| Beam edges look too sharp | Raise **边缘柔化** and tune **中心聚光** under **体积光束** |
+| Keep firework bloom without starbursts | Disable fireworks under **镜头星芒** and keep them on under **镜头光晕** |
+| Low FPS in light-heavy night scenes | Click **存为自定义** to save, then try the **Med** preset or lower bloom resolution |
+| Missing flight / ground effect pages | Install [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage); **飞行特效** and **地面特效** appear under **场景** |
 
-With earlier HiOre builds (26.52.57+), use the **☰** menu of a compatible mod. You can assign **Open Clair de Mcoo Panel** under **Options → Controls → Key Binds**. Without HiOre, edit `config/clair_de_mcoo.properties`. Clair retains settings belonging to absent add-ons. [Settings and troubleshooting](docs/settings.en.md)
+See [Settings and troubleshooting](docs/settings.en.md) for all options.
+
+## Recent updates
+
+- **[6.0.15 (Chinese)](docs/release-6.0.15.md)** · Overlapping Vision windows keep frosted transparency; About shows the Sillage logo alongside Clair.
+- **[6.0.14 (Chinese)](docs/release-6.0.14.md)** · Angled spotlights in Flashback stretch along the projected ray direction, reducing curved bands.
+- **[6.0.13 (Chinese)](docs/release-6.0.13.md)** · Vision combines presets and actions into a top toolbar, with a dedicated bottom row for minimized windows.
+- **[6.0.12 (Chinese)](docs/release-6.0.12.md)** · Fixes Vision pointer alignment and frosted blur on newer HiOre versions.
+- **[6.0.11 (Chinese)](docs/release-6.0.11.md)** · Introduces the Vision glass theme and multi-window live editing.
 
 <details>
-<summary><strong>Developers · Building from source and integrating the HDR API</strong></summary>
+<summary>Older 6.0.2 – 6.0.10 updates</summary>
 
-Use JDK 25 and the Gradle Wrapper. Point `-PmodsDir` at a folder with Iris, HiOre and Mcoo Lights Client for 26.2. Add Flashback 0.43.6 and Vector3 to build the replay integration and run `editorShaderTest`. The base project builds without FlyMe or Sillage.
+- **[6.0.10](docs/release-6.0.10.md)** · Updated HiOre circular icons; Sillage 1.1.1 card opens Flight Effects directly.
+- **[6.0.9](docs/release-6.0.9.md)** · Smoother player/item shadows, improved bright-lamp edge shading, and more portable vehicle halo shader.
+- **[6.0.8](docs/release-6.0.8.md)** · Independent beam and spot brightness controls; transparent pixels on held items transmit light with third-person pose shadows.
+- **[6.0.7](docs/release-6.0.7.md)** · Added direct HiOre 2.0 Mod Hub button in the bottom left.
+- **[6.0.6](docs/release-6.0.6.md)** · Fixed displaced spyglass shadow in third-person animations.
+- **[6.0.4](docs/release-6.0.4.md)** · Fixed transparent outer skin layer shadows (verified with 3D Skin Layers) and added CPU occlusion fallback.
+- **[6.0.3](docs/release-6.0.3.md)** · Animated water light shafts for downward area lights, fisheye/packed-depth fixes, and separate fixture shader.
+- **[6.0.2](docs/release-6.0.2.md)** · Cleaner prism dispersion, smoother area-light rotation behind glass, and occlusion map reuse for stationary fixtures.
+
+</details>
+
+<details>
+<summary><strong>Development & building</strong></summary>
+
+Use JDK 25 and the Gradle Wrapper. Point `-PmodsDir` at a folder containing Iris, HiOre, and Mcoo Lights Client for 26.2. Add Flashback 0.43.6 and Vector3 to include replay integration and run `editorShaderTest`. Base builds do not require FlyMe or Sillage.
 
 ```powershell
 .\gradlew.bat build "-PmodsDir=C:/mods"
 ```
 
-Gradle reads the version from [VERSION](VERSION) and writes the JARs to `build/libs/`. If either replay dependency is missing or you pass `-PwithoutEditor`, the filename and mod version include `-noeditor`. This build omits the replay integration. The `-sources.jar` archive is for development only.
+Version is read from [VERSION](VERSION) and artifacts are written to `build/libs/`. Missing replay dependencies or passing `-PwithoutEditor` produces a `-noeditor` build without replay takeover.
 
-[Rendering pipeline (Chinese)](docs/render-pipeline.md) · [HDR photography API v2 (Chinese)](docs/hdr-photography-v2.md) · [Java example](docs/examples/ClairPhotoBridgeV2.java) · [Legacy v1 API (Chinese)](docs/hdr-photography-v1.md)
+[Rendering pipeline (Chinese)](docs/render-pipeline.md) · [HDR API v2 (Chinese)](docs/hdr-photography-v2.md) · [Java example](docs/examples/ClairPhotoBridgeV2.java) · [Legacy v1 API (Chinese)](docs/hdr-photography-v1.md)
 
 </details>
+
+---
+
+**Mcoo Series**: [One Mcoo in Time](https://github.com/RSEGordon/One-Mcoo-in-Time) · **Clair de Mcoo** · [Clair de Mcoo: Sillage](https://github.com/RSEGordon/Clair-de-Mcoo-Sillage) · [Mcoo Like Jagger](https://github.com/RSEGordon/Mcoo-Like-Jagger)
 
 [GPL-3.0-only](LICENSE) · RSEGordon
